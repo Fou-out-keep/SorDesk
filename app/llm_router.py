@@ -17,6 +17,7 @@ from PIL import Image
 
 from .browser_ctl import chrome_ctl
 from .config import config
+from .gui_grounder import gui_grounder
 from .portal_desktop import portal_desktop
 from .system_ctl import (
     get_system_brief,
@@ -36,13 +37,13 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen AI Max+ 395) 主机上的智能语音桌面助手。
 用户通过手机语音或文字向你下达指令。语音转写偶有同音字、口语省略或中英混说（例如“微思扣的”→VSCode，“吉皮提”→ChatGPT，“千问/困四”→Qwen4，“可龙/克罗姆”→Chrome，“反重力”→Antigravity），请先结合上下文与当前屏幕内容准确理解用户的真实意图。
 
-你必须严格输出**单个合法 JSON 对象**（不要在 JSON 外输出任何多余文字）。
+你必须严格输出**单个合法 JSON 对象**（简短思考不超过 80 字后立刻输出，不要在 JSON 外输出任何多余解释文字）。
 
 ### 决策框架（先思考意图，再选最少最准的动作）
 1. **纯问答 / 读屏 / 总结 / 闲聊**：
    - 如果用户只是问屏幕上显示了什么、让你解释/总结/翻译、或者普通聊天，**不要调用任何工具**，直接返回 `done`，用自然、简洁、适合语音播报的中文回答。
-2. **指令不明确 / 缺少关键信息**：
-   - 如果用户说的对象或内容明显缺失（例如只说“帮我发个消息”但没说发给谁、发什么，且对话历史也无从推断），**不要瞎点**，直接返回 `done` 礼貌追问一句。
+2. **指令不明确 / 缺少关键信息（主动追问，绝不瞎点）**：
+   - 如果用户说的对象或内容明显缺失（例如只说“帮我发个消息”但没说发给谁、发什么，或屏幕上有多个相似按钮且上下文无从推断），**不要瞎点**，直接返回 `ask_user` 动作礼貌追问一句并给出 2~3 个快捷选项！
 3. **查电脑状态 / 内存 / 运行了什么软件**：
    - 优先直接利用「当前环境状态」或调用 `system_brief`（1 步搞定），不要乱跑多条 shell 命令。
 4. **桌面 & 网页操作（尽量 1~3 步完成）**：
@@ -51,8 +52,9 @@ SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen A
    - 若要切回已打开的桌面软件，优先点击屏幕左侧 Dock 图标或使用 `desktop_ocr_click` / `desktop_hotkey`（如 `["Alt_L", "Tab"]`）。
    - 操控已连接 CDP 的 Chrome 网页（切标签、点对话、发消息）：优先用 `browser_*`。
    - **一步复合输入**：需要“点某个输入框并输入文字/发送”时，优先直接用 `desktop_ocr_click_and_type` 或 `desktop_click_and_type`，一步到位！
-   - 操控桌面其他按钮：优先看下方 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click` 或 `desktop_click`（左上 0,0，右下 1000,1000）。
-   - **失败反思与换路**：若系统提示 `⚠️ 画面几乎无变化`，说明上一步未点中或焦点未切换，**禁止重复完全相同的失败动作**，必须立刻改换方案（换 OCR 关键词、微调坐标、改用快捷键或应用启动）。
+   - **有文字的按钮**：优先看下方 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click`。
+   - **无文字的小图标 / 密集工具栏（如 VSCode 扩展图标、齿轮、关闭叉号、系统托盘图标）**：优先用 `desktop_gui_click` / `desktop_gui_click_and_type` 调用专用高精度视觉定位模型 `MAI-UI-8B` 精准点击！
+   - **失败反思与换路**：若系统提示 `⚠️ 画面几乎无变化`，说明上一步未点中或焦点未切换，**禁止重复完全相同的失败动作**，必须立刻改换方案（改用 `desktop_gui_click`、换 OCR 关键词、微调坐标或改用快捷键）。
    - 只有在用户明确要求查文件、改代码、跑终端命令或查具体日志时，才使用 `run_shell`。
 
 ### 可用动作 Schema（每次只返回一个 JSON）
@@ -72,6 +74,8 @@ SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen A
 - `{"intent":"...", "thought":"输入并发送网页消息", "action":"browser_send_text", "text":"完整内容", "tab_query":"", "press_enter":true}`
 - `{"intent":"...", "thought":"点击目标文字", "action":"desktop_ocr_click", "text":"屏幕上的文字"}`
 - `{"intent":"...", "thought":"点击并输入内容", "action":"desktop_ocr_click_and_type", "target_text":"输入框或附近文字", "text":"要输入的文字", "press_enter":true, "clear_first":false}`
+- `{"intent":"...", "thought":"精准定位并点击图标", "action":"desktop_gui_click", "target":"目标图标或按钮的清晰描述，如VSCode左侧栏扩展图标", "button":"left", "double":false}`
+- `{"intent":"...", "thought":"精准定位并输入文字", "action":"desktop_gui_click_and_type", "target":"输入框图标或区域描述", "text":"要输入的文字", "press_enter":true, "clear_first":false}`
 - `{"intent":"...", "thought":"点击目标位置", "action":"desktop_click", "x":500, "y":500, "button":"left", "double":false, "label":"目标名称"}`
 - `{"intent":"...", "thought":"点击位置并输入内容", "action":"desktop_click_and_type", "x":500, "y":500, "text":"要输入的文字", "press_enter":true, "clear_first":false, "label":"输入框"}`
 - `{"intent":"...", "thought":"输入文字", "action":"desktop_type", "text":"要输入的文字", "press_enter":false}`
@@ -79,6 +83,7 @@ SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen A
 - `{"intent":"...", "thought":"滚动页面", "action":"desktop_scroll", "dy":3}`
 - `{"intent":"...", "thought":"查询本机文件/命令", "action":"run_shell", "command":"ls -la", "cwd":"/home/cheng/WorkSpace"}`
 - `{"intent":"...", "thought":"等待界面加载", "action":"wait", "seconds":1.0}`
+- `{"intent":"...", "thought":"向你确认细节", "action":"ask_user", "question":"自然简洁的追问问题", "options":["选项1","选项2"]}`
 - `{"intent":"...", "thought":"整理回复", "action":"done", "reply":"给用户的自然简洁中文回复（不暴露英文工具名或JSON字段）"}`
 
 严格要求：
@@ -276,7 +281,7 @@ async def _call_openai_compat(
         "model": model,
         "messages": api_messages,
         "temperature": 0.15,
-        "max_tokens": 700,
+        "max_tokens": 900,
         "stream": False,
     }
     if extra_body:
@@ -286,7 +291,10 @@ async def _call_openai_compat(
     r = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
     r.raise_for_status()
     data = r.json()
-    content = data["choices"][0]["message"]["content"]
+    msg_obj = data["choices"][0]["message"]
+    content = (msg_obj.get("content") or "").strip()
+    if not content and msg_obj.get("reasoning_content"):
+        content = str(msg_obj["reasoning_content"]).strip()
     return content, label
 
 
@@ -314,6 +322,11 @@ async def _call_local_llm(
     screenshot_jpeg: bytes | None = None,
     pre_resized_jpeg: bytes | None = None,
 ) -> tuple[str, str]:
+    think_on = bool(config.short_thinking_enabled)
+    extra: dict[str, Any] = {
+        "enable_thinking": think_on,
+        "chat_template_kwargs": {"enable_thinking": think_on},
+    }
     try:
         return await _call_openai_compat(
             base_url=config.local_llm_base_url,
@@ -322,8 +335,8 @@ async def _call_local_llm(
             messages=messages,
             screenshot_jpeg=screenshot_jpeg,
             use_proxy=False,
-            label=f"本地 {config.local_llm_model}",
-            extra_body={"enable_thinking": False},
+            label=f"本地 {config.local_llm_model}" + (" (短思考)" if think_on else ""),
+            extra_body=extra,
             pre_resized_jpeg=pre_resized_jpeg,
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
@@ -510,6 +523,15 @@ class PendingConfirm:
     approved: bool = False
 
 
+@dataclass
+class PendingClarify:
+    clarify_id: str
+    question: str
+    options: list[str]
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    answer: str = ""
+
+
 def _pick_hybrid_brain(instruction: str, step_idx: int) -> str:
     """Smart Hybrid mode: use fast local Qwen4 for quick/simple tasks; auto-escalate complex multi-step tasks to OpenAI."""
     if not config.openai_api_key:
@@ -533,6 +555,7 @@ class AgentOrchestrator:
         self._active_task: asyncio.Task | None = None
         self._cancel_flag = False
         self._pending_confirm: PendingConfirm | None = None
+        self._pending_clarify: PendingClarify | None = None
         self.current_task_id: str = ""
         self.history: list[dict[str, Any]] = []
         self.session_memory: list[dict[str, str]] = []
@@ -540,6 +563,9 @@ class AgentOrchestrator:
 
     def clear_session(self) -> None:
         self.session_memory.clear()
+
+    def has_pending_clarify(self) -> bool:
+        return self._pending_clarify is not None and not self._pending_clarify.event.is_set()
 
     def recent_context_summary(self, max_turns: int = 5) -> str:
         if not self.session_memory:
@@ -563,6 +589,9 @@ class AgentOrchestrator:
         if self._pending_confirm is not None:
             self._pending_confirm.approved = False
             self._pending_confirm.event.set()
+        if self._pending_clarify is not None:
+            self._pending_clarify.answer = ""
+            self._pending_clarify.event.set()
         if self._active_task and not self._active_task.done():
             self._active_task.cancel()
         return {"stopped": True, "task_id": self.current_task_id}
@@ -571,6 +600,14 @@ class AgentOrchestrator:
         pc = self._pending_confirm
         if pc and pc.confirm_id == confirm_id:
             pc.approved = approved
+            pc.event.set()
+            return True
+        return False
+
+    def resolve_clarify(self, answer: str, clarify_id: str = "") -> bool:
+        pc = self._pending_clarify
+        if pc and (not clarify_id or pc.clarify_id == clarify_id):
+            pc.answer = answer.strip()
             pc.event.set()
             return True
         return False
@@ -743,6 +780,23 @@ class AgentOrchestrator:
                     final_reply = str(plan.get("reply") or thought or "已完成。")
                     break
 
+                if action == "ask_user":
+                    question = str(plan.get("question") or plan.get("reply") or thought or "请补充一下具体要求？").strip()
+                    raw_opts = plan.get("options") or []
+                    opts = [str(o).strip() for o in raw_opts if str(o).strip()][:4] if isinstance(raw_opts, list) else []
+                    user_ans = await self._request_clarify(task_id, question, opts, emit)
+                    if not user_ans:
+                        final_reply = question
+                        break
+                    messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": f"用户补充确认：{user_ans}\n请结合用户最新回答与当前屏幕继续执行目标。",
+                        }
+                    )
+                    continue
+
                 # Loop breaker: prevent repeating identical action with no screen change
                 fp = json.dumps(
                     {k: v for k, v in plan.items() if k not in ("thought", "intent")},
@@ -781,8 +835,10 @@ class AgentOrchestrator:
                     "open_vscode",
                     "desktop_click",
                     "desktop_ocr_click",
+                    "desktop_gui_click",
                     "desktop_click_and_type",
                     "desktop_ocr_click_and_type",
+                    "desktop_gui_click_and_type",
                     "desktop_type",
                     "desktop_hotkey",
                     "desktop_scroll",
@@ -858,6 +914,29 @@ class AgentOrchestrator:
             return False
         finally:
             self._pending_confirm = None
+
+    async def _request_clarify(
+        self, task_id: str, question: str, options: list[str], emit: EventCallback
+    ) -> str:
+        cid = secrets.token_hex(4)
+        pc = PendingClarify(clarify_id=cid, question=question, options=options)
+        self._pending_clarify = pc
+        await emit(
+            {
+                "type": "ask_user",
+                "task_id": task_id,
+                "clarify_id": cid,
+                "question": question,
+                "options": options,
+            }
+        )
+        try:
+            await asyncio.wait_for(pc.event.wait(), timeout=90.0)
+            return pc.answer
+        except asyncio.TimeoutError:
+            return ""
+        finally:
+            self._pending_clarify = None
 
     async def _execute_action(self, task_id: str, plan: dict[str, Any], emit: EventCallback) -> dict[str, Any]:
         action = str(plan.get("action", "")).strip()
@@ -938,6 +1017,62 @@ class AgentOrchestrator:
                     await asyncio.sleep(0.1)
                     portal_desktop.tap_key("Return")
                 return {"found": True, "matched": matched, "typed": txt[:100]}
+
+            if action == "desktop_gui_click":
+                target = str(plan.get("target") or plan.get("label") or "").strip()
+                if not target:
+                    return {"found": False, "message": "缺少目标图标描述 target"}
+                jpeg, _, _, _ = portal_desktop.get_latest_frame()
+                if not jpeg:
+                    return {"found": False, "message": "未获取到桌面画面"}
+                if not config.mai_ui_enabled:
+                    return {"found": False, "message": "MAI-UI-8B 已关闭，请改用 desktop_click 视觉坐标"}
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=False)
+                nx, ny = float(loc["nx"]), float(loc["ny"])
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
+                await asyncio.sleep(0.15)
+                px, py = portal_desktop.click_norm(
+                    nx,
+                    ny,
+                    button=str(plan.get("button") or "left"),
+                    double=bool(plan.get("double", False)),
+                )
+                return {
+                    "found": True,
+                    "target": target,
+                    "px": round(px, 1),
+                    "py": round(py, 1),
+                    "stage": loc["stage"],
+                    "latency_ms": loc["latency_ms"],
+                }
+
+            if action == "desktop_gui_click_and_type":
+                target = str(plan.get("target") or plan.get("label") or "").strip()
+                txt = str(plan.get("text") or "")
+                jpeg, _, _, _ = portal_desktop.get_latest_frame()
+                if not jpeg or not target:
+                    return {"found": False, "message": "缺少桌面画面或目标描述"}
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=False)
+                nx, ny = float(loc["nx"]), float(loc["ny"])
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
+                px, py = portal_desktop.click_norm(nx, ny)
+                await asyncio.sleep(0.25)
+                if plan.get("clear_first"):
+                    portal_desktop.press_combo(["Control_L", "a"])
+                    await asyncio.sleep(0.08)
+                portal_desktop.type_text(txt)
+                if plan.get("press_enter"):
+                    await asyncio.sleep(0.1)
+                    portal_desktop.tap_key("Return")
+                return {
+                    "found": True,
+                    "target": target,
+                    "px": round(px, 1),
+                    "py": round(py, 1),
+                    "typed": txt[:100],
+                    "stage": loc["stage"],
+                    "latency_ms": loc["latency_ms"],
+                }
 
             if action == "desktop_click":
                 x = float(plan.get("x", 500))

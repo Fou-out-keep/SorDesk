@@ -1,29 +1,67 @@
 package com.carriez.flutter_hbb
 
 import android.app.Activity
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import com.hjq.permissions.OnPermissionCallback
 import com.hjq.permissions.Permission
 import com.hjq.permissions.XXPermissions
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHandler {
     companion object {
         const val CHANNEL = "com.carriez.flutter_hbb/ai_audio"
+        const val STREAM_CHANNEL = "com.carriez.flutter_hbb/ai_audio_stream"
         private const val TAG = "AiAudioPlugin"
+        private const val STREAM_SR = 16000
+        private const val FRAME_BYTES = 6400 // 200ms mono PCM16 @ 16kHz
     }
 
     private var channel: MethodChannel? = null
+    private var streamChannel: EventChannel? = null
+    private var streamSink: EventChannel.EventSink? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Push-to-talk MediaRecorder
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var recordStartMs: Long = 0L
+
+    // Full-duplex streaming AudioRecord + hardware AEC/NS/AGC
+    private val duplexRunning = AtomicBoolean(false)
+    private var duplexRecord: AudioRecord? = null
+    private var duplexThread: Thread? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var agc: AutomaticGainControl? = null
+    private var sharedAudioSessionId: Int = 0
+
+    // Low-latency streaming PCM16 AudioTrack playback (shares AEC audio session!)
+    private var audioTrack: AudioTrack? = null
+    private var audioTrackSr: Int = 0
+    private val playExecutor = Executors.newSingleThreadExecutor()
+    private val playGen = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // System TTS fallback (for non-streamed replies)
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingSpeakText: String? = null
@@ -31,6 +69,17 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
     fun attach(messenger: BinaryMessenger) {
         channel = MethodChannel(messenger, CHANNEL)
         channel?.setMethodCallHandler(this)
+
+        streamChannel = EventChannel(messenger, STREAM_CHANNEL)
+        streamChannel?.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                streamSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                streamSink = null
+            }
+        })
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -59,12 +108,32 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
                 }
                 result.success(amp)
             }
+            "startDuplexStream" -> {
+                startDuplexStream(result)
+            }
+            "stopDuplexStream" -> {
+                stopDuplexStream()
+                result.success(true)
+            }
+            "playPcmChunk" -> {
+                val bytes = call.argument<ByteArray>("bytes")
+                val sr = call.argument<Int>("sr") ?: STREAM_SR
+                if (bytes != null && bytes.isNotEmpty()) {
+                    playPcmChunk(bytes, sr)
+                }
+                result.success(true)
+            }
+            "stopPlayback" -> {
+                stopPlayback()
+                result.success(true)
+            }
             "speak" -> {
                 val text = (call.argument<String>("text") ?: "").trim()
                 speak(text)
                 result.success(true)
             }
             "stopSpeak" -> {
+                stopPlayback()
                 try {
                     tts?.stop()
                 } catch (_: Exception) {
@@ -93,13 +162,13 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
             })
     }
 
-    private fun startRecord(result: MethodChannel.Result) {
+    // ==================== Full-Duplex Hardware-AEC AudioRecord Stream ====================
+    private fun startDuplexStream(result: MethodChannel.Result) {
         if (!XXPermissions.isGranted(activity, Permission.RECORD_AUDIO)) {
             XXPermissions.with(activity)
                 .permission(Permission.RECORD_AUDIO)
                 .request(object : OnPermissionCallback {
                     override fun onGranted(permissions: MutableList<String>, allGranted: Boolean) {
-                        // Return need_permission so press-and-hold UI resets cleanly and next press records immediately
                         result.success(mapOf("ok" to false, "need_permission" to true, "granted" to allGranted))
                     }
 
@@ -110,6 +179,233 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
             return
         }
 
+        stopDuplexStream()
+        cancelRecord()
+        try {
+            val minBuf = AudioRecord.getMinBufferSize(
+                STREAM_SR,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val bufSize = maxOf(minBuf * 2, FRAME_BYTES * 2)
+            val ar = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                STREAM_SR,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufSize,
+            )
+            if (ar.state != AudioRecord.STATE_INITIALIZED) {
+                ar.release()
+                result.success(mapOf("ok" to false, "error" to "audio_record_init_failed"))
+                return
+            }
+
+            val sid = ar.audioSessionId
+            sharedAudioSessionId = sid
+            var aecEnabled = false
+            var nsEnabled = false
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(sid)?.apply {
+                    enabled = true
+                    aecEnabled = enabled
+                }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(sid)?.apply {
+                    enabled = true
+                    nsEnabled = enabled
+                }
+            }
+            if (AutomaticGainControl.isAvailable()) {
+                agc = AutomaticGainControl.create(sid)?.apply { enabled = true }
+            }
+
+            duplexRecord = ar
+            duplexRunning.set(true)
+            ar.startRecording()
+
+            duplexThread = Thread({
+                val frame = ByteArray(FRAME_BYTES)
+                while (duplexRunning.get()) {
+                    var offset = 0
+                    while (offset < FRAME_BYTES && duplexRunning.get()) {
+                        val n = try {
+                            ar.read(frame, offset, FRAME_BYTES - offset)
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        if (n <= 0) break
+                        offset += n
+                    }
+                    if (!duplexRunning.get() || offset <= 0) break
+
+                    // Compute normalized RMS level for live waveform animation
+                    var sumSq = 0.0
+                    val samples = offset / 2
+                    for (i in 0 until samples) {
+                        val lo = frame[i * 2].toInt() and 0xFF
+                        val hi = frame[i * 2 + 1].toInt()
+                        val s = (hi shl 8) or lo
+                        sumSq += (s * s).toDouble()
+                    }
+                    val rms = if (samples > 0) sqrt(sumSq / samples) else 0.0
+                    val level = (rms / 6000.0).coerceIn(0.04, 1.0)
+                    val copy = frame.copyOf(offset)
+
+                    mainHandler.post {
+                        try {
+                            streamSink?.success(mapOf("pcm" to copy, "level" to level))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }, "RdAiDuplexMic").apply { start() }
+
+            Log.i(TAG, "startDuplexStream ok: sr=$STREAM_SR sessionId=$sid aec=$aecEnabled ns=$nsEnabled")
+            result.success(mapOf("ok" to true, "aec" to aecEnabled, "ns" to nsEnabled, "sr" to STREAM_SR))
+        } catch (e: Exception) {
+            Log.e(TAG, "startDuplexStream failed", e)
+            stopDuplexStream()
+            result.success(mapOf("ok" to false, "error" to (e.message ?: "duplex_failed")))
+        }
+    }
+
+    private fun stopDuplexStream() {
+        duplexRunning.set(false)
+        try {
+            duplexRecord?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            duplexThread?.join(400)
+        } catch (_: Exception) {
+        }
+        duplexThread = null
+        try {
+            aec?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            ns?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            agc?.release()
+        } catch (_: Exception) {
+        }
+        aec = null
+        ns = null
+        agc = null
+        try {
+            duplexRecord?.release()
+        } catch (_: Exception) {
+        }
+        duplexRecord = null
+    }
+
+    // ==================== Low-Latency Streaming AudioTrack (AEC-aligned) ====================
+    private fun ensureAudioTrack(sampleRate: Int): AudioTrack? {
+        val existing = audioTrack
+        if (existing != null && audioTrackSr == sampleRate && existing.state == AudioTrack.STATE_INITIALIZED) {
+            return existing
+        }
+        releaseAudioTrack()
+        return try {
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(sampleRate)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(maxOf(minBuf * 2, FRAME_BYTES * 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .apply {
+                    if (sharedAudioSessionId > 0) {
+                        setSessionId(sharedAudioSessionId)
+                    }
+                }
+                .build()
+            audioTrack = track
+            audioTrackSr = sampleRate
+            track
+        } catch (e: Exception) {
+            Log.e(TAG, "ensureAudioTrack failed", e)
+            null
+        }
+    }
+
+    private fun playPcmChunk(bytes: ByteArray, sampleRate: Int) {
+        val gen = playGen.get()
+        playExecutor.execute {
+            if (playGen.get() != gen) return@execute
+            val track = ensureAudioTrack(sampleRate) ?: return@execute
+            try {
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play()
+                }
+                track.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+            } catch (e: Exception) {
+                Log.w(TAG, "playPcmChunk warning: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopPlayback() {
+        playGen.incrementAndGet()
+        try {
+            audioTrack?.let { t ->
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    t.pause()
+                }
+                t.flush()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseAudioTrack() {
+        try {
+            audioTrack?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            audioTrack?.release()
+        } catch (_: Exception) {
+        }
+        audioTrack = null
+        audioTrackSr = 0
+    }
+
+    // ==================== WeChat-Style Push-to-Talk MediaRecorder ====================
+    private fun startRecord(result: MethodChannel.Result) {
+        if (!XXPermissions.isGranted(activity, Permission.RECORD_AUDIO)) {
+            XXPermissions.with(activity)
+                .permission(Permission.RECORD_AUDIO)
+                .request(object : OnPermissionCallback {
+                    override fun onGranted(permissions: MutableList<String>, allGranted: Boolean) {
+                        result.success(mapOf("ok" to false, "need_permission" to true, "granted" to allGranted))
+                    }
+
+                    override fun onDenied(permissions: MutableList<String>, doNotAskAgain: Boolean) {
+                        result.success(mapOf("ok" to false, "need_permission" to true, "granted" to false))
+                    }
+                })
+            return
+        }
+
+        stopDuplexStream()
         cancelRecord()
         try {
             val file = File(activity.cacheDir, "ai_voice_cmd_${System.currentTimeMillis()}.m4a")
@@ -246,6 +542,9 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
     }
 
     fun dispose() {
+        stopDuplexStream()
+        stopPlayback()
+        releaseAudioTrack()
         cancelRecord()
         try {
             tts?.stop()
@@ -254,6 +553,9 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         }
         tts = null
         ttsReady = false
+        streamSink = null
+        streamChannel?.setStreamHandler(null)
+        streamChannel = null
         channel?.setMethodCallHandler(null)
         channel = null
     }

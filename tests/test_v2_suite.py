@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import asyncio
+import numpy as np
+
+from app.gui_grounder import parse_mai_coordinate
+from app.llm_router import AgentOrchestrator
+from app.omni_front_brain import is_barge_in_stop_phrase, parse_omni_front_reply
+from app.tts_service import split_tts_clauses, tts_service
+from app.turn_detector import StreamingTurnTracker, predict_turn_complete, turn_detector_status
+
+
+def test_parse_mai_coordinate_formats():
+    # 1) Official MAI-UI <answer> JSON (0..999 scale)
+    raw = '<grounding_think>locate gear icon</grounding_think>\n<answer>\n{"coordinate": [500, 250]}\n</answer>'
+    parsed = parse_mai_coordinate(raw)
+    assert parsed is not None
+    (nx, ny), think = parsed
+    assert abs(nx - 500 / 999.0) < 0.002
+    assert abs(ny - 250 / 999.0) < 0.002
+    assert "gear" in think
+
+    # 2) Bbox 4-coord center fallback
+    raw2 = '<answer>{"bbox": [100, 200, 300, 400]}</answer>'
+    parsed2 = parse_mai_coordinate(raw2)
+    assert parsed2 is not None
+    (nx2, ny2), _ = parsed2
+    assert abs(nx2 - 200 / 999.0) < 0.002
+    assert abs(ny2 - 300 / 999.0) < 0.002
+
+
+def test_omni_front_reply_parsing():
+    assert is_barge_in_stop_phrase("停下")
+    assert is_barge_in_stop_phrase("别点了！")
+    assert not is_barge_in_stop_phrase("帮我打开微信")
+
+    r1 = parse_omni_front_reply("[INTERRUPT]")
+    assert r1["kind"] == "interrupt"
+
+    r2 = parse_omni_front_reply("好的，我帮你打开微信。[DISPATCH:帮我打开微信]")
+    assert r2["kind"] == "dispatch"
+    assert r2["task_instruction"] == "帮我打开微信"
+    assert "打开微信" in r2["spoken_reply"]
+
+    r3 = parse_omni_front_reply("屏幕上显示的是 Antigravity 编辑器。")
+    assert r3["kind"] == "direct_reply"
+
+
+def test_tts_clause_splitting_and_synthesis():
+    clauses = split_tts_clauses("好的，正在帮你打开微信。打开后请告诉我需要发给谁？")
+    assert len(clauses) >= 2
+    st = tts_service.status()
+    assert st["ready"] is True
+    pcm = tts_service.synthesize_clause_pcm16("你好，收到指令。")
+    assert len(pcm) > 6400  # > 200ms 16kHz PCM16
+
+
+def test_smart_turn_v3_and_streaming_tracker():
+    st = turn_detector_status()
+    assert st["smart_turn_ready"] is True
+    assert st["silero_vad_ready"] is True
+
+    # Synthesize a complete Chinese sentence via Kokoro TTS and feed it into Smart Turn v3.2 + StreamingTurnTracker
+    pcm_complete = tts_service.synthesize_clause_pcm16("帮我打开微信。")
+    f32_complete = np.frombuffer(pcm_complete, dtype=np.int16).astype(np.float32) / 32768.0
+    res = predict_turn_complete(f32_complete)
+    assert res["latency_ms"] < 250.0
+    assert 0.0 <= res["probability"] <= 1.0
+
+    # Feed speech + trailing silence in 200ms chunks into StreamingTurnTracker -> must detect speech & finish turn
+    tracker = StreamingTurnTracker()
+    silence = np.zeros(16000 * 2, dtype=np.int16).tobytes()
+    stream_bytes = pcm_complete + silence
+    got_barge = False
+    got_utterance = None
+    for off in range(0, len(stream_bytes), 6400):
+        ev = tracker.feed_pcm16(stream_bytes[off : off + 6400])
+        if ev["barge_in"]:
+            got_barge = True
+        if ev["utterance_f32"] is not None:
+            got_utterance = ev["utterance_f32"]
+            break
+    assert got_barge is True
+    assert got_utterance is not None and got_utterance.size > 4000
+
+
+def test_orchestrator_clarify_resume():
+    async def _run():
+        orch = AgentOrchestrator()
+        events = []
+
+        async def emit(e):
+            events.append(e)
+
+        task = asyncio.create_task(orch._request_clarify("t1", "发给谁？", ["文件传输助手", "张三"], emit))
+        await asyncio.sleep(0.05)
+        assert orch.has_pending_clarify() is True
+        assert events[-1]["type"] == "ask_user"
+        cid = events[-1]["clarify_id"]
+        assert orch.resolve_clarify("文件传输助手", clarify_id=cid) is True
+        ans = await task
+        assert ans == "文件传输助手"
+        assert orch.has_pending_clarify() is False
+
+    asyncio.run(_run())

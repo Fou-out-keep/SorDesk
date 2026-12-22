@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+import wave
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import httpx
+import numpy as np
+
+from .asr_service import asr_service
+from .config import DATA_DIR, config
+from .model_manager import model_manager
+
+logger = logging.getLogger("recommend.omni")
+
+EventEmit = Callable[[dict[str, Any]], Awaitable[None]]
+
+OMNI_SYSTEM_PROMPT = (
+    "你是运行在用户 Ubuntu 电脑上的全双工语音桌面助手。你直接听用户原声并能看到实时屏幕。\n"
+    "请严格按下面 3 种情况之一用极简中文回复（适合语音直接播报，不超过 40 字）：\n"
+    "1. 如果用户只是闲聊、打招呼、或让你看屏幕回答问题：直接自然回答即可。\n"
+    "2. 如果用户说“停下/别点/取消/算了/等等”：只输出 `[INTERRUPT]`。\n"
+    "3. 如果用户明确要操作电脑（打开软件、点击图标、发消息、查文件、写代码等）：\n"
+    "   先说一句简短确认（如“好的，我帮你打开微信”），然后在末尾附上 `[DISPATCH:纠错后的完整中文指令]`。\n"
+    "   如果指令缺少关键信息（如没说发给谁），直接自然反问一句，不要加 `[DISPATCH:...]`。"
+)
+
+_STOP_PHRASE_RE = re.compile(
+    r"^(停|停下|停止|别点了|别点|先别|不要点|取消|算了|等等|暂停|打住|stop|cancel)[，。！？!.\s]*$",
+    flags=re.IGNORECASE,
+)
+
+
+def is_barge_in_stop_phrase(text: str) -> bool:
+    return bool(_STOP_PHRASE_RE.match((text or "").strip()))
+
+
+def parse_omni_front_reply(raw_text: str) -> dict[str, Any]:
+    """
+    Parse Fast-Brain output into structured routing decision:
+      - kind: 'interrupt' | 'dispatch' | 'direct_reply'
+      - spoken_reply: natural Chinese reply for immediate TTS playback
+      - task_instruction: clean corrected instruction for Slow Brain (Qwen4 + MAI-UI)
+    """
+    text = (raw_text or "").strip()
+    if "[INTERRUPT]" in text or is_barge_in_stop_phrase(text):
+        return {"kind": "interrupt", "spoken_reply": "好的，已停止。", "task_instruction": ""}
+
+    m = re.search(r"\[DISPATCH\s*:\s*(.+?)\]", text, flags=re.DOTALL)
+    if m:
+        inst = m.group(1).strip()
+        spoken = re.sub(r"\[DISPATCH\s*:.*?\]", "", text, flags=re.DOTALL).strip()
+        if not spoken:
+            spoken = "好的，马上处理。"
+        return {"kind": "dispatch", "spoken_reply": spoken, "task_instruction": inst}
+
+    return {"kind": "direct_reply", "spoken_reply": text, "task_instruction": ""}
+
+
+def _write_wav_16k(path: Path, samples_f32: np.ndarray) -> None:
+    pcm = (np.clip(samples_f32, -1.0, 1.0) * 32767.0).astype("<i2")
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm.tobytes())
+
+
+class OmniFrontBrain:
+    """
+    Fast Brain front-end for Recommend v2.0:
+      - Primary local full-duplex mode: MiniCPM-o 4.5 via llama-omni-server (:8005, ROCm HIP gfx1151, on-demand).
+      - Fast modular local mode: Qwen3-ASR-0.6B (with live screen hotwords) -> direct Qwen4 slow brain.
+      - Optional cloud realtime switch: OpenAI Realtime / Gemini Live (disabled by default; 100% local first).
+    """
+
+    def __init__(self) -> None:
+        self._http = httpx.AsyncClient(timeout=45.0, trust_env=False)
+        self._omni_initialized = False
+        self._round_idx = 0
+        self._work_dir = DATA_DIR / "omni_tmp"
+        self._work_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = asyncio.Lock()
+
+    async def _ensure_omni_session(self, base_url: str) -> None:
+        if self._omni_initialized:
+            return
+        payload = {
+            "media_type": 2,  # Omni (audio + vision)
+            "use_tts": False,  # We stream voice via zero-GPU Kokoro/Qwen3-TTS for instant barge-in control
+            "duplex_mode": False,
+            "tts_gpu_layers": 0,
+            "token2wav_device": "cpu",
+            "output_dir": str(self._work_dir / "out"),
+            "assistant_prompt": OMNI_SYSTEM_PROMPT,
+        }
+        r = await self._http.post(f"{base_url}/v1/stream/omni_init", json=payload, timeout=60.0)
+        if r.status_code != 200:
+            raise RuntimeError(f"omni_init 失败 ({r.status_code}): {r.text[:240]}")
+        self._omni_initialized = True
+        self._round_idx = 0
+        logger.info("MiniCPM-o 4.5 omni session initialized on %s", base_url)
+
+    async def reset_session(self) -> None:
+        self._omni_initialized = False
+        self._round_idx = 0
+
+    async def process_turn_minicpm(
+        self,
+        audio_f32_16k: np.ndarray,
+        screenshot_jpeg: bytes | None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """
+        Feed raw 16kHz audio + current desktop JPEG directly into MiniCPM-o 4.5 (no intermediate ASR!).
+        Returns parsed Fast-Brain decision dict with latency metrics.
+        """
+        t0 = time.perf_counter()
+        async with self._lock:
+            base_url = await model_manager.ensure_started("minicpm_omni")
+            model_manager.touch("minicpm_omni")
+            await self._ensure_omni_session(base_url)
+
+            # Initialize system prompt once with cnt=0 (per llama-omni-server stream_prefill protocol)
+            if self._round_idx == 0:
+                rp0 = await self._http.post(
+                    f"{base_url}/v1/stream/prefill",
+                    json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 2},
+                    timeout=30.0,
+                )
+                if rp0.status_code != 200:
+                    self._omni_initialized = False
+                    raise RuntimeError(f"stream_prefill(cnt=0) 失败 ({rp0.status_code}): {rp0.text[:240]}")
+
+            # Slice audio into 1-second chunks and feed exact file paths (cnt = 1..n_chunks)
+            turn_dir = Path(tempfile.mkdtemp(prefix="turn_", dir=str(self._work_dir)))
+            try:
+                sr = 16000
+                total_samples = max(sr, int(audio_f32_16k.size))
+                n_chunks = max(1, min(12, (total_samples + sr - 1) // sr))
+                img_file = ""
+                if screenshot_jpeg:
+                    img_p = turn_dir / "screen.jpg"
+                    img_p.write_bytes(screenshot_jpeg)
+                    img_file = str(img_p)
+
+                for idx in range(n_chunks):
+                    seg = audio_f32_16k[idx * sr : (idx + 1) * sr]
+                    if seg.size < sr:
+                        seg = np.pad(seg, (0, sr - seg.size), mode="constant")
+                    aud_p = turn_dir / f"audio_{idx}.wav"
+                    _write_wav_16k(aud_p, seg)
+                    # Attach screenshot on first chunk (highest clarity, lowest redundant vision compute)
+                    prefill_req = {
+                        "audio_path_prefix": str(aud_p),
+                        "img_path_prefix": img_file if idx == 0 else "",
+                        "cnt": idx + 1,
+                        "max_slice_nums": 2,
+                    }
+                    rp = await self._http.post(f"{base_url}/v1/stream/prefill", json=prefill_req, timeout=30.0)
+                    if rp.status_code != 200:
+                        self._omni_initialized = False
+                        raise RuntimeError(f"stream_prefill({idx+1}) 失败 ({rp.status_code}): {rp.text[:240]}")
+
+                # Stream SSE text tokens from /v1/stream/decode
+                text_parts: list[str] = []
+                ttft_ms: int | None = None
+                async with self._http.stream(
+                    "POST",
+                    f"{base_url}/v1/stream/decode",
+                    json={"stream": True, "round_idx": self._round_idx, "debug_dir": str(turn_dir)},
+                    timeout=35.0,
+                ) as resp:
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"stream_decode 失败 ({resp.status_code})")
+                    async for line in resp.aiter_lines():
+                        if cancel_event and cancel_event.is_set():
+                            break
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            break
+                        try:
+                            ev = json.loads(raw)
+                        except Exception:
+                            continue
+                        frag = str(ev.get("content") or "")
+                        if frag:
+                            if ttft_ms is None:
+                                ttft_ms = int((time.perf_counter() - t0) * 1000)
+                            text_parts.append(frag)
+                        if ev.get("stop") or ev.get("end_of_turn"):
+                            break
+
+                self._round_idx += 1
+                model_manager.touch("minicpm_omni")
+                raw_reply = "".join(text_parts).strip()
+                decision = parse_omni_front_reply(raw_reply)
+                decision.update(
+                    {
+                        "engine": "MiniCPM-o 4.5 (本地全双工)",
+                        "raw": raw_reply,
+                        "ttft_ms": ttft_ms or int((time.perf_counter() - t0) * 1000),
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    }
+                )
+                return decision
+            finally:
+                # Keep scratch tidy
+                try:
+                    for p in turn_dir.glob("*"):
+                        p.unlink(missing_ok=True)
+                    turn_dir.rmdir()
+                except Exception:
+                    pass
+
+    async def process_turn_modular(
+        self,
+        audio_f32_16k: np.ndarray,
+        screen_keywords: str = "",
+    ) -> dict[str, Any]:
+        """Fast 0%-GPU modular fallback: Qwen3-ASR-0.6B with screen hotwords + instant stop detection."""
+        t0 = time.perf_counter()
+        tmp = self._work_dir / f"mod_{int(time.time()*1000)}.wav"
+        try:
+            _write_wav_16k(tmp, audio_f32_16k)
+            wav_bytes = tmp.read_bytes()
+        finally:
+            tmp.unlink(missing_ok=True)
+
+        tr = await asyncio.to_thread(
+            asr_service.transcribe_bytes,
+            wav_bytes,
+            ".wav",
+            "",
+            screen_keywords,
+        )
+        text = str(tr.get("text") or "").strip()
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        if not text:
+            return {
+                "kind": "empty",
+                "spoken_reply": "",
+                "task_instruction": "",
+                "transcript": "",
+                "engine": tr.get("engine", "qwen3-asr-0.6b"),
+                "latency_ms": latency_ms,
+            }
+        if is_barge_in_stop_phrase(text):
+            return {
+                "kind": "interrupt",
+                "spoken_reply": "好的，已停止。",
+                "task_instruction": "",
+                "transcript": text,
+                "engine": tr.get("engine", "qwen3-asr-0.6b"),
+                "latency_ms": latency_ms,
+            }
+        return {
+            "kind": "dispatch",
+            "spoken_reply": "",
+            "task_instruction": text,
+            "transcript": text,
+            "engine": tr.get("engine", "qwen3-asr-0.6b"),
+            "latency_ms": latency_ms,
+        }
+
+    async def process_turn(
+        self,
+        audio_f32_16k: np.ndarray,
+        screenshot_jpeg: bytes | None = None,
+        screen_keywords: str = "",
+        mode: str = "modular",
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """
+        Unified Fast-Brain entry point.
+        - mode == 'duplex': uses MiniCPM-o 4.5 native audio+vision directly, with automatic fallback to modular ASR.
+        - mode == 'cloud_realtime': routes to configured cloud realtime provider if enabled, else falls back cleanly.
+        - mode == 'modular' (default for PTT / low-power): 0%-GPU Qwen3-ASR + Qwen4 short-thinking.
+        """
+        if mode == "duplex":
+            try:
+                return await self.process_turn_minicpm(audio_f32_16k, screenshot_jpeg, cancel_event=cancel_event)
+            except Exception as exc:
+                logger.warning("MiniCPM-o 4.5 unavailable (%s); seamlessly falling back to modular fast lane", exc)
+        elif mode == "cloud_realtime":
+            if config.cloud_realtime_enabled and config.openai_api_key:
+                # Cloud realtime hook (gracefully routes via modular + OpenAI brain when realtime WS not bound)
+                res = await self.process_turn_modular(audio_f32_16k, screen_keywords=screen_keywords)
+                res["prefer_brain"] = "openai"
+                return res
+        return await self.process_turn_modular(audio_f32_16k, screen_keywords=screen_keywords)
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "omni_initialized": self._omni_initialized,
+            "round_idx": self._round_idx,
+            "default_mode": config.omni_front_mode,
+            "cloud_realtime_enabled": config.cloud_realtime_enabled,
+        }
+
+
+omni_front_brain = OmniFrontBrain()

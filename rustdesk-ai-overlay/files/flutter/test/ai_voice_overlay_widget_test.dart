@@ -39,11 +39,21 @@ void main() {
             'ext': '.m4a',
           };
         }
-        if (call.method == 'cancelRecord') {
+        if (call.method == 'cancelRecord' ||
+            call.method == 'stopDuplexStream' ||
+            call.method == 'stopPlayback') {
           return true;
+        }
+        if (call.method == 'startDuplexStream') {
+          return {'ok': true, 'aec': true, 'ns': true, 'sr': 16000};
         }
         return null;
       },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.carriez.flutter_hbb/ai_audio_stream'),
+      (MethodCall call) async => null,
     );
 
     bool canvasTapped = false;
@@ -171,6 +181,37 @@ void main() {
     expect(find.byKey(const Key('rdai_text_input')), findsOneWidget);
     final drawerRect = tester.getRect(find.byKey(const Key('rdai_control_drawer')));
     expect(drawerRect.height, lessThanOrEqualTo(140));
+
+    // 7. Test v2.0 ask_user clarify banner + option tap -> sends clarify_reply
+    await tester.tap(find.byKey(const Key('rdai_switch_to_voice')));
+    await tester.pump(const Duration(milliseconds: 100));
+    ai.pendingClarify.value = {
+      'clarify_id': 'c123',
+      'question': '发给微信里的哪位联系人？',
+      'options': ['文件传输助手', '张三'],
+    };
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('rdai_clarify_banner')), findsOneWidget);
+    await tester.tap(find.text('文件传输助手'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(sent.any((m) => m.contains('"op":"clarify_reply"') && m.contains('文件传输助手')), isTrue);
+    ai.isRunning.value = false;
+    await tester.pump();
+
+    // 8. Test v2.0 Full-Duplex Call start -> active bar -> barge-in -> hangup!
+    await tester.tap(find.byKey(const Key('rdai_duplex_toggle')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const Key('rdai_duplex_active_bar')), findsOneWidget);
+    expect(sent.any((m) => m.contains('"op":"stream_start"')), isTrue);
+    ai.isAiSpeaking.value = true;
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('rdai_barge_in_btn')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(sent.any((m) => m.contains('"op":"barge_in"')), isTrue);
+    await tester.tap(find.byKey(const Key('rdai_duplex_hangup')));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(sent.any((m) => m.contains('"op":"stream_stop"')), isTrue);
+    expect(find.text('按住 说话'), findsOneWidget);
 
     // Drain any toast notice timer cleanly
     await tester.pump(const Duration(seconds: 4));

@@ -69,6 +69,13 @@ class AppConfig:
         self.asr_engine: str = get("ASR_ENGINE", "sensevoice")
         self.asr_language: str = get("ASR_LANGUAGE", "zh")
 
+        # Recommend v2.0 dual-brain & streaming voice controls (100% local by default)
+        self.omni_front_mode: str = get("OMNI_FRONT_MODE", "modular")  # modular | duplex | cloud_realtime
+        self.short_thinking_enabled: bool = get("SHORT_THINKING_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.mai_ui_enabled: bool = get("MAI_UI_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.tts_enabled: bool = get("TTS_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.cloud_realtime_enabled: bool = get("CLOUD_REALTIME_ENABLED", "false").lower() in ("1", "true", "yes")
+
         self.stream_fps: int = max(2, min(30, int(get("STREAM_FPS", "15"))))
         self.stream_quality: int = max(30, min(95, int(get("STREAM_QUALITY", "70"))))
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import logging
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,10 +20,15 @@ from pydantic import BaseModel
 from .asr_service import asr_service
 from .browser_ctl import chrome_ctl
 from .config import ROOT_DIR, config
+from .gui_grounder import gui_grounder
 from .llm_router import orchestrator
+from .model_manager import model_manager
+from .omni_front_brain import is_barge_in_stop_phrase, omni_front_brain
 from .portal_desktop import portal_desktop
 from .system_ctl import open_app
+from .tts_service import tts_service
 from .tunnel_ctl import tunnel_mgr
+from .turn_detector import StreamingTurnTracker, turn_detector_status
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,8 +38,18 @@ logger = logging.getLogger("recommend.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="1.0.0")
+app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="2.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.on_event("startup")
+async def _v2_startup() -> None:
+    model_manager.start_reaper()
+
+
+@app.on_event("shutdown")
+async def _v2_shutdown() -> None:
+    await model_manager.stop_all()
 
 
 class ConnectionManager:
@@ -500,6 +517,9 @@ async def run_task(request: Request, body: TaskReq):
     text = body.instruction.strip()
     if not text:
         raise HTTPException(status_code=400, detail="指令不能为空")
+    if orchestrator.has_pending_clarify():
+        orchestrator.resolve_clarify(text)
+        return {"accepted": True, "clarified": True, "instruction": text}
     mode = (body.brain_mode or config.default_brain_mode or "local").strip()
 
     async def _bg():
@@ -538,6 +558,13 @@ async def upload_voice(
 
     intent = (tr.get("intent") or tr.get("text") or "").strip()
     if auto_run and intent:
+        if is_barge_in_stop_phrase(intent):
+            res = orchestrator.stop_current()
+            await ws_hub.broadcast({"type": "task_stopped", **res})
+            return {"transcript": tr, "auto_run": False, "stopped": True}
+        if orchestrator.has_pending_clarify():
+            orchestrator.resolve_clarify(intent)
+            return {"transcript": tr, "auto_run": True, "clarified": True}
         orchestrator.stop_current()
 
         async def _bg():
@@ -573,6 +600,269 @@ async def confirm_task(request: Request, body: ConfirmReq):
     _check_http_auth(request)
     ok = orchestrator.resolve_confirm(body.confirm_id, body.approved)
     return {"resolved": ok}
+
+
+class ClarifyReq(BaseModel):
+    clarify_id: str = ""
+    answer: str
+
+
+@app.post("/api/task/clarify")
+async def clarify_task(request: Request, body: ClarifyReq):
+    _check_http_auth(request)
+    ok = orchestrator.resolve_clarify(body.answer, clarify_id=body.clarify_id)
+    return {"resolved": ok}
+
+
+class TtsReq(BaseModel):
+    text: str
+
+
+@app.post("/api/tts/synthesize")
+async def synthesize_tts(request: Request, body: TtsReq):
+    _check_http_auth(request)
+    txt = body.text.strip()
+    if not txt:
+        raise HTTPException(status_code=400, detail="文本不能为空")
+    pcm = await asyncio.to_thread(tts_service.synthesize_clause_pcm16, txt)
+    return Response(content=pcm, media_type="application/octet-stream", headers={"X-Sample-Rate": "16000"})
+
+
+@app.get("/api/v2/status")
+async def v2_status(request: Request):
+    _check_http_auth(request)
+    return {
+        "version": "2.0.0",
+        "models": await model_manager.status(),
+        "turn_detector": turn_detector_status(),
+        "tts": tts_service.status(),
+        "omni_front": omni_front_brain.status(),
+        "features": {
+            "short_thinking_enabled": config.short_thinking_enabled,
+            "mai_ui_enabled": config.mai_ui_enabled,
+            "tts_enabled": config.tts_enabled,
+            "cloud_realtime_enabled": config.cloud_realtime_enabled,
+        },
+    }
+
+
+@app.post("/api/v2/model/{name}/start")
+async def v2_model_start(request: Request, name: str):
+    _check_http_auth(request)
+    try:
+        url = await model_manager.ensure_started(name)
+        return {"ok": True, "name": name, "url": url}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/v2/model/{name}/stop")
+async def v2_model_stop(request: Request, name: str):
+    _check_http_auth(request)
+    await model_manager.stop(name)
+    return {"ok": True, "name": name}
+
+
+@app.websocket("/ws/voice_stream")
+async def ws_voice_stream(ws: WebSocket):
+    """
+    Recommend v2.0 Full-Duplex Bidirectional Streaming Voice WebSocket:
+      - Uplink: 16kHz mono PCM16 frames (base64) -> Silero VAD v5 + Pipecat Smart Turn v3.2
+      - Barge-in: sustained human voice immediately stops streaming TTS & notifies phone AudioTrack.flush()
+      - Fast Brain: MiniCPM-o 4.5 (duplex mode) or Qwen3-ASR + Qwen4 short-thinking (modular mode)
+      - Downlink: streaming 16kHz PCM16 200ms TTS chunks (Kokoro v1.1 / Qwen3-TTS, 0% GPU) + status/clarify events
+    """
+    if not _check_ws_auth(ws):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    tracker = StreamingTurnTracker()
+    tts_cancel = asyncio.Event()
+    tts_task: asyncio.Task | None = None
+    turn_cancel = asyncio.Event()
+    stream_mode = "duplex"  # duplex | modular | cloud_realtime
+    brain_mode = config.default_brain_mode or "local"
+
+    async def safe_send(obj: dict[str, Any]) -> None:
+        try:
+            await ws.send_json(obj)
+        except Exception:
+            pass
+
+    async def stop_tts(notify: bool = True) -> None:
+        nonlocal tts_task
+        tts_cancel.set()
+        if tts_task and not tts_task.done():
+            tts_task.cancel()
+            try:
+                await tts_task
+            except BaseException:
+                pass
+        tts_task = None
+        if notify:
+            await safe_send({"type": "tts_stop"})
+
+    async def speak_streaming(text: str) -> None:
+        nonlocal tts_task
+        if not config.tts_enabled or not text.strip():
+            return
+        await stop_tts(notify=False)
+        tts_cancel.clear()
+
+        async def _run_tts():
+            try:
+                async for seq, chunk in tts_service.stream_pcm16(text, cancel_event=tts_cancel):
+                    await safe_send(
+                        {
+                            "type": "tts_chunk",
+                            "seq": seq,
+                            "sr": 16000,
+                            "data": base64.b64encode(chunk).decode("ascii"),
+                        }
+                    )
+                if not tts_cancel.is_set():
+                    await safe_send({"type": "tts_done"})
+            except asyncio.CancelledError:
+                pass
+
+        tts_task = asyncio.create_task(_run_tts())
+
+    async def handle_complete_utterance(audio_f32: np.ndarray, turn_info: dict[str, Any] | None) -> None:
+        turn_cancel.clear()
+        await safe_send({"type": "turn_end", "turn_info": turn_info or {}})
+        jpeg, _, _, _ = portal_desktop.get_latest_frame()
+        decision = await omni_front_brain.process_turn(
+            audio_f32,
+            screenshot_jpeg=jpeg,
+            screen_keywords=orchestrator.last_screen_keywords,
+            mode=stream_mode,
+            cancel_event=turn_cancel,
+        )
+        kind = decision.get("kind", "empty")
+        spoken = str(decision.get("spoken_reply") or "").strip()
+        transcript = str(decision.get("transcript") or decision.get("task_instruction") or "").strip()
+
+        if kind == "empty":
+            await safe_send({"type": "transcript", "text": ""})
+            return
+
+        if kind == "interrupt":
+            await stop_tts(notify=True)
+            orchestrator.stop_current()
+            await safe_send({"type": "task_stopped", "stopped": True})
+            if spoken:
+                await speak_streaming(spoken)
+            return
+
+        if transcript:
+            await safe_send({"type": "transcript", "text": transcript, "engine": decision.get("engine", "")})
+
+        if kind == "direct_reply":
+            await safe_send(
+                {
+                    "type": "task_done",
+                    "ok": True,
+                    "reply": spoken,
+                    "brain": decision.get("engine", "MiniCPM-o 4.5"),
+                }
+            )
+            await speak_streaming(spoken)
+            return
+
+        # kind == 'dispatch': speak fast acknowledgment immediately & dispatch Slow Brain asynchronously!
+        inst = str(decision.get("task_instruction") or transcript).strip()
+        if orchestrator.has_pending_clarify() and inst:
+            orchestrator.resolve_clarify(inst)
+            return
+        if spoken:
+            await speak_streaming(spoken)
+
+        effective_brain = str(decision.get("prefer_brain") or brain_mode)
+        orchestrator.stop_current()
+
+        async def _emit_both(evt: dict[str, Any]) -> None:
+            await ws_hub.broadcast(evt)
+            await safe_send(evt)
+            etype = evt.get("type")
+            if etype == "task_done":
+                reply_txt = str(evt.get("reply") or "").strip()
+                if reply_txt:
+                    await speak_streaming(reply_txt)
+            elif etype == "ask_user":
+                q_txt = str(evt.get("question") or "").strip()
+                if q_txt:
+                    await speak_streaming(q_txt)
+
+        async def _bg():
+            await orchestrator.run_instruction(inst, effective_brain, _emit_both, include_screen=True)
+
+        orchestrator._active_task = asyncio.create_task(_bg())
+
+    utterance_task: asyncio.Task | None = None
+    try:
+        await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status(), "tts": tts_service.status()})
+        while True:
+            msg = await ws.receive_json()
+            op = str(msg.get("op") or "").strip()
+
+            if op == "stream_start":
+                stream_mode = str(msg.get("mode") or config.omni_front_mode or "duplex")
+                brain_mode = str(msg.get("brain_mode") or config.default_brain_mode or "local")
+                tracker.reset()
+                await stop_tts(notify=False)
+                await safe_send({"type": "stream_started", "mode": stream_mode, "brain_mode": brain_mode})
+
+            elif op == "pcm_frame":
+                b64 = str(msg.get("data") or "")
+                if not b64:
+                    continue
+                pcm_bytes = base64.b64decode(b64)
+                ev = tracker.feed_pcm16(pcm_bytes)
+                if ev["barge_in"]:
+                    turn_cancel.set()
+                    await stop_tts(notify=True)
+                    await safe_send({"type": "barge_in_ack"})
+                if ev["utterance_f32"] is not None:
+                    if utterance_task and not utterance_task.done():
+                        turn_cancel.set()
+                        utterance_task.cancel()
+                    utterance_task = asyncio.create_task(
+                        handle_complete_utterance(ev["utterance_f32"], ev["turn_info"])
+                    )
+
+            elif op == "barge_in":
+                turn_cancel.set()
+                await stop_tts(notify=True)
+                orchestrator.stop_current()
+                tracker.reset()
+                await safe_send({"type": "task_stopped", "stopped": True})
+
+            elif op == "clarify_reply":
+                ans = str(msg.get("answer") or "").strip()
+                cid = str(msg.get("clarify_id") or "")
+                if ans:
+                    orchestrator.resolve_clarify(ans, clarify_id=cid)
+
+            elif op == "speak":
+                txt = str(msg.get("text") or "").strip()
+                if txt:
+                    await speak_streaming(txt)
+
+            elif op == "stream_stop":
+                turn_cancel.set()
+                await stop_tts(notify=True)
+                tracker.reset()
+                await safe_send({"type": "stream_stopped"})
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("ws_voice_stream closed with err: %s", exc)
+    finally:
+        turn_cancel.set()
+        await stop_tts(notify=False)
+        if utterance_task and not utterance_task.done():
+            utterance_task.cancel()
 
 
 class SettingsPatch(BaseModel):

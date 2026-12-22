@@ -205,7 +205,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     if (txt.isEmpty) return;
     _textCtrl.clear();
     unawaited(_exitTextInputMode(switchToVoice: false));
-    _ai.sendTextTask(txt);
+    if (_ai.pendingClarify.value != null) {
+      _ai.sendClarifyReply(txt);
+    } else {
+      _ai.sendTextTask(txt);
+    }
   }
 
   void _snapOrbToEdge(double screenW) {
@@ -349,6 +353,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                               const Divider(height: 1, color: Color(0x2694A3B8)),
                             ],
                             _buildConfirmBanner(),
+                            _buildClarifyBanner(),
                             Flexible(child: _buildBody(compactKb: compactKb)),
                             const Divider(height: 1, color: Color(0x2694A3B8)),
                             _buildBottomBar(compactKb: compactKb),
@@ -984,6 +989,77 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     });
   }
 
+  Widget _buildClarifyBanner() {
+    return Obx(() {
+      final c = _ai.pendingClarify.value;
+      if (c == null) return const SizedBox.shrink();
+      final q = (c['question'] ?? '请确认一下').toString();
+      final rawOpts = c['options'];
+      final opts = rawOpts is List
+          ? rawOpts.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
+          : <String>[];
+      return Container(
+        key: const Key('rdai_clarify_banner'),
+        width: double.infinity,
+        color: const Color(0xCC1E1B4B),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.help_outline_rounded,
+                    color: Color(0xFFA5B4FC), size: 16),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    q,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+            if (opts.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: opts.map((opt) {
+                  return GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _ai.sendClarifyReply(opt);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF312E81),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0x80818CF8)),
+                      ),
+                      child: Text(
+                        opt,
+                        style: const TextStyle(
+                            color: Color(0xFFE0E7FF), fontSize: 12),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ],
+        ),
+      );
+    });
+  }
+
   Widget _buildBody({bool compactKb = false}) {
     return Obx(() {
       if (_ai.feed.isEmpty && !_ai.isRunning.value && !_ai.isSending.value) {
@@ -1195,9 +1271,116 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         final rec = _ai.isRecording.value || _holdingPtt;
         final cancel = _ai.recordCancelling.value;
         final run = _ai.isRunning.value;
+        final duplex = _ai.duplexCallActive.value;
+        final speaking = _ai.isAiSpeaking.value;
+
+        if (!_textInputMode && duplex) {
+          // v2.0 Full-Duplex Hands-Free Call Bar (MiniCPM-o 4.5 + Hardware AEC + Instant Barge-In)
+          return Row(
+            children: [
+              GestureDetector(
+                key: const Key('rdai_duplex_mode_chip'),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _ai.duplexMode.value =
+                      _ai.duplexMode.value == 'duplex' ? 'modular' : 'duplex';
+                  _ai.showNotice(_ai.duplexMode.value == 'duplex'
+                      ? '下轮切至 MiniCPM-o 原生全双工'
+                      : '下轮切至 0%GPU 轻量语调通话');
+                },
+                child: Container(
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0x6622C55E)),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    _ai.duplexMode.value == 'duplex' ? 'Omni' : '轻量',
+                    style: const TextStyle(
+                        color: Color(0xFF86EFAC),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Container(
+                  key: const Key('rdai_duplex_active_bar'),
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF064E3B), Color(0xFF0F766E)],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF34D399)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.graphic_eq_rounded,
+                          color: Color(0xFF6EE7B7), size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          speaking ? 'AI 播报中 · 开口可打断' : '实时通话中 · 直接说话',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (speaking || run) ...[
+                const SizedBox(width: 8),
+                IconButton(
+                  key: const Key('rdai_barge_in_btn'),
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFFD97706),
+                    minimumSize: const Size(44, 48),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  tooltip: '立即打断',
+                  onPressed: () {
+                    HapticFeedback.mediumImpact();
+                    _ai.bargeInInterrupt();
+                  },
+                  icon: const Icon(Icons.front_hand_rounded,
+                      color: Colors.white, size: 19),
+                ),
+              ],
+              const SizedBox(width: 8),
+              IconButton(
+                key: const Key('rdai_duplex_hangup'),
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  minimumSize: const Size(48, 48),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                tooltip: '挂断通话',
+                onPressed: () {
+                  HapticFeedback.mediumImpact();
+                  unawaited(_ai.stopDuplexCall());
+                },
+                icon: const Icon(Icons.call_end_rounded,
+                    color: Colors.white, size: 21),
+              ),
+            ],
+          );
+        }
 
         if (!_textInputMode) {
-          // WeChat-Style Voice-First Bar: 0ms instant push-to-talk via raw Listener!
+          // WeChat-Style Voice-First Bar: 0ms instant push-to-talk via raw Listener + 1-tap Full-Duplex Call!
           return Row(
             children: [
               IconButton(
@@ -1272,21 +1455,32 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   ),
                 ),
               ),
-              if (run) ...[
-                const SizedBox(width: 8),
-                IconButton(
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF991B1B),
-                    minimumSize: const Size(44, 48),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                  ),
-                  tooltip: '停止',
-                  onPressed: _ai.sendStop,
-                  icon: const Icon(Icons.stop_rounded,
-                      color: Colors.white, size: 21),
+              const SizedBox(width: 8),
+              IconButton(
+                key: const Key('rdai_duplex_toggle'),
+                style: IconButton.styleFrom(
+                  backgroundColor: run
+                      ? const Color(0xFF991B1B)
+                      : const Color(0xFF065F46),
+                  minimumSize: const Size(44, 48),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
                 ),
-              ],
+                tooltip: run ? '停止' : '开启全双工通话',
+                onPressed: () {
+                  HapticFeedback.mediumImpact();
+                  if (run) {
+                    _ai.sendStop();
+                  } else {
+                    unawaited(_ai.startDuplexCall());
+                  }
+                },
+                icon: Icon(
+                  run ? Icons.stop_rounded : Icons.call_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
             ],
           );
         }

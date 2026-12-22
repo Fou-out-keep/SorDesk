@@ -19,6 +19,8 @@ class AiBridge {
 
   static const MethodChannel _audioChannel =
       MethodChannel('com.carriez.flutter_hbb/ai_audio');
+  static const EventChannel _audioStreamChannel =
+      EventChannel('com.carriez.flutter_hbb/ai_audio_stream');
 
   static bool isProtocolMessage(String text) {
     return text.startsWith(reqPrefix) || text.startsWith(evtPrefix);
@@ -31,6 +33,9 @@ class AiBridge {
   final RxBool recordCancelling = false.obs;
   final RxInt recordSeconds = 0.obs;
   final RxDouble recordLevel = 0.0.obs; // 0.0..1.0 real mic amplitude
+  final RxBool duplexCallActive = false.obs;
+  final RxString duplexMode = 'duplex'.obs; // 'duplex' (MiniCPM-o 4.5) | 'modular' (0% GPU)
+  final RxBool isAiSpeaking = false.obs;
   final RxString toastNotice = ''.obs;
   final RxBool isSending = false.obs;
   final RxBool isRunning = false.obs;
@@ -43,6 +48,7 @@ class AiBridge {
   final RxBool showFloatingReply = false.obs;
   final RxList<AiFeedItem> feed = <AiFeedItem>[].obs;
   final Rxn<Map<String, dynamic>> pendingConfirm = Rxn<Map<String, dynamic>>();
+  final Rxn<Map<String, dynamic>> pendingClarify = Rxn<Map<String, dynamic>>();
 
   void Function(String msg)? _clientSender;
   String? _activeSessionKey;
@@ -50,6 +56,7 @@ class AiBridge {
   Timer? _ampTimer;
   Timer? _toastTimer;
   Timer? _floatingReplyTimer;
+  StreamSubscription<dynamic>? _duplexSub;
   bool _startingRecord = false;
   bool _pendingStopAfterStart = false;
 
@@ -72,6 +79,9 @@ class AiBridge {
     isRunning.value = false;
     showFloatingReply.value = false;
     pendingConfirm.value = null;
+    pendingClarify.value = null;
+    duplexCallActive.value = false;
+    isAiSpeaking.value = false;
     statusHint.value = '正在连接 AI 宿主...';
     sendPing();
   }
@@ -84,6 +94,9 @@ class AiBridge {
     _ampTimer?.cancel();
     _toastTimer?.cancel();
     _floatingReplyTimer?.cancel();
+    if (duplexCallActive.value) {
+      unawaited(stopDuplexCall());
+    }
     if (isRecording.value) {
       cancelVoiceRecord();
     }
@@ -137,6 +150,109 @@ class AiBridge {
       'confirm_id': confirmId,
       'approved': approved,
     });
+  }
+
+  void sendClarifyReply(String answer) {
+    final c = pendingClarify.value;
+    final cid = (c?['clarify_id'] ?? '').toString();
+    final trimmed = answer.trim();
+    if (trimmed.isEmpty) return;
+    pendingClarify.value = null;
+    _appendFeed(AiFeedItem(kind: 'user', text: trimmed, tag: ''));
+    isRunning.value = true;
+    statusHint.value = '已收到确认，继续执行...';
+    _sendReq({
+      'op': 'clarify_reply',
+      'clarify_id': cid,
+      'answer': trimmed,
+    });
+  }
+
+  Future<bool> startDuplexCall() async {
+    if (duplexCallActive.value) return true;
+    if (isRecording.value) await cancelVoiceRecord();
+    stopSpeak();
+    showFloatingReply.value = false;
+    try {
+      final res = await _audioChannel.invokeMethod<dynamic>('startDuplexStream');
+      if (res is Map && res['ok'] == true) {
+        duplexCallActive.value = true;
+        recordLevel.value = 0.05;
+        statusHint.value = duplexMode.value == 'duplex'
+            ? '全双工通话中 (MiniCPM-o 4.5) · 可随时插话'
+            : '连续通话中 (Smart Turn v3) · 可随时插话';
+        _sendReq({
+          'op': 'stream_start',
+          'mode': duplexMode.value,
+          'brain': brainMode.value,
+        });
+        try {
+          await _duplexSub?.cancel();
+        } catch (_) {}
+        _duplexSub = _audioStreamChannel.receiveBroadcastStream().listen(
+          (dynamic evt) {
+            if (!duplexCallActive.value || evt is! Map) return;
+            final lvl = evt['level'];
+            if (lvl is num) {
+              recordLevel.value = lvl.toDouble().clamp(0.04, 1.0);
+            }
+            final raw = evt['pcm'];
+            if (raw is Uint8List && raw.isNotEmpty) {
+              _sendReq({
+                'op': 'pcm_frame',
+                'data': base64Encode(raw),
+              });
+            }
+          },
+          onError: (Object err) {
+            debugPrint('[AiBridge] duplex stream err: $err');
+          },
+        );
+        return true;
+      }
+      if (res is Map && res['need_permission'] == true) {
+        showNotice(res['granted'] == true ? '已获麦克风权限，请再点一次通话' : '请授予麦克风权限');
+        return false;
+      }
+      showNotice('连续通话启动失败');
+    } catch (e) {
+      debugPrint('[AiBridge] startDuplexCall err: $e');
+      showNotice('连续通话通道异常');
+    }
+    return false;
+  }
+
+  Future<void> stopDuplexCall() async {
+    final wasActive = duplexCallActive.value;
+    duplexCallActive.value = false;
+    isAiSpeaking.value = false;
+    recordLevel.value = 0.0;
+    if (wasActive) {
+      _sendReq({'op': 'stream_stop'});
+      statusHint.value = '已结束实时通话';
+      showNotice('已挂断通话');
+    }
+    try {
+      await _duplexSub?.cancel();
+    } catch (_) {}
+    _duplexSub = null;
+    try {
+      await _audioChannel.invokeMethod('stopDuplexStream');
+    } catch (_) {}
+    try {
+      await _audioChannel.invokeMethod('stopPlayback');
+    } catch (_) {}
+  }
+
+  void bargeInInterrupt() {
+    isAiSpeaking.value = false;
+    isRunning.value = false;
+    try {
+      _audioChannel.invokeMethod('stopPlayback');
+    } catch (_) {}
+    stopSpeak();
+    _sendReq({'op': 'barge_in'});
+    statusHint.value = '已打断，等待你的指令...';
   }
 
   void dismissFloatingReply() {
@@ -376,9 +492,53 @@ class AiBridge {
       statusHint.value = '等待确认敏感操作';
       return;
     }
+    if (type == 'ask_user') {
+      pendingClarify.value = evt;
+      panelOpen.value = true;
+      final q = (evt['question'] ?? '请补充确认细节').toString().trim();
+      _appendFeed(AiFeedItem(kind: 'assistant', text: q, tag: '追问'));
+      statusHint.value = '等待你的确认...';
+      if (!duplexCallActive.value && q.isNotEmpty) {
+        speak(q);
+      }
+      return;
+    }
+    if (type == 'tts_chunk') {
+      if (!ttsEnabled.value) return;
+      final b64 = (evt['data'] ?? '').toString();
+      if (b64.isEmpty) return;
+      final sr = (evt['sr'] is int) ? evt['sr'] as int : 16000;
+      isAiSpeaking.value = true;
+      try {
+        final bytes = base64Decode(b64);
+        _audioChannel.invokeMethod('playPcmChunk', {'bytes': bytes, 'sr': sr});
+      } catch (_) {}
+      return;
+    }
+    if (type == 'tts_stop' || type == 'barge_in_ack') {
+      isAiSpeaking.value = false;
+      try {
+        _audioChannel.invokeMethod('stopPlayback');
+      } catch (_) {}
+      if (type == 'barge_in_ack') {
+        statusHint.value = '已听到你插话，正在聆听...';
+      }
+      return;
+    }
+    if (type == 'tts_done') {
+      isAiSpeaking.value = false;
+      return;
+    }
+    if (type == 'turn_end') {
+      statusHint.value = duplexMode.value == 'duplex'
+          ? 'MiniCPM-o 理解中...'
+          : 'Qwen3-ASR 识别中...';
+      return;
+    }
     if (type == 'task_done') {
       isRunning.value = false;
       pendingConfirm.value = null;
+      pendingClarify.value = null;
       final reply = (evt['reply'] ?? evt['summary'] ?? evt['message'] ?? '已完成')
           .toString()
           .trim();
@@ -386,10 +546,13 @@ class AiBridge {
           _shortBrainTag((evt['brain'] ?? evt['brain_mode'] ?? brainMode.value).toString());
       lastReply.value = reply;
       _appendFeed(AiFeedItem(kind: 'assistant', text: reply, tag: brainTag));
-      statusHint.value = '已就绪';
+      statusHint.value = duplexCallActive.value ? '全双工通话中 · 可继续说话' : '已就绪';
       if (reply.isNotEmpty) {
         _triggerFloatingReply();
-        speak(reply);
+        // During duplex call, host streams Kokoro/Qwen3-TTS PCM directly via tts_chunk!
+        if (!duplexCallActive.value) {
+          speak(reply);
+        }
       }
       return;
     }
@@ -475,7 +638,9 @@ class AiBridge {
   final Map<int, void Function(String)> _hostSenders = {};
   int? _activeHostConnId;
   WebSocket? _hubWs;
+  WebSocket? _voiceWs;
   bool _wsConnecting = false;
+  bool _voiceWsConnecting = false;
   String? _cachedToken;
 
   String get _hubBaseUrl {
@@ -558,7 +723,8 @@ class AiBridge {
                 t == 'task_done' ||
                 t == 'task_error' ||
                 t == 'task_stopped' ||
-                t == 'confirm_required') {
+                t == 'confirm_required' ||
+                t == 'ask_user') {
               _sendHostEvt(cid, _compactEvent(data));
             }
           } catch (_) {}
@@ -576,6 +742,61 @@ class AiBridge {
       _hubWs = null;
     } finally {
       _wsConnecting = false;
+    }
+  }
+
+  Future<void> _ensureVoiceWs() async {
+    if (_voiceWs != null && _voiceWs!.readyState == WebSocket.open) return;
+    if (_voiceWsConnecting) return;
+    _voiceWsConnecting = true;
+    try {
+      final base = _hubBaseUrl;
+      final wsBase = base.startsWith('https://')
+          ? base.replaceFirst('https://', 'wss://')
+          : base.replaceFirst('http://', 'ws://');
+      final tok = _loadAuthToken();
+      final uri = tok != null && tok.isNotEmpty
+          ? '$wsBase/ws/voice_stream?token=${Uri.encodeQueryComponent(tok)}'
+          : '$wsBase/ws/voice_stream';
+      final ws =
+          await WebSocket.connect(uri).timeout(const Duration(seconds: 4));
+      _voiceWs = ws;
+      ws.listen(
+        (raw) {
+          final cid = _activeHostConnId;
+          if (cid == null) return;
+          try {
+            final data = jsonDecode(raw.toString());
+            if (data is! Map<String, dynamic>) return;
+            final t = (data['type'] ?? '').toString();
+            if (t == 'tts_chunk' ||
+                t == 'tts_stop' ||
+                t == 'tts_done' ||
+                t == 'barge_in_ack' ||
+                t == 'turn_end' ||
+                t == 'transcript' ||
+                t == 'ask_user' ||
+                t == 'step' ||
+                t == 'task_done' ||
+                t == 'task_stopped' ||
+                t == 'confirm_required') {
+              _sendHostEvt(cid, _compactEvent(data));
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          _voiceWs = null;
+        },
+        onError: (_) {
+          _voiceWs = null;
+        },
+        cancelOnError: true,
+      );
+    } catch (e) {
+      debugPrint('[AiBridge] Voice WS connect failed: $e');
+      _voiceWs = null;
+    } finally {
+      _voiceWsConnecting = false;
     }
   }
 
@@ -806,6 +1027,48 @@ class AiBridge {
             )
             .timeout(const Duration(seconds: 5));
       } catch (_) {}
+      return;
+    }
+
+    if (op == 'clarify_reply') {
+      try {
+        await http
+            .post(
+              Uri.parse('$_hubBaseUrl/api/task/clarify'),
+              headers: _hubHeaders(jsonContent: true),
+              body: jsonEncode({
+                'clarify_id': req['clarify_id'] ?? '',
+                'answer': req['answer'] ?? '',
+              }),
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {}
+      return;
+    }
+
+    if (op == 'stream_start' ||
+        op == 'pcm_frame' ||
+        op == 'barge_in' ||
+        op == 'stream_stop') {
+      try {
+        await _ensureVoiceWs();
+        if (_voiceWs != null && _voiceWs!.readyState == WebSocket.open) {
+          _voiceWs!.add(jsonEncode({
+            'op': op,
+            if (req.containsKey('mode')) 'mode': req['mode'],
+            if (req.containsKey('brain')) 'brain_mode': req['brain'],
+            if (req.containsKey('data')) 'data': req['data'],
+          }));
+        }
+        if (op == 'stream_stop') {
+          try {
+            await _voiceWs?.close();
+          } catch (_) {}
+          _voiceWs = null;
+        }
+      } catch (e) {
+        debugPrint('[AiBridge] voice stream forward err: $e');
+      }
       return;
     }
   }

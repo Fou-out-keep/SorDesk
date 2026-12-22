@@ -22,8 +22,9 @@ vendor/
 *.bin
 *.so
 
-# Upstream RustDesk full build tree (our custom changes are versioned cleanly in rustdesk-ai-overlay/)
+# Upstream RustDesk & native inference engine build trees
 rustdesk-ai/
+engines/
 
 # IDE & OS files
 .DS_Store
