@@ -87,14 +87,18 @@ class OmniFrontBrain:
     def __init__(self) -> None:
         self._http = httpx.AsyncClient(timeout=45.0, trust_env=False)
         self._omni_initialized = False
+        self._omni_server_pid: int | None = None
         self._round_idx = 0
         self._work_dir = DATA_DIR / "omni_tmp"
         self._work_dir.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
 
-    async def _ensure_omni_session(self, base_url: str) -> None:
-        if self._omni_initialized:
+    async def _ensure_omni_session(self, base_url: str, force: bool = False) -> None:
+        cur_pid = model_manager.get_pid("minicpm_omni")
+        if not force and self._omni_initialized and cur_pid == self._omni_server_pid:
             return
+        self._omni_initialized = False
+        self._round_idx = 0
         payload = {
             "media_type": 2,  # Omni (audio + vision)
             "use_tts": False,  # We stream voice via zero-GPU Kokoro/Qwen3-TTS for instant barge-in control
@@ -108,11 +112,13 @@ class OmniFrontBrain:
         if r.status_code != 200:
             raise RuntimeError(f"omni_init 失败 ({r.status_code}): {r.text[:240]}")
         self._omni_initialized = True
+        self._omni_server_pid = cur_pid
         self._round_idx = 0
-        logger.info("MiniCPM-o 4.5 omni session initialized on %s", base_url)
+        logger.info("MiniCPM-o 4.5 omni session initialized on %s (pid=%s)", base_url, cur_pid)
 
     async def reset_session(self) -> None:
         self._omni_initialized = False
+        self._omni_server_pid = None
         self._round_idx = 0
 
     async def process_turn_minicpm(
@@ -168,6 +174,15 @@ class OmniFrontBrain:
                         "max_slice_nums": 2,
                     }
                     rp = await self._http.post(f"{base_url}/v1/stream/prefill", json=prefill_req, timeout=30.0)
+                    if rp.status_code != 200 and "not initialized" in rp.text.lower():
+                        # Server restarted externally -> transparently re-init session & cnt=0 once
+                        await self._ensure_omni_session(base_url, force=True)
+                        await self._http.post(
+                            f"{base_url}/v1/stream/prefill",
+                            json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 2},
+                            timeout=30.0,
+                        )
+                        rp = await self._http.post(f"{base_url}/v1/stream/prefill", json=prefill_req, timeout=30.0)
                     if rp.status_code != 200:
                         self._omni_initialized = False
                         raise RuntimeError(f"stream_prefill({idx+1}) 失败 ({rp.status_code}): {rp.text[:240]}")

@@ -42,13 +42,57 @@ app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="2.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+_portal_watchdog_task: asyncio.Task | None = None
+
+
+async def _portal_watchdog() -> None:
+    """Auto-recover Wayland Portal seamlessly after GNOME screen lock/unlock."""
+    while True:
+        await asyncio.sleep(15.0)
+        try:
+            st = portal_desktop.status()
+            if st.get("state") in ("error", "idle") and st.get("has_restore_token"):
+                # Only retry when GNOME lock screen is NOT active
+                chk = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "gdbus",
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.gnome.ScreenSaver",
+                        "--object-path",
+                        "/org/gnome/ScreenSaver",
+                        "--method",
+                        "org.gnome.ScreenSaver.GetActive",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if "true" not in (chk.stdout or "").lower():
+                    res = await asyncio.to_thread(portal_desktop.start, False)
+                    if res.get("active"):
+                        logger.info("Wayland Portal auto-recovered after unlock (%dx%d)", res.get("width", 0), res.get("height", 0))
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 async def _v2_startup() -> None:
+    global _portal_watchdog_task
     model_manager.start_reaper()
+    if _portal_watchdog_task is None or _portal_watchdog_task.done():
+        _portal_watchdog_task = asyncio.create_task(_portal_watchdog())
 
 
 @app.on_event("shutdown")
 async def _v2_shutdown() -> None:
+    global _portal_watchdog_task
+    if _portal_watchdog_task and not _portal_watchdog_task.done():
+        _portal_watchdog_task.cancel()
     await model_manager.stop_all()
 
 
@@ -852,13 +896,16 @@ async def ws_voice_stream(ws: WebSocket):
                 turn_cancel.set()
                 if utterance_task and not utterance_task.done():
                     utterance_task.cancel()
-                orchestrator.stop_current()
+                # Hanging up the voice call stops mic/TTS, NOT an already-dispatched desktop task!
                 await stop_tts(notify=True)
                 tracker.reset()
                 await safe_send({"type": "stream_stopped"})
 
     except WebSocketDisconnect:
         pass
+    except RuntimeError as exc:
+        if "not connected" not in str(exc).lower():
+            logger.warning("ws_voice_stream runtime err: %s", exc)
     except Exception as exc:
         logger.warning("ws_voice_stream closed with err: %s", exc)
     finally:

@@ -172,6 +172,12 @@ class OnDemandModelManager:
         if spec:
             spec.last_used = time.time()
 
+    def get_pid(self, name: str) -> int | None:
+        spec = self._specs.get(name)
+        if spec and spec.proc is not None and spec.proc.poll() is None:
+            return spec.proc.pid
+        return None
+
     async def ensure_started(self, name: str) -> str:
         spec = self._specs[name]
         spec.last_used = time.time()
