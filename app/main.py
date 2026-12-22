@@ -850,6 +850,9 @@ async def ws_voice_stream(ws: WebSocket):
 
             elif op == "stream_stop":
                 turn_cancel.set()
+                if utterance_task and not utterance_task.done():
+                    utterance_task.cancel()
+                orchestrator.stop_current()
                 await stop_tts(notify=True)
                 tracker.reset()
                 await safe_send({"type": "stream_stopped"})

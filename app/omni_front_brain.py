@@ -24,7 +24,8 @@ EventEmit = Callable[[dict[str, Any]], Awaitable[None]]
 
 OMNI_SYSTEM_PROMPT = (
     "你是运行在用户 Ubuntu 电脑上的全双工语音桌面助手。你直接听用户原声并能看到实时屏幕。\n"
-    "请严格按下面 3 种情况之一用极简中文回复（适合语音直接播报，不超过 40 字）：\n"
+    "请严格按下面 4 种情况之一用极简中文回复（适合语音直接播报，不超过 40 字）：\n"
+    "0. 如果音频只有环境噪音、静音、呼吸声、敲击声或听不清用户说什么：只输出 `[EMPTY]`，严禁臆造任何指令或文件名！\n"
     "1. 如果用户只是闲聊、打招呼、或让你看屏幕回答问题：直接自然回答即可。\n"
     "2. 如果用户说“停下/别点/取消/算了/等等”：只输出 `[INTERRUPT]`。\n"
     "3. 如果用户明确要操作电脑（打开软件、点击图标、发消息、查文件、写代码等）：\n"
@@ -45,11 +46,13 @@ def is_barge_in_stop_phrase(text: str) -> bool:
 def parse_omni_front_reply(raw_text: str) -> dict[str, Any]:
     """
     Parse Fast-Brain output into structured routing decision:
-      - kind: 'interrupt' | 'dispatch' | 'direct_reply'
+      - kind: 'empty' | 'interrupt' | 'dispatch' | 'direct_reply'
       - spoken_reply: natural Chinese reply for immediate TTS playback
       - task_instruction: clean corrected instruction for Slow Brain (Qwen4 + MAI-UI)
     """
     text = (raw_text or "").strip()
+    if not text or "[EMPTY]" in text.upper():
+        return {"kind": "empty", "spoken_reply": "", "task_instruction": ""}
     if "[INTERRUPT]" in text or is_barge_in_stop_phrase(text):
         return {"kind": "interrupt", "spoken_reply": "好的，已停止。", "task_instruction": ""}
 

@@ -226,6 +226,7 @@ class AiBridge {
     final wasActive = duplexCallActive.value;
     duplexCallActive.value = false;
     isAiSpeaking.value = false;
+    isRunning.value = false;
     recordLevel.value = 0.0;
     if (wasActive) {
       _sendReq({'op': 'stream_stop'});
@@ -539,15 +540,15 @@ class AiBridge {
       isRunning.value = false;
       pendingConfirm.value = null;
       pendingClarify.value = null;
-      final reply = (evt['reply'] ?? evt['summary'] ?? evt['message'] ?? '已完成')
+      final reply = (evt['reply'] ?? evt['summary'] ?? evt['message'] ?? '')
           .toString()
           .trim();
       final brainTag =
           _shortBrainTag((evt['brain'] ?? evt['brain_mode'] ?? brainMode.value).toString());
-      lastReply.value = reply;
-      _appendFeed(AiFeedItem(kind: 'assistant', text: reply, tag: brainTag));
       statusHint.value = duplexCallActive.value ? '全双工通话中 · 可继续说话' : '已就绪';
       if (reply.isNotEmpty) {
+        lastReply.value = reply;
+        _appendFeed(AiFeedItem(kind: 'assistant', text: reply, tag: brainTag));
         _triggerFloatingReply();
         // During duplex call, host streams Kokoro/Qwen3-TTS PCM directly via tts_chunk!
         if (!duplexCallActive.value) {
@@ -574,6 +575,7 @@ class AiBridge {
 
   static String _shortBrainTag(String raw) {
     final s = raw.toLowerCase();
+    if (s.contains('minicpm')) return 'MiniCPM-o';
     if (s.contains('gpt') || s.contains('openai')) return 'GPT';
     if (s.contains('gemini')) return 'Gemini';
     if (s.contains('hybrid')) return '智能混合';

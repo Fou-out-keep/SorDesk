@@ -129,15 +129,19 @@ class StreamingTurnTracker:
 
     def __init__(
         self,
-        vad_threshold: float = 0.50,
-        barge_in_threshold: float = 0.65,
-        min_speech_ms: int = 260,
-        min_pause_ms: int = 360,
+        vad_threshold: float = 0.55,
+        barge_in_threshold: float = 0.72,
+        min_frame_rms: float = 0.008,
+        min_utterance_rms: float = 0.014,
+        min_speech_ms: int = 280,
+        min_pause_ms: int = 380,
         max_pause_ms: int = 2300,
         turn_threshold: float = 0.55,
     ) -> None:
         self.vad_threshold = vad_threshold
         self.barge_in_threshold = barge_in_threshold
+        self.min_frame_rms = min_frame_rms
+        self.min_utterance_rms = min_utterance_rms
         self.min_speech_ms = min_speech_ms
         self.min_pause_ms = min_pause_ms
         self.max_pause_ms = max_pause_ms
@@ -209,18 +213,19 @@ class StreamingTurnTracker:
 
         for i in range(n_frames):
             frame = buf[i * VAD_FRAME_SAMPLES : (i + 1) * VAD_FRAME_SAMPLES]
-            prob = self._vad_prob(frame)
+            frame_rms = float(np.sqrt(np.mean(frame * frame) + 1e-12))
+            prob = self._vad_prob(frame) if frame_rms >= self.min_frame_rms * 0.6 else 0.0
             if prob > max_prob:
                 max_prob = prob
 
-            if prob >= self.barge_in_threshold:
+            if prob >= self.barge_in_threshold and frame_rms >= self.min_frame_rms:
                 self._barge_in_streak += 1
                 if self._barge_in_streak == 3:  # ~96ms sustained voice -> real user barge-in (ignores clicks)
                     barge_in = True
             else:
                 self._barge_in_streak = 0
 
-            is_voice = prob >= self.vad_threshold
+            is_voice = (prob >= self.vad_threshold) and (frame_rms >= self.min_frame_rms)
             if is_voice:
                 if not self.in_speech:
                     self.in_speech = True
@@ -233,8 +238,10 @@ class StreamingTurnTracker:
                 self._utterance_chunks.append(frame)
                 # Cap utterance length at 24s
                 if len(self._utterance_chunks) > 750:
-                    finished_audio = np.concatenate(self._utterance_chunks)
-                    turn_info = {"complete": True, "probability": 1.0, "reason": "max_length"}
+                    candidate = np.concatenate(self._utterance_chunks)
+                    if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) >= self.min_utterance_rms:
+                        finished_audio = candidate
+                        turn_info = {"complete": True, "probability": 1.0, "reason": "max_length"}
                     self.in_speech = False
                     self._utterance_chunks.clear()
                     break
@@ -252,8 +259,10 @@ class StreamingTurnTracker:
                         continue
 
                     if silence_ms >= self.max_pause_ms:
-                        finished_audio = np.concatenate(self._utterance_chunks)
-                        turn_info = {"complete": True, "probability": 1.0, "reason": "max_pause"}
+                        candidate = np.concatenate(self._utterance_chunks)
+                        if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) >= self.min_utterance_rms:
+                            finished_audio = candidate
+                            turn_info = {"complete": True, "probability": 1.0, "reason": "max_pause"}
                         self.in_speech = False
                         self._utterance_chunks.clear()
                         break
@@ -266,6 +275,10 @@ class StreamingTurnTracker:
                     ):
                         self._last_turn_check_silence = silence_ms
                         candidate = np.concatenate(self._utterance_chunks)
+                        if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) < self.min_utterance_rms:
+                            self.in_speech = False
+                            self._utterance_chunks.clear()
+                            continue
                         turn_info = predict_turn_complete(candidate, threshold=self.turn_threshold)
                         if turn_info["complete"]:
                             finished_audio = candidate

@@ -83,6 +83,18 @@ def test_smart_turn_v3_and_streaming_tracker():
     assert got_barge is True
     assert got_utterance is not None and got_utterance.size > 4000
 
+    # Quiet ambient room hiss (RMS ~0.003) must NOT falsely trigger utterance or barge-in
+    rng = np.random.default_rng(42)
+    hiss = (rng.normal(0.0, 0.003, size=16000 * 3).clip(-1.0, 1.0) * 32767).astype(np.int16).tobytes()
+    t_noise = StreamingTurnTracker()
+    for off in range(0, len(hiss), 6400):
+        ev = t_noise.feed_pcm16(hiss[off : off + 6400])
+        assert ev["barge_in"] is False
+        assert ev["utterance_f32"] is None
+
+    assert parse_omni_front_reply("[EMPTY]")["kind"] == "empty"
+    assert parse_omni_front_reply("")["kind"] == "empty"
+
 
 def test_orchestrator_clarify_resume():
     async def _run():

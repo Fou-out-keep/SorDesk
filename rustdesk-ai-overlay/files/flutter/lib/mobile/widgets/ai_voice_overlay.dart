@@ -1341,39 +1341,43 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               ),
               if (speaking || run) ...[
                 const SizedBox(width: 8),
-                IconButton(
-                  key: const Key('rdai_barge_in_btn'),
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    minimumSize: const Size(44, 48),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
+                Material(
+                  color: const Color(0xFFD97706),
+                  borderRadius: BorderRadius.circular(14),
+                  child: InkWell(
+                    key: const Key('rdai_barge_in_btn'),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      HapticFeedback.mediumImpact();
+                      _ai.bargeInInterrupt();
+                    },
+                    child: const SizedBox(
+                      width: 46,
+                      height: 48,
+                      child: Icon(Icons.front_hand_rounded,
+                          color: Colors.white, size: 19),
+                    ),
                   ),
-                  tooltip: '立即打断',
-                  onPressed: () {
-                    HapticFeedback.mediumImpact();
-                    _ai.bargeInInterrupt();
-                  },
-                  icon: const Icon(Icons.front_hand_rounded,
-                      color: Colors.white, size: 19),
                 ),
               ],
               const SizedBox(width: 8),
-              IconButton(
-                key: const Key('rdai_duplex_hangup'),
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFFDC2626),
-                  minimumSize: const Size(48, 48),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+              Material(
+                color: const Color(0xFFDC2626),
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  key: const Key('rdai_duplex_hangup'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    HapticFeedback.mediumImpact();
+                    unawaited(_ai.stopDuplexCall());
+                  },
+                  child: const SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Icon(Icons.call_end_rounded,
+                        color: Colors.white, size: 21),
+                  ),
                 ),
-                tooltip: '挂断通话',
-                onPressed: () {
-                  HapticFeedback.mediumImpact();
-                  unawaited(_ai.stopDuplexCall());
-                },
-                icon: const Icon(Icons.call_end_rounded,
-                    color: Colors.white, size: 21),
               ),
             ],
           );
@@ -1383,18 +1387,20 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
           // WeChat-Style Voice-First Bar: 0ms instant push-to-talk via raw Listener + 1-tap Full-Duplex Call!
           return Row(
             children: [
-              IconButton(
-                key: const Key('rdai_switch_to_text'),
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E293B),
-                  minimumSize: const Size(44, 48),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+              Material(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  key: const Key('rdai_switch_to_text'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: _enterTextInputMode,
+                  child: const SizedBox(
+                    width: 46,
+                    height: 48,
+                    child: Icon(Icons.keyboard_alt_outlined,
+                        color: Color(0xFFCBD5E1), size: 21),
+                  ),
                 ),
-                tooltip: '切换打字',
-                onPressed: _enterTextInputMode,
-                icon: const Icon(Icons.keyboard_alt_outlined,
-                    color: Color(0xFFCBD5E1), size: 21),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -1456,29 +1462,29 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton(
-                key: const Key('rdai_duplex_toggle'),
-                style: IconButton.styleFrom(
-                  backgroundColor: run
-                      ? const Color(0xFF991B1B)
-                      : const Color(0xFF065F46),
-                  minimumSize: const Size(44, 48),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                tooltip: run ? '停止' : '开启全双工通话',
-                onPressed: () {
-                  HapticFeedback.mediumImpact();
-                  if (run) {
-                    _ai.sendStop();
-                  } else {
-                    unawaited(_ai.startDuplexCall());
-                  }
-                },
-                icon: Icon(
-                  run ? Icons.stop_rounded : Icons.call_rounded,
-                  color: Colors.white,
-                  size: 20,
+              Material(
+                color: run ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  key: const Key('rdai_duplex_toggle'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    HapticFeedback.mediumImpact();
+                    if (run) {
+                      _ai.sendStop();
+                    } else {
+                      unawaited(_ai.startDuplexCall());
+                    }
+                  },
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Icon(
+                      run ? Icons.stop_rounded : Icons.call_rounded,
+                      color: Colors.white,
+                      size: 21,
+                    ),
+                  ),
                 ),
               ),
             ],
