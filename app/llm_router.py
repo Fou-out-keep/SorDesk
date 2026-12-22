@@ -672,10 +672,12 @@ class AgentOrchestrator:
         self.current_task_id = task_id
         t_start = time.time()
 
+        raw_emit = emit
+
         async def emit_dedup(evt: dict[str, Any]) -> None:
             if "evt_id" not in evt:
                 evt = {**evt, "evt_id": secrets.token_hex(6)}
-            await emit(evt)
+            await raw_emit(evt)
 
         emit = emit_dedup
 

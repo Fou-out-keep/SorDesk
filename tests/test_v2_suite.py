@@ -157,3 +157,19 @@ def test_p0_p1_fixes_regression():
             pass
 
     asyncio.run(_test_pause())
+
+    # Regression: run_instruction emit_dedup must NEVER recurse on itself and must stamp evt_id!
+    async def _test_emit_dedup():
+        orch = AgentOrchestrator()
+        seen = []
+
+        async def fake_emit(e):
+            seen.append(e)
+
+        # Use a zero-LLM instant micro-command ("向上滚动" or mock) — or check task_start evt_id without touching desktop
+        rec = await orch.run_instruction("滚动一下页面看看", "local", fake_emit, include_screen=False)
+        assert any(e.get("type") == "task_start" and e.get("evt_id") for e in seen), seen
+        assert any(e.get("type") == "task_done" and e.get("evt_id") for e in seen), seen
+        assert rec.get("reply")
+
+    asyncio.run(_test_emit_dedup())
