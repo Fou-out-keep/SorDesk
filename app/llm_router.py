@@ -1,0 +1,1005 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+import httpx
+from PIL import Image
+
+from .browser_ctl import chrome_ctl
+from .config import config
+from .portal_desktop import portal_desktop
+from .system_ctl import (
+    get_system_brief,
+    is_high_risk_command,
+    is_x11_window_tool,
+    list_running_gui_apps,
+    open_app,
+    open_vscode,
+    run_freefall_task,
+    run_shell_command,
+)
+
+logger = logging.getLogger("recommend.router")
+
+EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen AI Max+ 395) 主机上的智能语音桌面助手。
+用户通过手机语音或文字向你下达指令。语音转写偶有同音字、口语省略或中英混说（例如“微思扣的”→VSCode，“吉皮提”→ChatGPT，“千问/困四”→Qwen4，“可龙/克罗姆”→Chrome，“反重力”→Antigravity），请先结合上下文与当前屏幕内容准确理解用户的真实意图。
+
+你必须严格输出**单个合法 JSON 对象**（不要在 JSON 外输出任何多余文字）。
+
+### 决策框架（先思考意图，再选最少最准的动作）
+1. **纯问答 / 读屏 / 总结 / 闲聊**：
+   - 如果用户只是问屏幕上显示了什么、让你解释/总结/翻译、或者普通聊天，**不要调用任何工具**，直接返回 `done`，用自然、简洁、适合语音播报的中文回答。
+2. **指令不明确 / 缺少关键信息**：
+   - 如果用户说的对象或内容明显缺失（例如只说“帮我发个消息”但没说发给谁、发什么，且对话历史也无从推断），**不要瞎点**，直接返回 `done` 礼貌追问一句。
+3. **查电脑状态 / 内存 / 运行了什么软件**：
+   - 优先直接利用「当前环境状态」或调用 `system_brief`（1 步搞定），不要乱跑多条 shell 命令。
+4. **桌面 & 网页操作（尽量 1~3 步完成）**：
+   - 本机是 **GNOME Wayland**：**绝对禁止**在 `run_shell` 中使用 `xdotool / wmctrl / xprop / xwininfo / xclip`！
+   - 打开应用：直接用 `open_vscode` 或 `open_app`（支持 微信/wechat、Chrome/浏览器、VSCode、Obsidian、终端、文件管理器、系统设置、计算器）。
+   - 若要切回已打开的桌面软件，优先点击屏幕左侧 Dock 图标或使用 `desktop_ocr_click` / `desktop_hotkey`（如 `["Alt_L", "Tab"]`）。
+   - 操控已连接 CDP 的 Chrome 网页（切标签、点对话、发消息）：优先用 `browser_*`。
+   - **一步复合输入**：需要“点某个输入框并输入文字/发送”时，优先直接用 `desktop_ocr_click_and_type` 或 `desktop_click_and_type`，一步到位！
+   - 操控桌面其他按钮：优先看下方 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click` 或 `desktop_click`（左上 0,0，右下 1000,1000）。
+   - **失败反思与换路**：若系统提示 `⚠️ 画面几乎无变化`，说明上一步未点中或焦点未切换，**禁止重复完全相同的失败动作**，必须立刻改换方案（换 OCR 关键词、微调坐标、改用快捷键或应用启动）。
+   - 只有在用户明确要求查文件、改代码、跑终端命令或查具体日志时，才使用 `run_shell`。
+
+### 可用动作 Schema（每次只返回一个 JSON）
+每个 JSON 都应包含：
+- `"intent"`: 一句简短中文概括你理解到的用户真实意图
+- `"thought"`: 给用户看的简短中文进度（10~18字，禁止出现英文工具名）
+- `"action"` 及对应参数：
+
+- `{"intent":"...", "thought":"正在打开 VSCode", "action":"open_vscode", "path":"/home/cheng/WorkSpace"}`
+- `{"intent":"...", "thought":"正在打开微信", "action":"open_app", "app":"wechat|chrome|terminal|files|settings|vscode|obsidian|calculator", "arg":""}`
+- `{"intent":"...", "thought":"正在查看电脑状态", "action":"system_brief"}`
+- `{"intent":"...", "thought":"查看浏览器标签页", "action":"browser_tabs"}`
+- `{"intent":"...", "thought":"打开目标网页", "action":"browser_open", "url":"https://...", "new_tab":true}`
+- `{"intent":"...", "thought":"切换到目标标签页", "action":"browser_switch_tab", "query":"chatgpt"}`
+- `{"intent":"...", "thought":"读取网页内容", "action":"browser_snapshot", "tab_query":""}`
+- `{"intent":"...", "thought":"点击网页元素", "action":"browser_click_text", "text":"按钮或对话标题", "tab_query":""}`
+- `{"intent":"...", "thought":"输入并发送网页消息", "action":"browser_send_text", "text":"完整内容", "tab_query":"", "press_enter":true}`
+- `{"intent":"...", "thought":"点击目标文字", "action":"desktop_ocr_click", "text":"屏幕上的文字"}`
+- `{"intent":"...", "thought":"点击并输入内容", "action":"desktop_ocr_click_and_type", "target_text":"输入框或附近文字", "text":"要输入的文字", "press_enter":true, "clear_first":false}`
+- `{"intent":"...", "thought":"点击目标位置", "action":"desktop_click", "x":500, "y":500, "button":"left", "double":false, "label":"目标名称"}`
+- `{"intent":"...", "thought":"点击位置并输入内容", "action":"desktop_click_and_type", "x":500, "y":500, "text":"要输入的文字", "press_enter":true, "clear_first":false, "label":"输入框"}`
+- `{"intent":"...", "thought":"输入文字", "action":"desktop_type", "text":"要输入的文字", "press_enter":false}`
+- `{"intent":"...", "thought":"执行快捷键", "action":"desktop_hotkey", "keys":["Control_L","c"]}`
+- `{"intent":"...", "thought":"滚动页面", "action":"desktop_scroll", "dy":3}`
+- `{"intent":"...", "thought":"查询本机文件/命令", "action":"run_shell", "command":"ls -la", "cwd":"/home/cheng/WorkSpace"}`
+- `{"intent":"...", "thought":"等待界面加载", "action":"wait", "seconds":1.0}`
+- `{"intent":"...", "thought":"整理回复", "action":"done", "reply":"给用户的自然简洁中文回复（不暴露英文工具名或JSON字段）"}`
+
+严格要求：
+- 仅输出合法 JSON；支持多轮上下文指代与纠错（如“不对”“重发”“点左边那个”“总结刚才看到的”）。
+- 任务完成后立刻返回 `done`，不要做无意义的重复确认步骤。
+"""
+
+
+def _extract_json(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", text, flags=re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {"action": "done", "reply": text[:500] or "已完成处理"}
+
+
+def _resize_for_vlm(jpeg_bytes: bytes | None, max_width: int = 1280, quality: int = 78) -> bytes | None:
+    """Downscale desktop frame to <=1280px wide for ~2x faster local Qwen4 vision prefill.
+    Normalized 0~1000 coordinates stay 100% invariant."""
+    if not jpeg_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as img:
+            w, h = img.size
+            if w <= max_width:
+                return jpeg_bytes
+            new_w = max_width
+            new_h = max(1, int(round(h * (new_w / float(w)))))
+            resized = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            resized.save(buf, format="JPEG", quality=quality, optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return jpeg_bytes
+
+
+def _frame_signature(jpeg_bytes: bytes | None) -> list[int] | None:
+    """Fast 24x14 grayscale visual fingerprint (<2ms) for before/after screen change detection."""
+    if not jpeg_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as img:
+            thumb = img.convert("L").resize((24, 14), Image.Resampling.BILINEAR)
+            return list(thumb.getdata())
+    except Exception:
+        return None
+
+
+def _frame_diff_score(sig_a: list[int] | None, sig_b: list[int] | None) -> float:
+    if not sig_a or not sig_b or len(sig_a) != len(sig_b):
+        return 100.0
+    diff = sum(abs(a - b) for a, b in zip(sig_a, sig_b))
+    return round(diff / float(len(sig_a)), 2)
+
+
+def _cloud_proxy() -> str | None:
+    proxy = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or os.environ.get("http_proxy")
+        or os.environ.get("ALL_PROXY")
+        or os.environ.get("all_proxy")
+    )
+    if proxy and proxy.startswith("socks://"):
+        proxy = "socks5://" + proxy[len("socks://"):]
+    return proxy or None
+
+
+def _try_instant_command(instruction: str) -> tuple[str, Callable[[], str]] | None:
+    """1ms Zero-LLM instant grammar ONLY for unmistakable single micro-controls."""
+    s = re.sub(r"[，。！？、,.!?\s]+", "", instruction).lower()
+    if s in ("向下滚", "往下滚", "下滑", "向下滚动", "往下滑", "滚下去", "scrolldown"):
+        return "desktop_scroll", lambda: (portal_desktop.scroll(0, 4), "已向下滚动")[1]
+    if s in ("向上滚", "往上滚", "上滑", "向上滚动", "往上滑", "滚上去", "scrollup"):
+        return "desktop_scroll", lambda: (portal_desktop.scroll(0, -4), "已向上滚动")[1]
+    if s in ("回车", "按回车", "enter"):
+        return "desktop_hotkey", lambda: (portal_desktop.tap_key("Return"), "已按回车")[1]
+    if s in ("按esc", "esc"):
+        return "desktop_hotkey", lambda: (portal_desktop.tap_key("Escape"), "已按 Esc")[1]
+    if s in ("复制", "拷贝", "copy"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "c"]), "已复制")[1]
+    if s in ("粘贴", "paste"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "v"]), "已粘贴")[1]
+    if s in ("全选", "selectall"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "a"]), "已全选")[1]
+    if s in ("撤销", "撤回", "undo"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "z"]), "已撤销")[1]
+    if s in ("切窗口", "切换窗口", "下一个窗口"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Alt_L", "Tab"]), "已切换窗口")[1]
+    if s in ("下一个标签", "切标签", "下个标签", "nexttab"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "Tab"]), "已切换下一个标签页")[1]
+    if s in ("关闭标签", "关掉标签", "关闭当前标签"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "w"]), "已关闭当前标签页")[1]
+    return None
+
+
+_LOCAL_HTTP: httpx.AsyncClient | None = None
+_CLOUD_HTTP: httpx.AsyncClient | None = None
+_CLOUD_HTTP_PROXY: str | None = None
+_OCR_CACHE_SEQ: int = -1
+_OCR_CACHE_ITEMS: list[tuple[int, int, str]] = []
+
+
+def _get_local_http() -> httpx.AsyncClient:
+    global _LOCAL_HTTP
+    if _LOCAL_HTTP is None or _LOCAL_HTTP.is_closed:
+        _LOCAL_HTTP = httpx.AsyncClient(
+            timeout=60.0,
+            trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=8, max_connections=16),
+        )
+    return _LOCAL_HTTP
+
+
+def _get_cloud_http() -> httpx.AsyncClient:
+    global _CLOUD_HTTP, _CLOUD_HTTP_PROXY
+    proxy = _cloud_proxy()
+    if _CLOUD_HTTP is None or _CLOUD_HTTP.is_closed or _CLOUD_HTTP_PROXY != proxy:
+        _CLOUD_HTTP_PROXY = proxy
+        _CLOUD_HTTP = httpx.AsyncClient(
+            timeout=60.0,
+            trust_env=False,
+            proxy=proxy,
+            limits=httpx.Limits(max_keepalive_connections=6, max_connections=12),
+        )
+    return _CLOUD_HTTP
+
+
+async def _is_local_llm_saturated() -> tuple[bool, int, int]:
+    """2ms non-blocking check of kllmq :8730 slot load so hybrid mode never stalls behind a full or offline engine."""
+    try:
+        r = await _get_local_http().get("http://127.0.0.1:8730/health", timeout=0.5)
+        if r.status_code == 200:
+            d = r.json()
+            active = int(d.get("active_slots", 0))
+            mx = int(d.get("max_slots", 4))
+            queued = int(d.get("queued_requests", 0))
+            return (active >= mx or queued > 0), active, mx
+        return True, 0, 0
+    except Exception:
+        # :8730 engine offline -> signal unavailable so hybrid routes immediately without 502 delay
+        return True, 0, 0
+
+
+async def _call_openai_compat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    screenshot_jpeg: bytes | None,
+    use_proxy: bool,
+    label: str,
+    extra_body: dict[str, Any] | None = None,
+    pre_resized_jpeg: bytes | None = None,
+) -> tuple[str, str]:
+    vlm_jpeg = pre_resized_jpeg if pre_resized_jpeg is not None else _resize_for_vlm(screenshot_jpeg, max_width=1024, quality=72)
+    api_messages = []
+    for i, msg in enumerate(messages):
+        is_last_user = (i == len(messages) - 1) and msg["role"] == "user"
+        if is_last_user and vlm_jpeg:
+            b64 = base64.b64encode(vlm_jpeg).decode("ascii")
+            api_messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": msg["content"]},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ],
+                }
+            )
+        else:
+            api_messages.append({"role": msg["role"], "content": msg["content"]})
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": api_messages,
+        "temperature": 0.15,
+        "max_tokens": 700,
+        "stream": False,
+    }
+    if extra_body:
+        payload.update(extra_body)
+
+    client = _get_cloud_http() if use_proxy else _get_local_http()
+    r = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+    r.raise_for_status()
+    data = r.json()
+    content = data["choices"][0]["message"]["content"]
+    return content, label
+
+
+async def _call_local_gemma4(
+    messages: list[dict[str, Any]],
+    screenshot_jpeg: bytes | None = None,
+    pre_resized_jpeg: bytes | None = None,
+) -> tuple[str, str]:
+    """Always-on local Gemma-4-E2B (:8003) multimodal backup when Qwen4-35B (:8730) is offline."""
+    return await _call_openai_compat(
+        base_url="http://127.0.0.1:8003/v1",
+        api_key="",
+        model="gemma-4-e2b",
+        messages=messages,
+        screenshot_jpeg=screenshot_jpeg,
+        use_proxy=False,
+        label="本地 Gemma4-E2B (Qwen4离线接管)",
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        pre_resized_jpeg=pre_resized_jpeg,
+    )
+
+
+async def _call_local_llm(
+    messages: list[dict[str, Any]],
+    screenshot_jpeg: bytes | None = None,
+    pre_resized_jpeg: bytes | None = None,
+) -> tuple[str, str]:
+    try:
+        return await _call_openai_compat(
+            base_url=config.local_llm_base_url,
+            api_key=config.local_llm_api_key,
+            model=config.local_llm_model,
+            messages=messages,
+            screenshot_jpeg=screenshot_jpeg,
+            use_proxy=False,
+            label=f"本地 {config.local_llm_model}",
+            extra_body={"enable_thinking": False},
+            pre_resized_jpeg=pre_resized_jpeg,
+        )
+    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+        if isinstance(exc, httpx.HTTPStatusError) and status_code not in (500, 502, 503, 504):
+            raise
+        logger.warning(
+            "Local Qwen4-35B unavailable (%s); auto-failing over to OpenAI/Gemma4",
+            status_code or type(exc).__name__,
+        )
+        # 1) Prefer OpenAI gpt-6.1-sol if configured (highest accuracy)
+        if config.openai_api_key:
+            try:
+                content, _ = await _call_openai_relay(
+                    messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
+                )
+                return content, f"OpenAI {config.openai_model} (Qwen4未启动自动接管)"
+            except Exception as cloud_exc:
+                logger.warning("OpenAI failover also failed: %s; trying local Gemma4-E2B", cloud_exc)
+        # 2) Fallback to always-on local Gemma4-E2B (:8003)
+        return await _call_local_gemma4(
+            messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
+        )
+
+
+async def _call_openai_relay(
+    messages: list[dict[str, Any]],
+    screenshot_jpeg: bytes | None = None,
+    pre_resized_jpeg: bytes | None = None,
+) -> tuple[str, str]:
+    if not config.openai_api_key:
+        raise RuntimeError("未配置 OpenAI / 中转站 API Key，请先在右上角「设置」中填入 Base URL 与 Key")
+    return await _call_openai_compat(
+        base_url=config.openai_base_url,
+        api_key=config.openai_api_key,
+        model=config.openai_model,
+        messages=messages,
+        screenshot_jpeg=screenshot_jpeg,
+        use_proxy=True,
+        label=f"OpenAI {config.openai_model}",
+        pre_resized_jpeg=pre_resized_jpeg,
+    )
+
+
+async def _call_gemini(messages: list[dict[str, Any]], screenshot_jpeg: bytes | None = None) -> tuple[str, str]:
+    if not config.gemini_api_key:
+        raise RuntimeError("未配置 Gemini API Key，请先在设置中填入，或切回「Qwen4 本地 / GPT」")
+
+    vlm_jpeg = _resize_for_vlm(screenshot_jpeg, max_width=1280, quality=78)
+    system_text = ""
+    contents = []
+    for i, msg in enumerate(messages):
+        if msg["role"] == "system":
+            system_text = msg["content"]
+            continue
+        role = "user" if msg["role"] == "user" else "model"
+        parts: list[dict[str, Any]] = [{"text": msg["content"]}]
+        is_last = i == len(messages) - 1
+        if is_last and role == "user" and vlm_jpeg:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": base64.b64encode(vlm_jpeg).decode("ascii"),
+                    }
+                }
+            )
+        contents.append({"role": role, "parts": parts})
+
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.15,
+            "maxOutputTokens": 700,
+            "responseMimeType": "application/json",
+        },
+    }
+    if system_text:
+        body["systemInstruction"] = {"parts": [{"text": system_text}]}
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.gemini_model}:generateContent"
+    r = await _get_cloud_http().post(url, params={"key": config.gemini_api_key}, json=body)
+    if r.status_code == 429:
+        raise RuntimeError("Gemini API 触发限流 (429)，建议切回本地 Qwen4 或 GPT 档位")
+    r.raise_for_status()
+    data = r.json()
+    parts_out = data["candidates"][0]["content"]["parts"]
+    content = "".join(p.get("text", "") for p in parts_out)
+    return content, f"云端 {config.gemini_model}"
+
+
+async def _ocr_scan_items(
+    jpeg_bytes: bytes,
+    width: int,
+    height: int,
+    frame_seq: int | None = None,
+) -> list[tuple[int, int, str]]:
+    """Return list of (nx_0_1000, ny_0_1000, text) from local zero-GPU PP-OCRv4 with per-frame caching."""
+    global _OCR_CACHE_SEQ, _OCR_CACHE_ITEMS
+    if not jpeg_bytes:
+        return []
+    if frame_seq is not None and frame_seq > 0 and frame_seq == _OCR_CACHE_SEQ and _OCR_CACHE_ITEMS:
+        return _OCR_CACHE_ITEMS
+    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    img_w = getattr(portal_desktop, "_enc_w", width) or width
+    img_h = getattr(portal_desktop, "_enc_h", height) or height
+    try:
+        r = await _get_local_http().post(
+            f"{config.local_ocr_url}/v1/ocr",
+            json={"image": f"data:image/jpeg;base64,{b64}"},
+            timeout=8.0,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        w = int(data.get("width") or img_w or 1280)
+        h = int(data.get("height") or img_h or 720)
+        items = data.get("lines") or data.get("boxes") or data.get("results") or data.get("items") or []
+        out: list[tuple[int, int, str]] = []
+        for it in items:
+            txt = str(it.get("text") or it.get("label") or "").strip()
+            if not txt:
+                continue
+            box = it.get("box") or it.get("bbox") or it.get("poly")
+            if isinstance(box, list) and len(box) >= 4:
+                if isinstance(box[0], (list, tuple)):
+                    xs = [pt[0] for pt in box]
+                    ys = [pt[1] for pt in box]
+                    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+                else:
+                    cx = (box[0] + box[2]) / 2.0
+                    cy = (box[1] + box[3]) / 2.0
+                nx = max(0, min(1000, int(round(cx * 1000.0 / max(1, w)))))
+                ny = max(0, min(1000, int(round(cy * 1000.0 / max(1, h)))))
+                out.append((nx, ny, txt))
+        if frame_seq is not None and frame_seq > 0:
+            _OCR_CACHE_SEQ = frame_seq
+            _OCR_CACHE_ITEMS = out
+        return out
+    except Exception:
+        return []
+
+
+async def _ocr_find_text_norm(
+    target_text: str,
+    jpeg_bytes: bytes,
+    width: int,
+    height: int,
+    frame_seq: int | None = None,
+) -> tuple[float, float, str] | None:
+    items = await _ocr_scan_items(jpeg_bytes, width, height, frame_seq=frame_seq)
+    if not items:
+        return None
+    q = re.sub(r"\s+", "", target_text.strip().lower())
+    if not q:
+        return None
+    # 1) Exact or substring match
+    for nx, ny, txt in items:
+        t = re.sub(r"\s+", "", txt.lower())
+        if q in t or (len(t) >= 2 and t in q):
+            return nx / 1000.0, ny / 1000.0, txt
+    # 2) Fuzzy character-overlap match (e.g. "文件助手" -> "文件传输助手")
+    q_chars = set(q)
+    best: tuple[float, int, int, str] | None = None
+    for nx, ny, txt in items:
+        t = re.sub(r"\s+", "", txt.lower())
+        if not t:
+            continue
+        overlap = sum(1 for ch in q_chars if ch in t) / max(1, len(q_chars))
+        if overlap >= 0.72:
+            if best is None or overlap > best[0]:
+                best = (overlap, nx, ny, txt)
+    if best is not None:
+        return best[1] / 1000.0, best[2] / 1000.0, best[3]
+    return None
+
+
+@dataclass
+class PendingConfirm:
+    confirm_id: str
+    summary: str
+    detail: str
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    approved: bool = False
+
+
+def _pick_hybrid_brain(instruction: str, step_idx: int) -> str:
+    """Smart Hybrid mode: use fast local Qwen4 for quick/simple tasks; auto-escalate complex multi-step tasks to OpenAI."""
+    if not config.openai_api_key:
+        return "local"
+    if step_idx >= 2:
+        return "openai"
+    s = instruction.strip()
+    complex_hints = (
+        "然后", "接着", "之后", "并且", "对比", "总结", "分析", "帮我写",
+        "发给", "回复", "查找", "搜索", "修改", "代码", "对话", "切换",
+        "chatgpt", "gpt", "浏览器", "网页", "文档", "报告",
+    )
+    low = s.lower()
+    if len(s) >= 22 or any(k in low for k in complex_hints):
+        return "openai"
+    return "local"
+
+
+class AgentOrchestrator:
+    def __init__(self) -> None:
+        self._active_task: asyncio.Task | None = None
+        self._cancel_flag = False
+        self._pending_confirm: PendingConfirm | None = None
+        self.current_task_id: str = ""
+        self.history: list[dict[str, Any]] = []
+        self.session_memory: list[dict[str, str]] = []
+        self.last_screen_keywords: str = ""
+
+    def clear_session(self) -> None:
+        self.session_memory.clear()
+
+    def recent_context_summary(self, max_turns: int = 5) -> str:
+        if not self.session_memory:
+            return ""
+        tail = self.session_memory[-(max_turns * 2) :]
+        lines = []
+        for m in tail:
+            role = "用户" if m["role"] == "user" else "助手"
+            lines.append(f"{role}: {m['content'][:160]}")
+        return "\n".join(lines)
+
+    def _record_memory(self, user_text: str, assistant_reply: str, actions_taken: list[str]) -> None:
+        act_note = f"（已执行: {', '.join(actions_taken[:4])}）" if actions_taken else ""
+        self.session_memory.append({"role": "user", "content": user_text[:300]})
+        self.session_memory.append({"role": "assistant", "content": f"{assistant_reply[:350]}{act_note}"})
+        if len(self.session_memory) > 16:
+            self.session_memory = self.session_memory[-16:]
+
+    def stop_current(self) -> dict[str, Any]:
+        self._cancel_flag = True
+        if self._pending_confirm is not None:
+            self._pending_confirm.approved = False
+            self._pending_confirm.event.set()
+        if self._active_task and not self._active_task.done():
+            self._active_task.cancel()
+        return {"stopped": True, "task_id": self.current_task_id}
+
+    def resolve_confirm(self, confirm_id: str, approved: bool) -> bool:
+        pc = self._pending_confirm
+        if pc and pc.confirm_id == confirm_id:
+            pc.approved = approved
+            pc.event.set()
+            return True
+        return False
+
+    async def run_instruction(
+        self,
+        instruction: str,
+        brain_mode: str,
+        emit: EventCallback,
+        include_screen: bool = True,
+    ) -> dict[str, Any]:
+        self._cancel_flag = False
+        task_id = secrets.token_hex(4)
+        self.current_task_id = task_id
+        t_start = time.time()
+
+        await emit(
+            {
+                "type": "task_start",
+                "task_id": task_id,
+                "instruction": instruction,
+                "brain_mode": brain_mode,
+                "ts": time.time(),
+            }
+        )
+
+        # 0. 1ms Zero-LLM instant micro-commands (scroll, copy, paste, tab switch)
+        fast = _try_instant_command(instruction)
+        if fast is not None:
+            act_name, fn = fast
+            try:
+                reply = await asyncio.to_thread(fn)
+            except Exception as exc:
+                reply = f"执行失败：{exc}"
+            self._record_memory(instruction, reply, [act_name])
+            elapsed_ms = int((time.time() - t_start) * 1000)
+            record = {
+                "task_id": task_id,
+                "instruction": instruction,
+                "brain": "极速直达",
+                "reply": reply,
+                "elapsed_ms": elapsed_ms,
+                "ts": time.time(),
+            }
+            self.history.insert(0, record)
+            await emit({"type": "task_done", **record})
+            return record
+
+        # 1. Optional external Freefall mode
+        if brain_mode == "freefall":
+            sub_brain = "openai" if config.openai_api_key else ("gemini" if config.gemini_api_key else "local")
+            await emit(
+                {
+                    "type": "step",
+                    "task_id": task_id,
+                    "step": 1,
+                    "brain": f"Freefall ({sub_brain})",
+                    "action": "freefall",
+                    "thought": "交由 Freefall 视觉引擎执行...",
+                    "detail": "交由 Freefall 视觉引擎执行...",
+                    "status": "running",
+                }
+            )
+            res = await run_freefall_task(instruction, brain_mode=sub_brain, dry_run=False)
+            reply = (res.get("stdout") or res.get("stderr") or "Freefall 执行完成").strip()[:500]
+            await emit(
+                {
+                    "type": "task_done",
+                    "task_id": task_id,
+                    "reply": reply,
+                    "brain": f"Freefall ({res.get('provider')})",
+                    "elapsed_ms": int((time.time() - t_start) * 1000),
+                }
+            )
+            return {"task_id": task_id, "reply": reply, "raw": res}
+
+        cdp_stat = await chrome_ctl.status()
+        portal_stat = portal_desktop.status()
+        running_apps = await asyncio.to_thread(list_running_gui_apps)
+        env_summary = (
+            f"当前主机实时环境（Ubuntu 24.04 GNOME Wayland）：\n"
+            f"- 桌面控屏: {'已就绪 (' + str(portal_stat['width']) + 'x' + str(portal_stat['height']) + ')' if portal_stat['active'] else '未开启'}\n"
+            f"- 当前已运行的桌面软件: {', '.join(running_apps) if running_apps else '无'}\n"
+            f"- Chrome 调试接管(CDP): {'已连接，当前标签页=' + json.dumps(cdp_stat['tabs'][:8], ensure_ascii=False) if cdp_stat['connected'] else '未连接（如需操控网页可先 open_app chrome）'}\n"
+        )
+
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for mem in self.session_memory[-10:]:
+            messages.append({"role": mem["role"], "content": mem["content"]})
+        messages.append({"role": "user", "content": f"{env_summary}\n用户指令：{instruction}"})
+
+        final_reply = "任务已结束。"
+        last_brain = brain_mode
+        actions_taken: list[str] = []
+        last_fingerprint: str = ""
+        repeat_count = 0
+
+        try:
+            for step_idx in range(1, 7):
+                if self._cancel_flag:
+                    final_reply = "已停止当前任务。"
+                    break
+
+                jpeg_bytes = None
+                vlm_resized = None
+                before_sig = None
+                ocr_hint = ""
+                if include_screen and portal_desktop.status()["active"]:
+                    frame, fseq, w, h = portal_desktop.get_latest_frame()
+                    if frame:
+                        jpeg_bytes = frame
+                        # Run PP-OCRv4 (0% GPU) + 1024px VLM resize + diff fingerprint IN PARALLEL!
+                        ocr_items, vlm_resized, before_sig = await asyncio.gather(
+                            _ocr_scan_items(frame, w, h, frame_seq=fseq),
+                            asyncio.to_thread(_resize_for_vlm, frame, 1024, 72),
+                            asyncio.to_thread(_frame_signature, frame),
+                        )
+                        if ocr_items:
+                            compact = " | ".join(f"[{x},{y}]{t[:24]}" for x, y, t in ocr_items[:50])
+                            self.last_screen_keywords = " ".join(t[:18] for _, _, t in ocr_items[:30])
+                            ocr_hint = f"\n[当前屏幕OCR精确坐标(0~1000)]: {compact}"
+
+                call_messages = list(messages)
+                if ocr_hint and call_messages and call_messages[-1]["role"] == "user":
+                    call_messages[-1] = {
+                        "role": "user",
+                        "content": str(call_messages[-1]["content"]) + ocr_hint,
+                    }
+
+                effective_mode = brain_mode
+                if brain_mode == "hybrid":
+                    effective_mode = _pick_hybrid_brain(instruction, step_idx)
+                    if effective_mode == "local":
+                        busy, _, _ = await _is_local_llm_saturated()
+                        if busy and config.openai_api_key:
+                            logger.info("Local Qwen4 slots saturated; hybrid auto-failing over to OpenAI")
+                            effective_mode = "openai"
+
+                if effective_mode == "openai":
+                    raw_out, last_brain = await _call_openai_relay(
+                        call_messages, screenshot_jpeg=jpeg_bytes, pre_resized_jpeg=vlm_resized
+                    )
+                elif effective_mode == "gemini":
+                    raw_out, last_brain = await _call_gemini(call_messages, screenshot_jpeg=vlm_resized or jpeg_bytes)
+                else:
+                    busy, active_s, max_s = await _is_local_llm_saturated()
+                    if busy:
+                        hint_msg = (
+                            "本地 Qwen4 未启动，自动切换备用大脑..."
+                            if max_s == 0
+                            else f"本地 Qwen4 满载 ({active_s}/{max_s}路)，排队中..."
+                        )
+                        await emit({
+                            "type": "step",
+                            "task_id": task_id,
+                            "step": step_idx,
+                            "action": "wait",
+                            "thought": hint_msg,
+                            "detail": hint_msg,
+                        })
+                    raw_out, last_brain = await _call_local_llm(
+                        call_messages, screenshot_jpeg=jpeg_bytes, pre_resized_jpeg=vlm_resized
+                    )
+
+                plan = _extract_json(raw_out)
+                action = str(plan.get("action", "done")).strip()
+                thought = str(plan.get("thought") or plan.get("intent") or plan.get("reply") or "").strip()
+
+                if action == "done":
+                    final_reply = str(plan.get("reply") or thought or "已完成。")
+                    break
+
+                # Loop breaker: prevent repeating identical action with no screen change
+                fp = json.dumps(
+                    {k: v for k, v in plan.items() if k not in ("thought", "intent")},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+                if fp == last_fingerprint:
+                    repeat_count += 1
+                    if repeat_count >= 2:
+                        final_reply = f"尝试重复操作但界面未响应，已暂停（最后一步：{thought or '桌面操作'}）。请说明更具体的目标或手动点一下后再继续。"
+                        break
+                else:
+                    last_fingerprint = fp
+                    repeat_count = 0
+
+                await emit(
+                    {
+                        "type": "step",
+                        "task_id": task_id,
+                        "step": step_idx,
+                        "brain": last_brain,
+                        "action": action,
+                        "thought": thought,
+                        "detail": thought,
+                        "params": {k: v for k, v in plan.items() if k not in ("action", "thought", "intent")},
+                        "status": "running",
+                    }
+                )
+
+                actions_taken.append(thought[:24] if thought else action)
+                result_obj = await self._execute_action(task_id, plan, emit)
+
+                # Wait for GUI to settle, then verify whether screen actually changed!
+                is_gui_action = action in (
+                    "open_app",
+                    "open_vscode",
+                    "desktop_click",
+                    "desktop_ocr_click",
+                    "desktop_click_and_type",
+                    "desktop_ocr_click_and_type",
+                    "desktop_type",
+                    "desktop_hotkey",
+                    "desktop_scroll",
+                )
+                if action in ("open_app", "open_vscode"):
+                    await asyncio.sleep(1.3)
+                elif is_gui_action:
+                    await asyncio.sleep(0.55)
+
+                change_note = ""
+                if is_gui_action and before_sig is not None and portal_desktop.status()["active"]:
+                    after_frame, _, _, _ = portal_desktop.get_latest_frame()
+                    after_sig = _frame_signature(after_frame)
+                    diff_score = _frame_diff_score(before_sig, after_sig)
+                    if diff_score >= 1.5:
+                        change_note = f"\n[画面变化验证]: ✅ 画面已明显变化 (diff={diff_score})，上一步已生效。"
+                    else:
+                        change_note = (
+                            f"\n[画面变化验证]: ⚠️ 画面几乎无变化 (diff={diff_score})！"
+                            "上一步可能未点中目标或焦点不在正确窗口，请立刻换一种操作方式（换 OCR 关键词、微调坐标或改用快捷键），禁止重复同一失败动作。"
+                        )
+
+                messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"动作 `{action}` 执行结果：{json.dumps(result_obj, ensure_ascii=False)[:2200]}"
+                            f"{change_note}\n"
+                            "请结合最新截图和 OCR 坐标判断目标是否已达成：达成则立刻返回 done 并简洁汇报结果，未达成则执行下一步。"
+                        ),
+                    }
+                )
+        except asyncio.CancelledError:
+            final_reply = "已停止任务。"
+        except Exception as exc:
+            logger.exception("Task execution error")
+            final_reply = f"执行遇到问题：{exc}"
+
+        self._record_memory(instruction, final_reply, actions_taken)
+        elapsed_ms = int((time.time() - t_start) * 1000)
+        record = {
+            "task_id": task_id,
+            "instruction": instruction,
+            "brain": last_brain,
+            "reply": final_reply,
+            "elapsed_ms": elapsed_ms,
+            "ts": time.time(),
+        }
+        self.history.insert(0, record)
+        self.history = self.history[:30]
+
+        await emit({"type": "task_done", **record})
+        return record
+
+    async def _request_confirm(self, task_id: str, summary: str, detail: str, emit: EventCallback) -> bool:
+        cid = secrets.token_hex(4)
+        pc = PendingConfirm(confirm_id=cid, summary=summary, detail=detail)
+        self._pending_confirm = pc
+        await emit(
+            {
+                "type": "confirm_required",
+                "task_id": task_id,
+                "confirm_id": cid,
+                "summary": summary,
+                "detail": detail,
+            }
+        )
+        try:
+            await asyncio.wait_for(pc.event.wait(), timeout=60.0)
+            return pc.approved
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self._pending_confirm = None
+
+    async def _execute_action(self, task_id: str, plan: dict[str, Any], emit: EventCallback) -> dict[str, Any]:
+        action = str(plan.get("action", "")).strip()
+        try:
+            if action == "system_brief":
+                return await asyncio.to_thread(get_system_brief)
+
+            if action == "open_vscode":
+                return open_vscode(str(plan.get("path") or "/home/cheng/WorkSpace"))
+
+            if action == "open_app":
+                return open_app(str(plan.get("app") or ""), str(plan.get("arg") or ""))
+
+            if action == "run_shell":
+                cmd = str(plan.get("command") or "").strip()
+                if is_x11_window_tool(cmd):
+                    return {
+                        "blocked": True,
+                        "message": "本机是 GNOME Wayland，禁止使用 xdotool/wmctrl/xprop 等 X11 窗口命令；请改用 open_app、desktop_ocr_click、desktop_click、desktop_hotkey 或 browser_* 工具。",
+                    }
+                risky, reason = is_high_risk_command(cmd)
+                if risky:
+                    ok = await self._request_confirm(task_id, "高危命令需要手机确认", f"{cmd}\n({reason})", emit)
+                    if not ok:
+                        return {"cancelled": True, "message": "用户拒绝或超时未确认该高危命令"}
+                return await run_shell_command(cmd, cwd=str(plan.get("cwd") or "/home/cheng/WorkSpace"))
+
+            if action == "browser_tabs":
+                return {"tabs": await chrome_ctl.list_tabs()}
+
+            if action == "browser_open":
+                return await chrome_ctl.open_url(str(plan.get("url") or ""), bool(plan.get("new_tab", True)))
+
+            if action == "browser_switch_tab":
+                return await chrome_ctl.switch_tab(str(plan.get("query") or ""))
+
+            if action == "browser_snapshot":
+                return await chrome_ctl.page_snapshot(str(plan.get("tab_query") or ""))
+
+            if action == "browser_click_text":
+                return await chrome_ctl.click_text(str(plan.get("text") or ""), str(plan.get("tab_query") or ""))
+
+            if action == "browser_send_text":
+                return await chrome_ctl.fill_and_send(
+                    str(plan.get("text") or ""),
+                    str(plan.get("tab_query") or ""),
+                    bool(plan.get("press_enter", True)),
+                )
+
+            if action == "desktop_ocr_click":
+                target = str(plan.get("text") or "")
+                jpeg, fseq, w, h = portal_desktop.get_latest_frame()
+                hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
+                if not hit:
+                    return {"found": False, "message": f"本地 OCR 未在当前屏幕找到文字「{target}」，请尝试相近文字或直接用 desktop_click 视觉坐标。"}
+                nx, ny, matched = hit
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
+                await asyncio.sleep(0.18)
+                px, py = portal_desktop.click_norm(nx, ny)
+                return {"found": True, "matched": matched, "px": round(px, 1), "py": round(py, 1)}
+
+            if action == "desktop_ocr_click_and_type":
+                target = str(plan.get("target_text") or plan.get("target") or "")
+                txt = str(plan.get("text") or "")
+                jpeg, fseq, w, h = portal_desktop.get_latest_frame()
+                hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
+                if not hit:
+                    return {"found": False, "message": f"OCR 未找到「{target}」，请改用 desktop_click_and_type 指定坐标。"}
+                nx, ny, matched = hit
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
+                portal_desktop.click_norm(nx, ny)
+                await asyncio.sleep(0.25)
+                if plan.get("clear_first"):
+                    portal_desktop.press_combo(["Control_L", "a"])
+                    await asyncio.sleep(0.08)
+                portal_desktop.type_text(txt)
+                if plan.get("press_enter"):
+                    await asyncio.sleep(0.1)
+                    portal_desktop.tap_key("Return")
+                return {"found": True, "matched": matched, "typed": txt[:100]}
+
+            if action == "desktop_click":
+                x = float(plan.get("x", 500))
+                y = float(plan.get("y", 500))
+                nx = x / 1000.0 if x > 1.0 else x
+                ny = y / 1000.0 if y > 1.0 else y
+                label = str(plan.get("label") or "点击目标")
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": label})
+                await asyncio.sleep(0.18)
+                px, py = portal_desktop.click_norm(
+                    nx,
+                    ny,
+                    button=str(plan.get("button") or "left"),
+                    double=bool(plan.get("double", False)),
+                )
+                return {"clicked": True, "px": round(px, 1), "py": round(py, 1)}
+
+            if action == "desktop_click_and_type":
+                x = float(plan.get("x", 500))
+                y = float(plan.get("y", 500))
+                nx = x / 1000.0 if x > 1.0 else x
+                ny = y / 1000.0 if y > 1.0 else y
+                txt = str(plan.get("text") or "")
+                label = str(plan.get("label") or "输入框")
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": label})
+                px, py = portal_desktop.click_norm(nx, ny)
+                await asyncio.sleep(0.25)
+                if plan.get("clear_first"):
+                    portal_desktop.press_combo(["Control_L", "a"])
+                    await asyncio.sleep(0.08)
+                portal_desktop.type_text(txt)
+                if plan.get("press_enter"):
+                    await asyncio.sleep(0.1)
+                    portal_desktop.tap_key("Return")
+                return {"clicked": True, "px": round(px, 1), "py": round(py, 1), "typed": txt[:100]}
+
+            if action == "desktop_type":
+                txt = str(plan.get("text") or "")
+                portal_desktop.type_text(txt)
+                if plan.get("press_enter"):
+                    portal_desktop.tap_key("Return")
+                return {"typed": txt[:100]}
+
+            if action == "desktop_hotkey":
+                keys = plan.get("keys") or []
+                if isinstance(keys, list) and keys:
+                    portal_desktop.press_combo([str(k) for k in keys])
+                return {"hotkey": keys}
+
+            if action == "desktop_scroll":
+                dy = int(plan.get("dy", 3))
+                portal_desktop.scroll(0, dy)
+                return {"scrolled": dy}
+
+            if action == "wait":
+                sec = min(10.0, max(0.2, float(plan.get("seconds", 1.0))))
+                await asyncio.sleep(sec)
+                return {"waited": sec}
+
+            return {"error": f"未知动作: {action}"}
+        except Exception as exc:
+            return {"error": str(exc)}
+
+
+orchestrator = AgentOrchestrator()

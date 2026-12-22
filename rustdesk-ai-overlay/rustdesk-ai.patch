@@ -1,0 +1,365 @@
+diff --git a/flutter/android/app/src/main/AndroidManifest.xml b/flutter/android/app/src/main/AndroidManifest.xml
+index e078818..44e29fd 100644
+--- a/flutter/android/app/src/main/AndroidManifest.xml
++++ b/flutter/android/app/src/main/AndroidManifest.xml
+@@ -29,7 +29,7 @@
+     <application
+         android:name=".MainApplication"
+         android:icon="@mipmap/ic_launcher"
+-        android:label="RustDesk"
++        android:label="RustDesk AI"
+         android:roundIcon="@mipmap/ic_launcher"
+         android:supportsRtl="true">
+ 
+diff --git a/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt b/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt
+index 276188f..4c6cacb 100644
+--- a/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt
++++ b/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt
+@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
+ 
+     private var isAudioStart = false
+     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
++    private val aiAudioPlugin by lazy { AiAudioPlugin(this) }
+ 
+     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+         super.configureFlutterEngine(flutterEngine)
+@@ -91,6 +92,7 @@ class MainActivity : FlutterActivity() {
+             channelTag
+         )
+         initFlutterChannel(flutterMethodChannel!!)
++        aiAudioPlugin.attach(flutterEngine.dartExecutor.binaryMessenger)
+         thread {
+             try {
+                 setCodecInfo()
+@@ -254,6 +256,7 @@ class MainActivity : FlutterActivity() {
+     }
+ 
+     override fun onDestroy() {
++        aiAudioPlugin.dispose()
+         documentPicker.close()
+         Log.e(logTag, "onDestroy")
+         // The process can outlive the UI whenever something keeps it alive:
+diff --git a/flutter/android/gradle.properties b/flutter/android/gradle.properties
+index 804b29b..3121775 100644
+--- a/flutter/android/gradle.properties
++++ b/flutter/android/gradle.properties
+@@ -1,4 +1,4 @@
+-org.gradle.jvmargs=-Xmx1024M
++org.gradle.jvmargs=-Xmx2g
+ android.useAndroidX=true
+ android.enableJetifier=true
+ org.gradle.daemon=false
+diff --git a/flutter/lib/common/widgets/remote_input.dart b/flutter/lib/common/widgets/remote_input.dart
+index 1e2daac..dc5ca7d 100644
+--- a/flutter/lib/common/widgets/remote_input.dart
++++ b/flutter/lib/common/widgets/remote_input.dart
+@@ -18,12 +18,14 @@ class RawKeyFocusScope extends StatelessWidget {
+   final ValueChanged<bool>? onFocusChange;
+   final InputModel inputModel;
+   final Widget child;
++  final bool enabled;
+ 
+   RawKeyFocusScope({
+     this.focusNode,
+     this.onFocusChange,
+     required this.inputModel,
+     required this.child,
++    this.enabled = true,
+   });
+ 
+   @override
+@@ -35,18 +37,20 @@ class RawKeyFocusScope extends StatelessWidget {
+     return FocusScope(
+         autofocus: true,
+         child: Focus(
+-            autofocus: true,
+-            canRequestFocus: true,
++            autofocus: enabled,
++            canRequestFocus: enabled,
+             focusNode: focusNode,
+             onFocusChange: onFocusChange,
+             onKey: useRawKeyEvents
+-                ? (FocusNode data, RawKeyEvent event) =>
+-                    inputModel.handleRawKeyEvent(event)
++                ? (FocusNode data, RawKeyEvent event) => enabled
++                    ? inputModel.handleRawKeyEvent(event)
++                    : KeyEventResult.ignored
+                 : null,
+             onKeyEvent: useRawKeyEvents
+                 ? null
+-                : (FocusNode node, KeyEvent event) =>
+-                    inputModel.handleKeyEvent(event),
++                : (FocusNode node, KeyEvent event) => enabled
++                    ? inputModel.handleKeyEvent(event)
++                    : KeyEventResult.ignored,
+             child: child));
+   }
+ }
+diff --git a/flutter/lib/mobile/pages/connection_page.dart b/flutter/lib/mobile/pages/connection_page.dart
+index ff5dc82..6f775c1 100644
+--- a/flutter/lib/mobile/pages/connection_page.dart
++++ b/flutter/lib/mobile/pages/connection_page.dart
+@@ -84,6 +84,95 @@ class _ConnectionPageState extends State<ConnectionPage> {
+       slivers: [
+         SliverList(
+             delegate: SliverChildListDelegate([
++          if (isAndroid)
++            Builder(builder: (ctx) {
++              final isDark = Theme.of(ctx).brightness == Brightness.dark;
++              return Container(
++                margin: const EdgeInsets.only(top: 8, bottom: 6),
++                padding:
++                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
++                decoration: BoxDecoration(
++                  gradient: LinearGradient(
++                    begin: Alignment.topLeft,
++                    end: Alignment.bottomRight,
++                    colors: isDark
++                        ? const [Color(0xFF0F172A), Color(0xFF1E293B)]
++                        : const [Color(0xFFEFF6FF), Color(0xFFEEF2FF)],
++                  ),
++                  borderRadius: BorderRadius.circular(14),
++                  border: Border.all(
++                    color: isDark
++                        ? const Color(0x5538BDF8)
++                        : const Color(0xFFBFDBFE),
++                    width: 1,
++                  ),
++                ),
++                child: Row(
++                  children: [
++                    Container(
++                      width: 34,
++                      height: 34,
++                      decoration: BoxDecoration(
++                        gradient: const LinearGradient(
++                          colors: [Color(0xFF0284C7), Color(0xFF4F46E5)],
++                        ),
++                        borderRadius: BorderRadius.circular(10),
++                      ),
++                      child: const Icon(Icons.auto_awesome_rounded,
++                          color: Colors.white, size: 18),
++                    ),
++                    const SizedBox(width: 11),
++                    Expanded(
++                      child: Column(
++                        crossAxisAlignment: CrossAxisAlignment.start,
++                        children: [
++                          Text(
++                            'RustDesk AI · 语音控屏版',
++                            style: TextStyle(
++                              color: isDark
++                                  ? Colors.white
++                                  : const Color(0xFF0F172A),
++                              fontSize: 13.5,
++                              fontWeight: FontWeight.w700,
++                            ),
++                          ),
++                          const SizedBox(height: 2),
++                          Text(
++                            'Qwen3-ASR 语音 · Qwen4 / GPT / 智能混合',
++                            style: TextStyle(
++                              color: isDark
++                                  ? const Color(0xFF94A3B8)
++                                  : const Color(0xFF475569),
++                              fontSize: 11.5,
++                            ),
++                          ),
++                        ],
++                      ),
++                    ),
++                    Container(
++                      padding: const EdgeInsets.symmetric(
++                          horizontal: 8, vertical: 4),
++                      decoration: BoxDecoration(
++                        color: isDark
++                            ? const Color(0x2622C55E)
++                            : const Color(0xFFDCFCE7),
++                        borderRadius: BorderRadius.circular(20),
++                      ),
++                      child: Text(
++                        '就绪',
++                        style: TextStyle(
++                          color: isDark
++                              ? const Color(0xFF86EFAC)
++                              : const Color(0xFF15803D),
++                          fontSize: 11,
++                          fontWeight: FontWeight.w600,
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++              );
++            }),
+           if (!bind.isCustomClient() && !isIOS)
+             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+           _buildRemoteIDTextField(),
+diff --git a/flutter/lib/mobile/pages/remote_page.dart b/flutter/lib/mobile/pages/remote_page.dart
+index 331be08..7b3afda 100644
+--- a/flutter/lib/mobile/pages/remote_page.dart
++++ b/flutter/lib/mobile/pages/remote_page.dart
+@@ -22,7 +22,9 @@ import '../../models/input_model.dart';
+ import '../../models/model.dart';
+ import '../../models/platform_model.dart';
+ import '../../models/shortcut_model.dart';
++import '../../common/ai_bridge.dart';
+ import '../../utils/image.dart';
++import '../widgets/ai_voice_overlay.dart';
+ import '../widgets/dialog.dart';
+ import '../widgets/custom_scale_widget.dart';
+ 
+@@ -103,6 +105,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+   final FocusNode _mobileFocusNode = FocusNode();
+   final FocusNode _physicalFocusNode = FocusNode();
+   var _showEdit = false; // use soft keyboard
++  bool _aiKeyboardActive = false;
+ 
+   Worker? _waylandKeyboardGateWorker;
+   bool _waylandKeyboardGateInitialized = false;
+@@ -283,11 +286,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+         ),
+       );
+ 
++  Future<void> _setAiSoftKeyboardEnabled(bool enable) async {
++    if (mounted) {
++      setState(() {
++        _aiKeyboardActive = enable;
++        if (enable) _showEdit = false;
++      });
++    } else {
++      _aiKeyboardActive = enable;
++      if (enable) _showEdit = false;
++    }
++    if (enable) {
++      _mobileFocusNode.unfocus();
++      _physicalFocusNode.unfocus();
++      await gFFI.invokeMethod("enable_soft_keyboard", true);
++      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
++          overlays: SystemUiOverlay.values);
++    } else {
++      try {
++        await SystemChannels.textInput.invokeMethod('TextInput.hide');
++      } catch (_) {}
++      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
++          !_showEdit &&
++          gFFI.ffiModel.pi.version.isNotEmpty) {
++        await gFFI.invokeMethod("enable_soft_keyboard", false);
++      }
++      if (mounted) {
++        _physicalFocusNode.requestFocus();
++      }
++    }
++  }
++
+   void onSoftKeyboardChanged(bool visible) {
+     if (!visible) {
+       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
+-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
++      if (!_aiKeyboardActive &&
++          gFFI.chatModel.chatWindowOverlayEntry == null &&
+           gFFI.ffiModel.pi.version.isNotEmpty) {
+         gFFI.invokeMethod("enable_soft_keyboard", false);
+       }
+@@ -313,7 +348,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+             overlays: SystemUiOverlay.values);
+-        _mobileFocusNode.requestFocus();
++        if (!_aiKeyboardActive) {
++          _mobileFocusNode.requestFocus();
++        }
+       });
+     }
+     // update for Scaffold
+@@ -592,12 +629,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+     return RawPointerMouseRegion(
+       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
+       inputModel: inputModel,
+-      // Disable RawKeyFocusScope before the connecting is established.
+-      // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
++      // Keep RawKeyFocusScope mounted (so Overlay/AiVoiceOverlay never reset),
++      // and disable its key capture whenever AI text input is active so Backspace works natively!
+       child: gFFI.ffiModel.pi.isSet.isTrue
+           ? RawKeyFocusScope(
+               focusNode: _physicalFocusNode,
+               inputModel: inputModel,
++              enabled: !_aiKeyboardActive,
+               child: child)
+           : child,
+     );
+@@ -685,6 +723,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+                                   ))
+                         ]) +
+                   [
++                    if (isAndroid)
++                      IconButton(
++                        color: const Color(0xFF38BDF8),
++                        tooltip: 'AI 语音控屏',
++                        icon: const Icon(Icons.auto_awesome),
++                        onPressed: () {
++                          setState(() => _showEdit = false);
++                          AiBridge.instance.panelOpen.value =
++                              !AiBridge.instance.panelOpen.value;
++                          if (!AiBridge.instance.hostReady.value) {
++                            AiBridge.instance.sendPing();
++                          }
++                        },
++                      ),
+                     IconButton(
+                       color: Colors.white,
+                       icon: Icon(Icons.more_vert),
+@@ -732,6 +784,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+           FloatingMouse(
+             ffi: gFFI,
+           ),
++        if (isAndroid)
++          Positioned.fill(
++            child: Obx(() => gFFI.ffiModel.pi.isSet.isTrue
++                ? AiVoiceOverlay(
++                    sessionKey: '${widget.id}_${sessionId.toString()}',
++                    sendProtocolMessage: (msg) =>
++                        bind.sessionSendChat(sessionId: sessionId, text: msg),
++                    onSoftKeyboardToggle: _setAiSoftKeyboardEnabled,
++                  )
++                : const SizedBox.shrink()),
++          ),
+       ]);
+ 
+   Widget getBodyForMobile() {
+diff --git a/flutter/lib/models/chat_model.dart b/flutter/lib/models/chat_model.dart
+index 1f0baf1..fbace14 100644
+--- a/flutter/lib/models/chat_model.dart
++++ b/flutter/lib/models/chat_model.dart
+@@ -18,6 +18,7 @@ import 'package:flutter_svg/flutter_svg.dart';
+ 
+ import '../consts.dart';
+ import '../common.dart';
++import '../common/ai_bridge.dart';
+ import '../common/widgets/overlay.dart';
+ import '../desktop/pages/server_page.dart' show checkClickTime;
+ import '../main.dart';
+@@ -387,6 +388,22 @@ class ChatModel with ChangeNotifier {
+       return;
+     }
+     if (text.isEmpty) return;
++    if (AiBridge.isProtocolMessage(text)) {
++      final isClient = id == clientModeID;
++      unawaited(AiBridge.instance.handleIncoming(
++        id: id,
++        isClientMode: isClient,
++        text: text,
++        sendReply: (msg) {
++          if (isClient) {
++            bind.sessionSendChat(sessionId: sessionId, text: msg);
++          } else {
++            bind.cmSendChat(connId: id, msg: msg);
++          }
++        },
++      ));
++      return;
++    }
+     if (desktopType == DesktopType.cm) {
+       await showCmWindow();
+     }

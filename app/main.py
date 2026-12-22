@@ -1,0 +1,684 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import shutil
+import socket
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .asr_service import asr_service
+from .browser_ctl import chrome_ctl
+from .config import ROOT_DIR, config
+from .llm_router import orchestrator
+from .portal_desktop import portal_desktop
+from .system_ctl import open_app
+from .tunnel_ctl import tunnel_mgr
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("recommend.main")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="1.0.0")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.clients: set[WebSocket] = set()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.clients.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self.clients.discard(ws)
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_json(event)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+
+ws_hub = ConnectionManager()
+
+
+import time
+from collections import defaultdict
+
+_LOGIN_FAILS: dict[str, list[float]] = defaultdict(list)
+_PROXY_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "forwarded",
+    "tailscale-funnel-request",
+    "tailscale-user-login",
+    "cf-connecting-ip",
+    "x-real-ip",
+)
+
+
+def _is_direct_loopback(client_host: str | None, headers) -> bool:
+    """
+    Only treat a request as passwordless local host access if:
+      1) TCP peer is 127.0.0.1 / ::1
+      2) NO reverse-proxy / tunnel forwarding headers are present (Tailscale Funnel/Serve, SSH tunnel, CF)
+      3) Host header explicitly targets 127.0.0.1 or localhost
+    """
+    if client_host not in ("127.0.0.1", "::1", "localhost"):
+        return False
+    for h in _PROXY_HEADERS:
+        if headers.get(h):
+            return False
+    host_hdr = (headers.get("host") or "").split(":")[0].strip().lower()
+    return host_hdr in ("127.0.0.1", "localhost", "[::1]")
+
+
+def _client_key(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return xff or (request.client.host if request.client else "unknown")
+
+
+def _token_ok(candidate: str | None) -> bool:
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate.strip(), config.access_token)
+
+
+def _check_http_auth(request: Request) -> None:
+    if _is_direct_loopback(request.client.host if request.client else None, request.headers):
+        return
+    tok = (
+        request.headers.get("X-Access-Token")
+        or request.query_params.get("token")
+        or request.cookies.get("rec_token")
+    )
+    if not _token_ok(tok):
+        raise HTTPException(status_code=401, detail="需要访问口令 (Access Token)")
+
+
+def _check_ws_auth(ws: WebSocket) -> bool:
+    if _is_direct_loopback(ws.client.host if ws.client else None, ws.headers):
+        return True
+    tok = ws.query_params.get("token") or ws.cookies.get("rec_token")
+    return _token_ok(tok)
+
+
+def _detect_network_info() -> dict[str, Any]:
+    lan_ip = "127.0.0.1"
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        lan_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        pass
+
+    ts_ip = ""
+    ts_dns = ""
+    if shutil.which("tailscale"):
+        try:
+            r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=2)
+            if r.returncode == 0 and r.stdout.strip():
+                ts_ip = r.stdout.strip().splitlines()[0]
+            r2 = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=2)
+            if r2.returncode == 0:
+                import json
+
+                st = json.loads(r2.stdout)
+                ts_dns = (st.get("Self", {}).get("DNSName") or "").rstrip(".")
+        except Exception:
+            pass
+
+    return {
+        "lan_ip": lan_ip,
+        "lan_url": f"http://{lan_ip}:{config.port}",
+        "tailscale_installed": bool(shutil.which("tailscale")),
+        "tailscale_ip": ts_ip,
+        "tailscale_dns": ts_dns,
+        "tailscale_url": f"https://{ts_dns}" if ts_dns else (f"http://{ts_ip}:{config.port}" if ts_ip else ""),
+    }
+
+
+async def _check_local_llm() -> dict[str, Any]:
+    headers = {}
+    if config.local_llm_api_key:
+        headers["Authorization"] = f"Bearer {config.local_llm_api_key}"
+    try:
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+            r = await client.get(f"{config.local_llm_base_url}/models", headers=headers)
+            if r.status_code == 200:
+                models = [m.get("id") for m in r.json().get("data", [])]
+                return {"online": True, "models": models[:6]}
+            return {"online": False, "error": f"HTTP {r.status_code}"}
+    except Exception as exc:
+        return {"online": False, "error": str(exc)}
+
+
+async def _check_local_ocr() -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+            r = await client.get(f"{config.local_ocr_url}/health")
+            return {"online": r.status_code == 200}
+    except Exception:
+        return {"online": False}
+
+
+# ---- Routes ----
+
+
+@app.get("/")
+async def index():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/manifest.webmanifest")
+async def manifest():
+    return FileResponse(str(STATIC_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
+
+
+@app.get("/dist/{filename}")
+async def download_dist(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith((".apk", ".deb")):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    fpath = (ROOT_DIR / "dist" / filename).resolve()
+    if not fpath.exists() or fpath.parent != (ROOT_DIR / "dist").resolve():
+        raise HTTPException(status_code=404, detail="安装包不存在")
+    media = "application/vnd.android.package-archive" if filename.endswith(".apk") else "application/vnd.debian.binary-package"
+    return FileResponse(str(fpath), media_type=media, filename=filename)
+
+
+class LoginReq(BaseModel):
+    token: str
+
+
+@app.post("/api/auth/login")
+async def login(body: LoginReq, request: Request, response: Response):
+    ckey = _client_key(request)
+    now = time.time()
+    recent = [t for t in _LOGIN_FAILS[ckey] if now - t < 300]
+    _LOGIN_FAILS[ckey] = recent
+    if len(recent) >= 5:
+        raise HTTPException(status_code=429, detail="口令错误次数过多，请 5 分钟后再试")
+
+    if not _token_ok(body.token):
+        _LOGIN_FAILS[ckey].append(now)
+        raise HTTPException(status_code=401, detail="口令错误")
+
+    _LOGIN_FAILS.pop(ckey, None)
+    is_https = (request.headers.get("x-forwarded-proto") == "https") or (request.url.scheme == "https")
+    response.set_cookie(
+        key="rec_token",
+        value=config.access_token,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        max_age=30 * 86400,
+    )
+    return {"ok": True}
+
+
+@app.get("/api/auth/check")
+async def auth_check(request: Request):
+    is_local = _is_direct_loopback(request.client.host if request.client else None, request.headers)
+    if is_local:
+        return {"authenticated": True, "local": True}
+    tok = request.headers.get("X-Access-Token") or request.cookies.get("rec_token") or request.query_params.get("token")
+    return {"authenticated": _token_ok(tok), "local": False}
+
+
+@app.get("/api/status")
+async def get_status(request: Request):
+    _check_http_auth(request)
+    llm_st, ocr_st, cdp_st = await asyncio.gather(
+        _check_local_llm(),
+        _check_local_ocr(),
+        chrome_ctl.status(),
+    )
+    return {
+        "portal": portal_desktop.status(),
+        "local_llm": llm_st,
+        "local_ocr": ocr_st,
+        "chrome_cdp": cdp_st,
+        "asr": asr_service.status(),
+        "network": _detect_network_info(),
+        "tunnel": tunnel_mgr.status(),
+        "config": config.public_dict(),
+        "history": orchestrator.history[:10],
+    }
+
+
+class PortalStartReq(BaseModel):
+    force_reprompt: bool = False
+
+
+@app.post("/api/portal/start")
+async def start_portal(request: Request, body: PortalStartReq | None = None):
+    _check_http_auth(request)
+    force = bool(body.force_reprompt) if body else False
+    st = await asyncio.to_thread(portal_desktop.start, force)
+    await ws_hub.broadcast({"type": "portal_status", "portal": st})
+    return st
+
+
+@app.post("/api/portal/stop")
+async def stop_portal(request: Request):
+    _check_http_auth(request)
+    st = await asyncio.to_thread(portal_desktop.stop)
+    await ws_hub.broadcast({"type": "portal_status", "portal": st})
+    return st
+
+
+@app.post("/api/chrome/start")
+async def start_chrome(request: Request):
+    _check_http_auth(request)
+    res = open_app("chrome")
+    await asyncio.sleep(1.2)
+    st = await chrome_ctl.status()
+    return {"launched": res, "chrome_cdp": st}
+
+
+@app.on_event("startup")
+async def _on_startup():
+    # Auto-restore screen portal if a saved restore_token exists (zero click needed on GNOME 46)
+    if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
+        asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
+    # Pre-warm SenseVoice-Small ONNX in background so first voice command is instant (~100ms)
+    asyncio.create_task(asyncio.to_thread(asr_service.preload))
+
+
+@app.on_event("shutdown")
+async def _on_shutdown():
+    tunnel_mgr.stop()
+
+
+@app.post("/api/tunnel/start")
+async def start_tunnel(request: Request):
+    _check_http_auth(request)
+    st = await asyncio.to_thread(tunnel_mgr.start, config.port)
+    await ws_hub.broadcast({"type": "tunnel_status", "tunnel": st})
+    return st
+
+
+@app.post("/api/tunnel/stop")
+async def stop_tunnel(request: Request):
+    _check_http_auth(request)
+    st = await asyncio.to_thread(tunnel_mgr.stop)
+    await ws_hub.broadcast({"type": "tunnel_status", "tunnel": st})
+    return st
+
+
+class ClipboardReq(BaseModel):
+    text: str
+    paste: bool = False
+    terminal: bool = False
+    press_enter: bool = False
+
+
+@app.get("/api/clipboard")
+async def get_clipboard(request: Request):
+    _check_http_auth(request)
+    text = await asyncio.to_thread(portal_desktop.get_clipboard)
+    return {"text": text}
+
+
+@app.post("/api/clipboard")
+async def set_clipboard(request: Request, body: ClipboardReq):
+    _check_http_auth(request)
+    if body.paste:
+        ok = await asyncio.to_thread(
+            portal_desktop.paste_text,
+            body.text,
+            body.terminal,
+            body.press_enter,
+        )
+        return {"ok": ok, "pasted": True}
+    ok = await asyncio.to_thread(portal_desktop.set_clipboard, body.text)
+    return {"ok": ok, "pasted": False}
+
+
+@app.websocket("/ws/frames")
+async def ws_frames(ws: WebSocket):
+    """
+    Zero-black-screen, zero-buffer-lag binary JPEG frame stream with strict 1-in-flight ACK.
+    Client sends 'n' (next) after painting each frame onto <canvas>; server immediately pushes
+    the freshest frame so latency never accumulates and <canvas> never blanks to black.
+    """
+    if not _check_ws_auth(ws):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    try:
+        st = portal_desktop.status()
+        await ws.send_json({"type": "meta", "width": st["width"], "height": st["height"]})
+        last_seq = -1
+        while True:
+            # Wait for client ACK ('n' or 'f' for force immediate frame)
+            req = await ws.receive_text()
+            if portal_desktop.state != "active":
+                await asyncio.sleep(0.25)
+                continue
+            if last_seq == -1 or req == "f":
+                jpeg, seq, _, _ = portal_desktop.get_latest_frame()
+                if jpeg:
+                    last_seq = seq
+                    await ws.send_bytes(jpeg)
+                    continue
+            jpeg, seq = await asyncio.to_thread(portal_desktop.wait_next_frame, last_seq, 0.5)
+            if jpeg:
+                last_seq = seq
+                await ws.send_bytes(jpeg)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
+
+@app.websocket("/ws/video")
+async def ws_video(ws: WebSocket):
+    """Low-latency AMD 8060S h264_vaapi fragmented MP4 stream over WebSocket."""
+    if not _check_ws_auth(ws):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    try:
+        # Wait up to 4s for portal + fMP4 init
+        init_seg, mime, gop, seq = await asyncio.to_thread(portal_desktop.get_fmp4_bootstrap, 4.0)
+        if not init_seg:
+            await ws.send_json({"type": "fallback", "reason": "h264_unavailable"})
+            await ws.close()
+            return
+        st = portal_desktop.status()
+        await ws.send_json(
+            {
+                "type": "init",
+                "mime": mime,
+                "width": st["width"],
+                "height": st["height"],
+                "fps": st["fps"],
+                "codec": st["h264_codec"],
+            }
+        )
+        await ws.send_bytes(init_seg)
+        for chunk in gop:
+            await ws.send_bytes(chunk)
+
+        last_seq = seq
+        while True:
+            if portal_desktop.state != "active":
+                await asyncio.sleep(0.4)
+                continue
+            chunks, new_seq = await asyncio.to_thread(portal_desktop.wait_next_fmp4, last_seq, 1.0)
+            if chunks:
+                last_seq = new_seq
+                for chunk in chunks:
+                    await ws.send_bytes(chunk)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
+
+@app.get("/api/stream.mjpeg")
+async def stream_mjpeg(request: Request):
+    _check_http_auth(request)
+
+    async def frame_generator():
+        last_seq = -1
+        while True:
+            if await request.is_disconnected():
+                break
+            if portal_desktop.state != "active":
+                await asyncio.sleep(0.5)
+                continue
+            if last_seq == -1:
+                jpeg, seq, _, _ = portal_desktop.get_latest_frame()
+                if jpeg:
+                    last_seq = seq
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                        + jpeg
+                        + b"\r\n"
+                    )
+                    continue
+            jpeg, seq = await asyncio.to_thread(portal_desktop.wait_next_frame, last_seq, 1.0)
+            if jpeg:
+                last_seq = seq
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                    + jpeg
+                    + b"\r\n"
+                )
+
+    return StreamingResponse(
+        frame_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
+    )
+
+
+@app.get("/api/screenshot")
+async def screenshot(request: Request):
+    _check_http_auth(request)
+    jpeg, _, _, _ = portal_desktop.get_latest_frame()
+    if not jpeg:
+        raise HTTPException(status_code=503, detail="桌面流未激活或暂无画面")
+    return Response(content=jpeg, media_type="image/jpeg")
+
+
+class TaskReq(BaseModel):
+    instruction: str
+    brain_mode: str | None = None
+    include_screen: bool = True
+
+
+@app.post("/api/task")
+async def run_task(request: Request, body: TaskReq):
+    _check_http_auth(request)
+    text = body.instruction.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="指令不能为空")
+    mode = (body.brain_mode or config.default_brain_mode or "local").strip()
+
+    async def _bg():
+        await orchestrator.run_instruction(text, mode, ws_hub.broadcast, include_screen=body.include_screen)
+
+    orchestrator.stop_current()
+    orchestrator._active_task = asyncio.create_task(_bg())
+    return {"accepted": True, "instruction": text, "brain_mode": mode}
+
+
+@app.post("/api/voice")
+async def upload_voice(
+    request: Request,
+    audio: UploadFile = File(...),
+    brain_mode: str = Form(default="local"),
+    auto_run: bool = Form(default=True),
+):
+    _check_http_auth(request)
+    data = await audio.read()
+    if len(data) < 200:
+        raise HTTPException(status_code=400, detail="录音内容过短")
+    suffix = Path(audio.filename or "voice.webm").suffix or ".webm"
+    recent_ctx = orchestrator.recent_context_summary(max_turns=5)
+    screen_kw = orchestrator.last_screen_keywords
+    try:
+        tr = await asyncio.to_thread(
+            asr_service.transcribe_bytes,
+            data,
+            suffix,
+            recent_ctx,
+            screen_kw,
+            True,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    intent = (tr.get("intent") or tr.get("text") or "").strip()
+    if auto_run and intent:
+        orchestrator.stop_current()
+
+        async def _bg():
+            await orchestrator.run_instruction(intent, brain_mode, ws_hub.broadcast, include_screen=True)
+
+        orchestrator._active_task = asyncio.create_task(_bg())
+
+    return {"transcript": tr, "auto_run": bool(auto_run and intent)}
+
+
+@app.post("/api/chat/reset")
+async def reset_chat(request: Request):
+    _check_http_auth(request)
+    orchestrator.clear_session()
+    return {"ok": True}
+
+
+@app.post("/api/task/stop")
+async def stop_task(request: Request):
+    _check_http_auth(request)
+    res = orchestrator.stop_current()
+    await ws_hub.broadcast({"type": "task_stopped", **res})
+    return res
+
+
+class ConfirmReq(BaseModel):
+    confirm_id: str
+    approved: bool
+
+
+@app.post("/api/task/confirm")
+async def confirm_task(request: Request, body: ConfirmReq):
+    _check_http_auth(request)
+    ok = orchestrator.resolve_confirm(body.confirm_id, body.approved)
+    return {"resolved": ok}
+
+
+class SettingsPatch(BaseModel):
+    local_llm_base_url: str | None = None
+    local_llm_api_key: str | None = None
+    local_llm_model: str | None = None
+    openai_base_url: str | None = None
+    openai_api_key: str | None = None
+    openai_model: str | None = None
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
+    default_brain_mode: str | None = None
+    chrome_cdp_url: str | None = None
+    asr_language: str | None = None
+    stream_fps: int | None = None
+    stream_quality: int | None = None
+
+
+@app.post("/api/settings")
+async def update_settings(request: Request, body: SettingsPatch):
+    _check_http_auth(request)
+    patch = body.model_dump(exclude_none=True)
+    # Strip accidental whitespace or surrounding quotes when users paste keys/models
+    for k in (
+        "local_llm_base_url",
+        "local_llm_api_key",
+        "local_llm_model",
+        "openai_base_url",
+        "openai_api_key",
+        "openai_model",
+        "gemini_api_key",
+        "gemini_model",
+        "chrome_cdp_url",
+    ):
+        if k in patch and isinstance(patch[k], str):
+            patch[k] = patch[k].strip().strip('"').strip("'").strip()
+    if "gemini_api_key" in patch and patch["gemini_api_key"] == "__KEEP__":
+        patch.pop("gemini_api_key")
+    config.update_runtime_overrides(patch)
+    return {"ok": True, "config": config.public_dict()}
+
+
+@app.websocket("/ws/control")
+async def ws_control(ws: WebSocket):
+    if not _check_ws_auth(ws):
+        await ws.close(code=4401)
+        return
+    await ws_hub.connect(ws)
+    try:
+        await ws.send_json({"type": "portal_status", "portal": portal_desktop.status()})
+        while True:
+            msg = await ws.receive_json()
+            mtype = msg.get("type")
+            try:
+                if mtype == "mouse_move":
+                    portal_desktop.move_mouse_norm(msg["nx"], msg["ny"])
+                elif mtype == "mouse_rel":
+                    portal_desktop.move_mouse_rel(msg.get("dx", 0), msg.get("dy", 0))
+                elif mtype == "mouse_down":
+                    if "nx" in msg and "ny" in msg:
+                        portal_desktop.move_mouse_norm(msg["nx"], msg["ny"])
+                    portal_desktop.mouse_button(msg.get("button", "left"), True)
+                elif mtype == "mouse_up":
+                    portal_desktop.mouse_button(msg.get("button", "left"), False)
+                elif mtype == "mouse_click":
+                    portal_desktop.click_norm(
+                        msg["nx"],
+                        msg["ny"],
+                        button=msg.get("button", "left"),
+                        double=bool(msg.get("double", False)),
+                    )
+                elif mtype == "click_here":
+                    portal_desktop.click_here(
+                        button=msg.get("button", "left"),
+                        double=bool(msg.get("double", False)),
+                    )
+                elif mtype == "scroll":
+                    portal_desktop.scroll(msg.get("dx", 0), msg.get("dy", 0))
+                elif mtype == "key_down":
+                    portal_desktop.key_event(str(msg.get("key", "")), True)
+                elif mtype == "key_up":
+                    portal_desktop.key_event(str(msg.get("key", "")), False)
+                elif mtype == "key_tap":
+                    portal_desktop.tap_key(str(msg.get("key", "")))
+                elif mtype == "hotkey":
+                    keys = msg.get("keys") or []
+                    portal_desktop.press_combo([str(k) for k in keys])
+                elif mtype == "type_text":
+                    portal_desktop.type_text(str(msg.get("text", "")))
+                elif mtype == "paste_text":
+                    portal_desktop.paste_text(
+                        str(msg.get("text", "")),
+                        terminal_mode=bool(msg.get("terminal", False)),
+                        press_enter=bool(msg.get("press_enter", False)),
+                    )
+                elif mtype == "ping":
+                    await ws.send_json({"type": "pong"})
+            except Exception as exc:
+                await ws.send_json({"type": "control_error", "error": str(exc)})
+    except WebSocketDisconnect:
+        ws_hub.disconnect(ws)
+    except Exception:
+        ws_hub.disconnect(ws)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("app.main:app", host=config.host, port=config.port, log_level="info")

@@ -1,0 +1,3 @@
+upstream_repo=https://github.com/rustdesk/rustdesk.git
+upstream_commit=c8fcee5
+rustdesk_version=1.5.5

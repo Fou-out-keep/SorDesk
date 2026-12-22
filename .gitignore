@@ -1,0 +1,32 @@
+# Runtime secrets & local configuration
+config.env
+data/
+logs/
+
+# Python virtualenv & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Build outputs, APKs, DEBs & large binaries
+dist/
+toolchains/
+tools/
+vendor/
+*.apk
+*.deb
+*.AppImage
+*.gguf
+*.onnx
+*.bin
+*.so
+
+# Upstream RustDesk full build tree (our custom changes are versioned cleanly in rustdesk-ai-overlay/)
+rustdesk-ai/
+
+# IDE & OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp

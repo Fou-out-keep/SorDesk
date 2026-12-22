@@ -1,0 +1,179 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/common/ai_bridge.dart';
+import 'package:flutter_hbb/mobile/widgets/ai_voice_overlay.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+      'WeChat-style 0ms Listener PTT, live amplitude HUD, slide-up cancel, and soft-keyboard toggle',
+      (WidgetTester tester) async {
+    final ai = AiBridge.instance;
+    ai.panelOpen.value = false;
+    ai.isRecording.value = false;
+    ai.recordCancelling.value = false;
+    ai.isRunning.value = false;
+    ai.isSending.value = false;
+    ai.hostReady.value = true;
+    ai.toastNotice.value = '';
+    ai.feed.clear();
+
+    final audioCalls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.carriez.flutter_hbb/ai_audio'),
+      (MethodCall call) async {
+        audioCalls.add(call.method);
+        if (call.method == 'startRecord') {
+          return {'ok': true};
+        }
+        if (call.method == 'getAmplitude') {
+          return 7200;
+        }
+        if (call.method == 'stopRecord') {
+          return {
+            'ok': true,
+            'bytes': Uint8List.fromList(List<int>.filled(600, 42)),
+            'ext': '.m4a',
+          };
+        }
+        if (call.method == 'cancelRecord') {
+          return true;
+        }
+        return null;
+      },
+    );
+
+    bool canvasTapped = false;
+    final sent = <String>[];
+    final kbStates = <bool>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 844,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    key: const Key('remote_canvas'),
+                    onTap: () => canvasTapped = true,
+                    child: Container(color: Colors.black),
+                  ),
+                ),
+                Positioned.fill(
+                  child: AiVoiceOverlay(
+                    sessionKey: 'test_session_v5',
+                    sendProtocolMessage: (msg) => sent.add(msg),
+                    onSoftKeyboardToggle: (enable) async {
+                      kbStates.add(enable);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1. Ping sent + orb visible + empty canvas taps pass through
+    expect(sent.any((m) => m.contains('"op":"ping"')), isTrue);
+    final orbFinder = find.byKey(const Key('rdai_floating_orb'));
+    expect(orbFinder, findsOneWidget);
+    await tester.tapAt(const Offset(100, 100));
+    await tester.pump();
+    expect(canvasTapped, isTrue);
+
+    // 2. Tap orb -> drawer opens with WeChat-style '按住 说话' bar
+    await tester.tap(orbFinder);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('rdai_control_drawer')), findsOneWidget);
+    expect(find.text('Qwen4 本地'), findsOneWidget);
+    expect(find.text('GPT 云端'), findsOneWidget);
+    expect(find.text('智能混合'), findsOneWidget);
+    expect(find.text('按住 说话'), findsOneWidget);
+
+    // 3. Test 0ms raw Listener press-down -> immediate HUD -> release -> voice_end sent!
+    final pttCenter = tester.getCenter(find.byKey(const Key('rdai_hold_to_talk')));
+    final gesture1 = await tester.startGesture(pttCenter);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('rdai_recording_hud')), findsOneWidget);
+    expect(find.text('松开 结束'), findsOneWidget);
+    expect(audioCalls.contains('startRecord'), isTrue);
+
+    await gesture1.up();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(audioCalls.contains('stopRecord'), isTrue);
+    expect(sent.any((m) => m.contains('"op":"voice_end"')), isTrue);
+    expect(find.byKey(const Key('rdai_recording_hud')), findsNothing);
+    ai.isRunning.value = false;
+    await tester.pump();
+
+    // 4. Test slide-up > 60px -> cancel state -> release calls cancelRecord, NOT stopRecord!
+    final stopCountBefore = audioCalls.where((c) => c == 'stopRecord').length;
+    final gesture2 = await tester.startGesture(pttCenter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await gesture2.moveBy(const Offset(0, -90));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('松开手指，取消发送'), findsOneWidget);
+    await gesture2.up();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(audioCalls.contains('cancelRecord'), isTrue);
+    expect(audioCalls.where((c) => c == 'stopRecord').length, stopCountBefore);
+
+    // 5. Test keyboard button unlocks Android soft keyboard (onSoftKeyboardToggle(true))
+    //    and switching back to voice re-locks it (onSoftKeyboardToggle(false))!
+    await tester.tap(find.byKey(const Key('rdai_switch_to_text')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(kbStates.isNotEmpty && kbStates.last == true, isTrue);
+    expect(find.byKey(const Key('rdai_text_input')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('rdai_switch_to_voice')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(kbStates.last, isFalse);
+    expect(find.text('按住 说话'), findsOneWidget);
+
+    // 6. Test compact keyboard mode: when viewInsets.bottom > 0 in text mode, quick chips hide!
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            viewInsets: EdgeInsets.only(bottom: 300),
+          ),
+          child: Scaffold(
+            body: SizedBox(
+              width: 390,
+              height: 844,
+              child: AiVoiceOverlay(
+                sessionKey: 'test_session_v5_kb',
+                sendProtocolMessage: (msg) => sent.add(msg),
+                onSoftKeyboardToggle: (enable) async {
+                  kbStates.add(enable);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('rdai_switch_to_text')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('看当前屏幕'), findsNothing);
+    expect(find.text('电脑状态'), findsNothing);
+    expect(find.byKey(const Key('rdai_text_input')), findsOneWidget);
+    final drawerRect = tester.getRect(find.byKey(const Key('rdai_control_drawer')));
+    expect(drawerRect.height, lessThanOrEqualTo(140));
+
+    // Drain any toast notice timer cleanly
+    await tester.pump(const Duration(seconds: 4));
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>AMD 395 智控台 · 一体化远控与 AI</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/style.css?v=7" />
+</head>
+<body>
+  <!-- 登录遮罩 -->
+  <div id="authModal" class="modal hidden">
+    <div class="modal-card auth-card">
+      <div class="brand-hero">
+        <span class="orb-mini"></span>
+        <div>
+          <h2>AMD 395 智控台</h2>
+          <p class="muted">控屏 · 中文键鼠 · 本地/云端 AI 一体化</p>
+        </div>
+      </div>
+      <input id="tokenInput" type="password" placeholder="输入访问口令" autocomplete="current-password" />
+      <button id="loginBtn" class="btn-primary full">进入控制桌面</button>
+      <p id="authErr" class="err-text"></p>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card settings-card">
+      <div class="modal-head">
+        <h3>连接与大脑配置</h3>
+        <button id="closeSettingsBtn" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <div class="settings-body">
+        <!-- 外网 HTTPS 隧道（不占安卓 VPN 槽位，可与梯子共存） -->
+        <div class="panel-box">
+          <div class="panel-row">
+            <div>
+              <strong>外网 HTTPS 直连隧道（不与梯子冲突）</strong>
+              <p class="muted small" id="tunnelHint">开启后生成全球 HTTPS 地址，5G / 开梯子都能直接控屏并解锁网页麦克风</p>
+            </div>
+            <button id="tunnelToggleBtn" class="btn-primary small-btn">开启外网隧道</button>
+          </div>
+          <div id="tunnelUrlRow" class="copy-row hidden">
+            <input id="tunnelUrlInput" type="text" readonly />
+            <button id="copyTunnelBtn" class="btn-ghost small-btn">复制</button>
+          </div>
+        </div>
+
+        <div class="panel-box">
+          <div class="kv-grid">
+            <span>局域网 / 热点</span><code id="infoLan">-</code>
+            <span>Tailscale 地址</span><code id="infoTs">-</code>
+            <span>本地 Qwen4</span><code id="infoLlm">-</code>
+            <span>语音识别</span><code id="infoAsr">SenseVoice-Small</code>
+            <span>Chrome 接管</span>
+            <span class="inline-act">
+              <code id="infoCdp">-</code>
+              <button id="launchChromeBtn" class="btn-ghost xs-btn">启动</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <label>OpenAI / 中转 API 地址 (支持 GPT 与 Freefall)
+            <input id="setOpenaiBase" type="text" placeholder="https://api.openai.com/v1 或中转站 /v1" />
+          </label>
+          <div class="two-col">
+            <label>OpenAI / 中转 Key
+              <input id="setOpenaiKey" type="password" placeholder="sk-..." />
+            </label>
+            <label>模型名称
+              <input id="setOpenaiModel" type="text" placeholder="gpt-4o" />
+            </label>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <div class="two-col">
+            <label>Gemini API Key (可选)
+              <input id="setGeminiKey" type="password" placeholder="AIza..." />
+            </label>
+            <label>Gemini 模型
+              <input id="setGeminiModel" type="text" placeholder="gemini-2.5-flash" />
+            </label>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <div class="two-col">
+            <label>本地推理地址 (KllmQ)
+              <input id="setLocalUrl" type="text" />
+            </label>
+            <label>本地模型 ID
+              <input id="setLocalModel" type="text" />
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-row" style="margin-top:6px;">
+          <button id="reauthPortalBtn" class="btn-ghost small-btn">重新授权 Ubuntu 共享</button>
+          <button id="saveSettingsBtn" class="btn-primary small-btn">保存设置</button>
+        </div>
+        <p id="settingsMsg" class="ok-text"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 危险操作二次确认 -->
+  <div id="confirmModal" class="modal hidden">
+    <div class="modal-card confirm-card">
+      <h3>操作确认</h3>
+      <p id="confirmDesc" class="muted"></p>
+      <div class="panel-row">
+        <button id="confirmRejectBtn" class="btn-ghost">取消</button>
+        <button id="confirmApproveBtn" class="btn-danger">确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 顶部极简悬浮控制条（半透明，可收起） -->
+  <header id="topBar" class="top-bar">
+    <div class="bar-left">
+      <span id="connDot" class="dot"></span>
+      <button id="codecChip" class="chip" title="切换画面模式 (零黑屏帧流 / H264 硬编)">极速流</button>
+      <span id="fpsLabel" class="muted xs-text">--</span>
+      <button id="zoomResetBtn" class="chip accent hidden">1×</button>
+    </div>
+    <div class="bar-right">
+      <button id="touchModeBtn" class="chip active" title="切换触控板/直点模式">触控板</button>
+      <button id="kbdToggleBtn" class="chip" title="中文输入与快捷键">⌨ 键盘</button>
+      <button id="settingsBtn" class="icon-btn" title="连接与大脑设置">⚙</button>
+      <button id="fsBtn" class="icon-btn" title="全屏">⛶</button>
+      <button id="barCollapseBtn" class="icon-btn" title="收起顶栏">▴</button>
+    </div>
+  </header>
+  <button id="barExpandBtn" class="bar-expand hidden" title="展开顶栏">▾</button>
+
+  <!-- 全屏实时桌面主舞台 -->
+  <main id="stage" class="stage" tabindex="0">
+    <div id="viewport" class="viewport">
+      <canvas id="screenCanvas" class="screen-media hidden"></canvas>
+      <video id="screenVideo" class="screen-media hidden" autoplay muted playsinline></video>
+      <img id="screenMjpeg" class="screen-media hidden" alt="Ubuntu 桌面" draggable="false" />
+    </div>
+
+    <!-- 虚拟触控板光标反馈点 -->
+    <div id="tapRipple" class="tap-ripple hidden"></div>
+
+    <!-- 本机 127.0.0.1 防套娃提示（手机/Windows 远程端自动直显实时桌面） -->
+    <div id="mirrorGuard" class="overlay-card hidden">
+      <div class="overlay-icon">🖥</div>
+      <h3>本机防套娃已开启</h3>
+      <p class="muted">当前在电脑本机打开页面，已隐藏本机预览避免画面无限嵌套。<br/>用手机或 Windows 打开以下地址即可全屏实时控屏：</p>
+      <div class="guard-urls" id="guardUrls"></div>
+      <div class="guard-actions">
+        <button id="guardTunnelBtn" class="btn-primary">开启外网 HTTPS 隧道</button>
+        <button id="guardShowBtn" class="btn-ghost">仍然预览画面</button>
+      </div>
+    </div>
+
+    <!-- 未授权 / 连接中提示 -->
+    <div id="portalOverlay" class="overlay-card hidden">
+      <div class="overlay-icon">📡</div>
+      <h3 id="portalTitle">正在连接 Ubuntu 桌面…</h3>
+      <p id="portalHint" class="muted">硬件编码视频流准备中</p>
+      <button id="startPortalBtn" class="btn-primary">开启屏幕共享与控屏</button>
+    </div>
+  </main>
+
+  <!-- 底部可折叠：ToDesk 级中文直输 + 快捷键面板 -->
+  <section id="kbdDock" class="kbd-dock hidden">
+    <div class="shortcut-strip">
+      <button class="k-btn mod" data-mod="Control_L">Ctrl</button>
+      <button class="k-btn mod" data-mod="Alt_L">Alt</button>
+      <button class="k-btn mod" data-mod="Super_L">Win</button>
+      <button class="k-btn mod" data-mod="Shift_L">Shift</button>
+      <span class="k-sep"></span>
+      <button class="k-btn" data-key="Escape">Esc</button>
+      <button class="k-btn" data-key="Tab">Tab</button>
+      <button class="k-btn" data-combo="Control_L,c">复制</button>
+      <button class="k-btn" data-combo="Control_L,v">粘贴</button>
+      <button class="k-btn" data-combo="Control_L,z">撤销</button>
+      <button class="k-btn" data-combo="Control_L,a">全选</button>
+      <button class="k-btn" data-combo="Alt_L,Tab">切窗</button>
+      <span class="k-sep"></span>
+      <button class="k-btn" data-key="Up">↑</button>
+      <button class="k-btn" data-key="Down">↓</button>
+      <button class="k-btn" data-key="Left">←</button>
+      <button class="k-btn" data-key="Right">→</button>
+      <button class="k-btn" data-key="BackSpace">⌫</button>
+      <button class="k-btn" data-key="Return">⏎</button>
+      <button class="k-btn" data-click="right">右键</button>
+      <button class="k-btn" data-click="double">双击</button>
+    </div>
+    <div class="cn-input-row">
+      <button id="termModeBtn" class="chip xs-chip" title="终端粘贴模式 (Ctrl+Shift+V)">终端</button>
+      <input id="cnInput" type="text" placeholder="输入中文/英文（支持手机语音打字）直接粘贴上屏…" enterkeyhint="send" />
+      <button id="cnSendBtn" class="btn-primary xs-btn">上屏</button>
+      <button id="cnSendEnterBtn" class="btn-ghost xs-btn" title="粘贴并按回车">⏎</button>
+      <button id="pullClipBtn" class="btn-ghost xs-btn" title="读取电脑剪贴板">📋</button>
+    </div>
+  </section>
+
+  <!-- 同屏右下角悬浮 AI 语音球（点击展开 / 长按直接说指令） -->
+  <button id="aiOrb" class="ai-orb" title="轻点展开 AI 面板 · 长按直接说话控电脑">
+    <span class="ai-orb-ring"></span>
+    <span class="ai-orb-core">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+        <line x1="12" y1="19" x2="12" y2="22"/>
+      </svg>
+    </span>
+    <span id="aiOrbTag" class="ai-orb-tag">Qwen4</span>
+  </button>
+
+  <!-- 悬浮语音状态浮条（长按球说话或连续通话时显示） -->
+  <div id="voiceToast" class="voice-toast hidden">
+    <span class="pulse-dot"></span>
+    <span id="voiceToastText">正在听…</span>
+  </div>
+
+  <!-- 同屏半透明 AI 控制抽屉（盖在下半屏，上半屏仍实时可见电脑动作） -->
+  <aside id="aiSheet" class="ai-sheet hidden">
+    <div class="sheet-head">
+      <div class="brain-tabs" id="brainTabs">
+        <button class="brain-tab active" data-brain="local">Qwen4 本地</button>
+        <button class="brain-tab" data-brain="openai">GPT 文字/看屏</button>
+        <button class="brain-tab" data-brain="gemini">Gemini</button>
+      </div>
+      <div class="sheet-head-right">
+        <button id="resetChatBtn" class="chip xs-chip" title="清空多轮记忆重新开始">新对话</button>
+        <button id="stopAiBtn" class="chip danger hidden">停止</button>
+        <button id="closeAiBtn" class="icon-btn" title="收起">✕</button>
+      </div>
+    </div>
+
+    <div id="aiFeed" class="ai-feed">
+      <div class="feed-empty muted">按住麦克风或开启「连续通话」，一边看屏幕一边让 AI 控电脑；随时点上方画面即可人工接管。</div>
+    </div>
+
+    <div class="sheet-controls">
+      <div class="voice-row">
+        <button id="pttBtn" class="btn-ptt">
+          <span class="ptt-dot"></span>
+          <span id="pttLabel">按住说话</span>
+        </button>
+        <button id="vadBtn" class="chip vad-chip" title="免按键连续通话，说完自动执行，说话自动打断播报">🎙 连续通话</button>
+        <label class="tts-toggle" title="语音播报结果">
+          <input id="ttsChk" type="checkbox" checked />
+          <span>播报</span>
+        </label>
+      </div>
+      <div class="prompt-row">
+        <input id="aiPromptInput" type="text" placeholder="或直接打字给 AI，例如：打开 VSCode、切到 GPT 问一下…" enterkeyhint="send" />
+        <button id="aiSendBtn" class="btn-primary xs-btn">执行</button>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js?v=11"></script>
+</body>
+</html>
