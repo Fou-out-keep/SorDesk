@@ -446,7 +446,24 @@ class AiBridge {
     }
   }
 
+  final Set<String> _seenEvtIds = <String>{};
+  final List<String> _seenEvtOrder = <String>[];
+
+  bool _isDuplicateEvent(Map<String, dynamic> evt) {
+    final eid = (evt['evt_id'] ?? '').toString();
+    if (eid.isEmpty) return false;
+    if (_seenEvtIds.contains(eid)) return true;
+    _seenEvtIds.add(eid);
+    _seenEvtOrder.add(eid);
+    if (_seenEvtOrder.length > 128) {
+      final oldest = _seenEvtOrder.removeAt(0);
+      _seenEvtIds.remove(oldest);
+    }
+    return false;
+  }
+
   void _handleClientEvent(Map<String, dynamic> evt) {
+    if (_isDuplicateEvent(evt)) return;
     final type = (evt['type'] ?? '').toString();
     if (type == 'pong') {
       hostReady.value = evt['hub_ok'] == true;
@@ -720,6 +737,18 @@ class AiBridge {
             final data = jsonDecode(raw.toString());
             if (data is! Map<String, dynamic>) return;
             final t = (data['type'] ?? '').toString();
+            // P0-3: When full-duplex _voiceWs is active, it already forwards dialog/task events via _emit_both.
+            // Skip duplicate forwarding on _hubWs to prevent double bubbles / double ask_user cards!
+            final voiceActive =
+                _voiceWs != null && _voiceWs!.readyState == WebSocket.open;
+            if (voiceActive &&
+                (t == 'step' ||
+                    t == 'task_done' ||
+                    t == 'task_stopped' ||
+                    t == 'confirm_required' ||
+                    t == 'ask_user')) {
+              return;
+            }
             if (t == 'task_start' ||
                 t == 'step' ||
                 t == 'task_done' ||
@@ -804,9 +833,11 @@ class AiBridge {
 
   Map<String, dynamic> _compactEvent(Map<String, dynamic> data) {
     final t = (data['type'] ?? '').toString();
+    final eid = data['evt_id'];
     if (t == 'step') {
       return {
         'type': 'step',
+        if (eid != null) 'evt_id': eid,
         'action': data['action'] ?? data['tool'] ?? '',
         'thought': data['thought'] ?? '',
         'detail': data['thought'] ?? data['detail'] ?? data['summary'] ?? '',
@@ -815,8 +846,9 @@ class AiBridge {
     if (t == 'task_done') {
       return {
         'type': 'task_done',
+        if (eid != null) 'evt_id': eid,
         'ok': data['ok'] ?? true,
-        'reply': data['reply'] ?? data['summary'] ?? data['message'] ?? '已完成',
+        'reply': data['reply'] ?? data['summary'] ?? data['message'] ?? '',
         'brain': data['brain'] ?? data['brain_mode'] ?? 'local',
         'brain_mode': data['brain_mode'] ?? 'local',
       };

@@ -45,6 +45,22 @@ def find_llama_omni_server_bin() -> Path | None:
     return None
 
 
+def read_gtt_memory_gb() -> tuple[float, float, float]:
+    """Read AMD unified GTT (total_gb, used_gb, free_gb) directly from sysfs (~0.2ms)."""
+    try:
+        for card in sorted(Path("/sys/class/drm").glob("card*/device")):
+            tot_p = card / "mem_info_gtt_total"
+            used_p = card / "mem_info_gtt_used"
+            if tot_p.exists() and used_p.exists():
+                tot = int(tot_p.read_text().strip()) / (1024**3)
+                used = int(used_p.read_text().strip()) / (1024**3)
+                if tot > 1.0:
+                    return round(tot, 2), round(used, 2), round(max(0.0, tot - used), 2)
+    except Exception:
+        pass
+    return 0.0, 0.0, 0.0
+
+
 @dataclass
 class ManagedModelSpec:
     name: str
@@ -54,6 +70,7 @@ class ManagedModelSpec:
     build_cmd: Any  # Callable[[], tuple[list[str], Path | None, dict[str, str]]]
     startup_timeout_sec: float = 90.0
     gpu_heavy: bool = True
+    estimated_gtt_gb: float = 8.0
     proc: subprocess.Popen | None = None
     last_used: float = 0.0
     state: str = "stopped"  # stopped | starting | ready | error
@@ -64,7 +81,8 @@ class ManagedModelSpec:
 class OnDemandModelManager:
     """
     On-demand lifecycle manager for v2.0 local engines (MAI-UI-8B, MiniCPM-o 4.5, etc.).
-    Guarantees 0% idle GPU contention with kllmq Qwen4-35B by auto-unloading idle models.
+    Guarantees 0% idle GPU contention with kllmq Qwen4-35B by auto-unloading idle models
+    and enforcing GTT headroom protection before starting heavy GPU models.
     """
 
     def __init__(self) -> None:
@@ -79,6 +97,7 @@ class OnDemandModelManager:
                 build_cmd=self._build_mai_ui_cmd,
                 startup_timeout_sec=60.0,
                 gpu_heavy=True,
+                estimated_gtt_gb=7.5,
             ),
             "minicpm_omni": ManagedModelSpec(
                 name="minicpm_omni",
@@ -88,6 +107,7 @@ class OnDemandModelManager:
                 build_cmd=self._build_minicpm_omni_cmd,
                 startup_timeout_sec=120.0,
                 gpu_heavy=True,
+                estimated_gtt_gb=11.5,
             ),
         }
 
@@ -109,7 +129,9 @@ class OnDemandModelManager:
             "--alias", "MAI-UI-8B",
             "--host", "127.0.0.1",
             "--port", "8007",
-            "-c", "4096",
+            "-c", "6144",
+            "--image-min-tokens", "1024",
+            "--image-max-tokens", "2048",
             "-np", "1",
             "-ngl", "99",
             "-fa", "on",
@@ -194,6 +216,29 @@ class OnDemandModelManager:
             # Clean stale crashed process
             if spec.proc is not None and spec.proc.poll() is not None:
                 spec.proc = None
+
+            # GTT memory headroom guard: if starting a gpu_heavy model would approach GTT ceiling,
+            # automatically evict other idle gpu_heavy models (never touches external kllmq!)
+            if spec.gpu_heavy:
+                tot_gb, used_gb, free_gb = read_gtt_memory_gb()
+                needed_gb = spec.estimated_gtt_gb + 3.0
+                if tot_gb > 0 and free_gb < needed_gb:
+                    logger.warning(
+                        "GTT headroom tight before starting '%s': free=%.1fGiB < needed=%.1fGiB (used=%.1f/%.1fGiB); checking evictable models",
+                        spec.name,
+                        free_gb,
+                        needed_gb,
+                        used_gb,
+                        tot_gb,
+                    )
+                    for other_name, other in self._specs.items():
+                        if other_name != spec.name and other.gpu_heavy and other.proc is not None and other.proc.poll() is None:
+                            logger.info("Evicting GPU model '%s' to make room for '%s'", other_name, spec.name)
+                            await self.stop(other_name)
+                            await asyncio.sleep(0.6)
+                            _, _, free_gb = read_gtt_memory_gb()
+                            if free_gb >= needed_gb:
+                                break
 
             spec.state = "starting"
             spec.last_error = ""

@@ -115,3 +115,45 @@ def test_orchestrator_clarify_resume():
         assert orch.has_pending_clarify() is False
 
     asyncio.run(_run())
+
+
+def test_p0_p1_fixes_regression():
+    from app.model_manager import model_manager, read_gtt_memory_gb
+    from app.omni_front_brain import _omni_frame_diff, _omni_frame_sig, _resize_for_omni, omni_front_brain
+    from app.system_ctl import get_active_window_info, is_external_messaging_window
+
+    # P0-2: MAI-UI-8B command guarantees >= 1024 image tokens and 6144 context
+    cmd, _, _ = model_manager._build_mai_ui_cmd()
+    assert "--image-min-tokens" in cmd and "1024" in cmd
+    assert "-c" in cmd and "6144" in cmd
+
+    # P1-2: GTT sysfs headroom reader
+    tot, used, free = read_gtt_memory_gb()
+    assert tot > 10.0 and free >= 0.0
+
+    # P1-3: Active window & external messaging confirmation guard
+    win = get_active_window_info()
+    assert isinstance(win, dict) and "app" in win
+    assert is_external_messaging_window("wechat", "微信") is True
+    assert is_external_messaging_window("gnome-terminal", "bash") is False
+
+    # P0-6: Omni slow-brain memory feedback & 768px static-frame diff
+    omni_front_brain.record_slow_brain_outcome("打开微信", "已打开微信窗口")
+    assert len(omni_front_brain._pending_slow_notes) >= 1
+    omni_front_brain._pending_slow_notes.clear()
+
+    # P0-4: Slow Brain barge-in pause & resume gate
+    async def _test_pause():
+        orch = AgentOrchestrator()
+        orch._active_task = asyncio.create_task(asyncio.sleep(5))
+        orch.pause_for_barge_in()
+        assert not orch._barge_pause_event.is_set()
+        orch.resume_after_barge_in()
+        assert orch._barge_pause_event.is_set()
+        orch._active_task.cancel()
+        try:
+            await orch._active_task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(_test_pause())

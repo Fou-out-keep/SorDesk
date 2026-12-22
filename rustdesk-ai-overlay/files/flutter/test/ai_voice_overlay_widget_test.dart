@@ -213,6 +213,17 @@ void main() {
     expect(sent.any((m) => m.contains('"op":"stream_stop"')), isTrue);
     expect(find.text('按住 说话'), findsOneWidget);
 
+    // 9. Test P0-3 evt_id deduplication: duplicate task_done with same evt_id appends only once!
+    final beforeLen = ai.feed.length;
+    const dupEvt =
+        '__RDAI_EVT__:{"type":"task_done","evt_id":"dedup_test_01","reply":"只应显示一次","brain":"Qwen4"}';
+    await ai.handleIncoming(
+        id: 1, isClientMode: true, text: dupEvt, sendReply: (_) {});
+    await ai.handleIncoming(
+        id: 1, isClientMode: true, text: dupEvt, sendReply: (_) {});
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(ai.feed.length, equals(beforeLen + 1));
+
     // Drain any toast notice timer cleanly
     await tester.pump(const Duration(seconds: 4));
     expect(tester.takeException(), isNull);

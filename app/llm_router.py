@@ -20,7 +20,9 @@ from .config import config
 from .gui_grounder import gui_grounder
 from .portal_desktop import portal_desktop
 from .system_ctl import (
+    get_active_window_info,
     get_system_brief,
+    is_external_messaging_window,
     is_high_risk_command,
     is_x11_window_tool,
     list_running_gui_apps,
@@ -293,8 +295,18 @@ async def _call_openai_compat(
     data = r.json()
     msg_obj = data["choices"][0]["message"]
     content = (msg_obj.get("content") or "").strip()
+    # P0-1 Guard: if thinking budget overflowed leaving content empty + raw reasoning_content,
+    # NEVER speak inner monologue as action="done"; retry ONCE with thinking disabled!
     if not content and msg_obj.get("reasoning_content"):
-        content = str(msg_obj["reasoning_content"]).strip()
+        logger.warning("%s returned empty content (reasoning_content only); retrying once without thinking", label)
+        retry_payload = dict(payload)
+        retry_payload["enable_thinking"] = False
+        retry_payload["chat_template_kwargs"] = {"enable_thinking": False}
+        retry_payload.pop("max_thinking_tokens", None)
+        r2 = await client.post(f"{base_url}/chat/completions", headers=headers, json=retry_payload)
+        r2.raise_for_status()
+        msg_obj2 = r2.json()["choices"][0]["message"]
+        content = (msg_obj2.get("content") or "").strip()
     return content, label
 
 
@@ -327,6 +339,9 @@ async def _call_local_llm(
         "enable_thinking": think_on,
         "chat_template_kwargs": {"enable_thinking": think_on},
     }
+    if think_on:
+        # P0-1: Native KllmQ hard thinking cap (kllm-q/src/api_types.rs:46) -> guarantees </think> closes cleanly
+        extra["max_thinking_tokens"] = 128
     try:
         return await _call_openai_compat(
             base_url=config.local_llm_base_url,
@@ -554,6 +569,9 @@ class AgentOrchestrator:
     def __init__(self) -> None:
         self._active_task: asyncio.Task | None = None
         self._cancel_flag = False
+        self._barge_pause_event = asyncio.Event()
+        self._barge_pause_event.set()  # set = running, cleared = frozen during voice barge-in
+        self._prefer_zoom_in_next = False
         self._pending_confirm: PendingConfirm | None = None
         self._pending_clarify: PendingClarify | None = None
         self.current_task_id: str = ""
@@ -563,6 +581,33 @@ class AgentOrchestrator:
 
     def clear_session(self) -> None:
         self.session_memory.clear()
+
+    def is_running(self) -> bool:
+        return self._active_task is not None and not self._active_task.done()
+
+    def pause_for_barge_in(self) -> None:
+        """P0-4: Immediately freeze Slow Brain before its next desktop click/type while user speaks."""
+        if self.is_running():
+            self._barge_pause_event.clear()
+
+    def resume_after_barge_in(self) -> None:
+        """Unfreeze Slow Brain once Fast Brain confirms user speech was NOT an interrupt."""
+        self._barge_pause_event.set()
+
+    async def get_live_screen_keywords(self) -> str:
+        """P1-1: Fetch fresh OCR hotwords from current desktop frame (cached by frame_seq, 0% GPU)."""
+        try:
+            if portal_desktop.status().get("active"):
+                frame, fseq, w, h = portal_desktop.get_latest_frame()
+                if frame:
+                    items = await _ocr_scan_items(frame, w, h, frame_seq=fseq)
+                    if items:
+                        kw = " ".join(t[:18] for _, _, t in items[:30])
+                        self.last_screen_keywords = kw
+                        return kw
+        except Exception:
+            pass
+        return self.last_screen_keywords
 
     def has_pending_clarify(self) -> bool:
         return self._pending_clarify is not None and not self._pending_clarify.event.is_set()
@@ -586,6 +631,7 @@ class AgentOrchestrator:
 
     def stop_current(self) -> dict[str, Any]:
         self._cancel_flag = True
+        self._barge_pause_event.set()  # Unblock any paused step so CancelledError propagates immediately
         if self._pending_confirm is not None:
             self._pending_confirm.approved = False
             self._pending_confirm.event.set()
@@ -620,9 +666,18 @@ class AgentOrchestrator:
         include_screen: bool = True,
     ) -> dict[str, Any]:
         self._cancel_flag = False
+        self._barge_pause_event.set()
+        self._prefer_zoom_in_next = False
         task_id = secrets.token_hex(4)
         self.current_task_id = task_id
         t_start = time.time()
+
+        async def emit_dedup(evt: dict[str, Any]) -> None:
+            if "evt_id" not in evt:
+                evt = {**evt, "evt_id": secrets.token_hex(6)}
+            await emit(evt)
+
+        emit = emit_dedup
 
         await emit(
             {
@@ -686,10 +741,15 @@ class AgentOrchestrator:
 
         cdp_stat = await chrome_ctl.status()
         portal_stat = portal_desktop.status()
-        running_apps = await asyncio.to_thread(list_running_gui_apps)
+        running_apps, active_win = await asyncio.gather(
+            asyncio.to_thread(list_running_gui_apps),
+            asyncio.to_thread(get_active_window_info),
+        )
+        focus_line = f"- 当前焦点窗口(AT-SPI): {active_win['summary']}\n" if active_win.get("summary") else ""
         env_summary = (
             f"当前主机实时环境（Ubuntu 24.04 GNOME Wayland）：\n"
             f"- 桌面控屏: {'已就绪 (' + str(portal_stat['width']) + 'x' + str(portal_stat['height']) + ')' if portal_stat['active'] else '未开启'}\n"
+            f"{focus_line}"
             f"- 当前已运行的桌面软件: {', '.join(running_apps) if running_apps else '无'}\n"
             f"- Chrome 调试接管(CDP): {'已连接，当前标签页=' + json.dumps(cdp_stat['tabs'][:8], ensure_ascii=False) if cdp_stat['connected'] else '未连接（如需操控网页可先 open_app chrome）'}\n"
         )
@@ -707,6 +767,7 @@ class AgentOrchestrator:
 
         try:
             for step_idx in range(1, 7):
+                await self._barge_pause_event.wait()
                 if self._cancel_flag:
                     final_reply = "已停止当前任务。"
                     break
@@ -826,6 +887,12 @@ class AgentOrchestrator:
                     }
                 )
 
+                # P0-4: Re-check voice barge-in freeze gate right BEFORE touching desktop mouse/keyboard!
+                await self._barge_pause_event.wait()
+                if self._cancel_flag:
+                    final_reply = "已停止当前任务。"
+                    break
+
                 actions_taken.append(thought[:24] if thought else action)
                 result_obj = await self._execute_action(task_id, plan, emit)
 
@@ -854,12 +921,17 @@ class AgentOrchestrator:
                     after_sig = _frame_signature(after_frame)
                     diff_score = _frame_diff_score(before_sig, after_sig)
                     if diff_score >= 1.5:
+                        self._prefer_zoom_in_next = False
                         change_note = f"\n[画面变化验证]: ✅ 画面已明显变化 (diff={diff_score})，上一步已生效。"
                     else:
+                        # P0-2: Escalate next MAI-UI grounding retry to 2-stage Zoom-In refinement!
+                        self._prefer_zoom_in_next = True
                         change_note = (
                             f"\n[画面变化验证]: ⚠️ 画面几乎无变化 (diff={diff_score})！"
-                            "上一步可能未点中目标或焦点不在正确窗口，请立刻换一种操作方式（换 OCR 关键词、微调坐标或改用快捷键），禁止重复同一失败动作。"
+                            "上一步可能未点中目标或焦点不在正确窗口，请立刻换一种操作方式（换 OCR 关键词、使用 desktop_gui_click 局部放大精修或改用快捷键），禁止重复同一失败动作。"
                         )
+                cur_focus = await asyncio.to_thread(get_active_window_info)
+                focus_note = f"\n[当前焦点窗口]: {cur_focus['summary']}" if cur_focus.get("summary") else ""
 
                 messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
                 messages.append(
@@ -867,7 +939,7 @@ class AgentOrchestrator:
                         "role": "user",
                         "content": (
                             f"动作 `{action}` 执行结果：{json.dumps(result_obj, ensure_ascii=False)[:2200]}"
-                            f"{change_note}\n"
+                            f"{change_note}{focus_note}\n"
                             "请结合最新截图和 OCR 坐标判断目标是否已达成：达成则立刻返回 done 并简洁汇报结果，未达成则执行下一步。"
                         ),
                     }
@@ -938,6 +1010,26 @@ class AgentOrchestrator:
         finally:
             self._pending_clarify = None
 
+    async def _confirm_if_external_send(
+        self,
+        task_id: str,
+        text_to_send: str,
+        emit: EventCallback,
+        context_hint: str = "",
+    ) -> bool:
+        """
+        P1-3: Guard irreversible external message sends (WeChat/Slack/Telegram/Mail press_enter=True)
+        with a 1-tap confirmation card so slight voice mis-transcriptions never fire off wrong messages.
+        """
+        win = await asyncio.to_thread(get_active_window_info)
+        app_name = win.get("app", "")
+        win_title = win.get("title", "")
+        if not (is_external_messaging_window(app_name, win_title) or is_external_messaging_window(context_hint)):
+            return True
+        summary = f"确认发送消息 ({app_name or context_hint or '聊天窗口'})"
+        detail = f"窗口：{win.get('summary') or context_hint}\n将发送内容：{text_to_send[:160]}"
+        return await self._request_confirm(task_id, summary, detail, emit)
+
     async def _execute_action(self, task_id: str, plan: dict[str, Any], emit: EventCallback) -> dict[str, Any]:
         action = str(plan.get("action", "")).strip()
         try:
@@ -980,11 +1072,14 @@ class AgentOrchestrator:
                 return await chrome_ctl.click_text(str(plan.get("text") or ""), str(plan.get("tab_query") or ""))
 
             if action == "browser_send_text":
-                return await chrome_ctl.fill_and_send(
-                    str(plan.get("text") or ""),
-                    str(plan.get("tab_query") or ""),
-                    bool(plan.get("press_enter", True)),
-                )
+                txt = str(plan.get("text") or "")
+                tab_q = str(plan.get("tab_query") or "")
+                press_ent = bool(plan.get("press_enter", True))
+                if press_ent and txt:
+                    ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=tab_q)
+                    if not ok:
+                        return {"cancelled": True, "message": "用户取消发送该消息"}
+                return await chrome_ctl.fill_and_send(txt, tab_q, press_ent)
 
             if action == "desktop_ocr_click":
                 target = str(plan.get("text") or "")
@@ -1014,6 +1109,9 @@ class AgentOrchestrator:
                     await asyncio.sleep(0.08)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
+                    ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=target)
+                    if not ok:
+                        return {"found": True, "matched": matched, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
                     await asyncio.sleep(0.1)
                     portal_desktop.tap_key("Return")
                 return {"found": True, "matched": matched, "typed": txt[:100]}
@@ -1027,7 +1125,8 @@ class AgentOrchestrator:
                     return {"found": False, "message": "未获取到桌面画面"}
                 if not config.mai_ui_enabled:
                     return {"found": False, "message": "MAI-UI-8B 已关闭，请改用 desktop_click 视觉坐标"}
-                loc = await gui_grounder.locate(jpeg, target, zoom_in=False)
+                use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
                 await asyncio.sleep(0.15)
@@ -1052,7 +1151,10 @@ class AgentOrchestrator:
                 jpeg, _, _, _ = portal_desktop.get_latest_frame()
                 if not jpeg or not target:
                     return {"found": False, "message": "缺少桌面画面或目标描述"}
-                loc = await gui_grounder.locate(jpeg, target, zoom_in=False)
+                if not config.mai_ui_enabled:
+                    return {"found": False, "message": "MAI-UI-8B 已关闭，请改用 desktop_click_and_type 视觉坐标"}
+                use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
                 px, py = portal_desktop.click_norm(nx, ny)
@@ -1062,6 +1164,9 @@ class AgentOrchestrator:
                     await asyncio.sleep(0.08)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
+                    ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=target)
+                    if not ok:
+                        return {"found": True, "target": target, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
                     await asyncio.sleep(0.1)
                     portal_desktop.tap_key("Return")
                 return {
@@ -1105,6 +1210,9 @@ class AgentOrchestrator:
                     await asyncio.sleep(0.08)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
+                    ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=label)
+                    if not ok:
+                        return {"clicked": True, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
                     await asyncio.sleep(0.1)
                     portal_desktop.tap_key("Return")
                 return {"clicked": True, "px": round(px, 1), "py": round(py, 1), "typed": txt[:100]}
@@ -1113,6 +1221,9 @@ class AgentOrchestrator:
                 txt = str(plan.get("text") or "")
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
+                    ok = await self._confirm_if_external_send(task_id, txt, emit)
+                    if not ok:
+                        return {"typed": txt[:100], "sent": False, "message": "已输入文字，用户取消按回车发送"}
                     portal_desktop.tap_key("Return")
                 return {"typed": txt[:100]}
 

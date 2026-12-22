@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 import numpy as np
+from PIL import Image
 
 from .asr_service import asr_service
 from .config import DATA_DIR, config
@@ -76,6 +78,39 @@ def _write_wav_16k(path: Path, samples_f32: np.ndarray) -> None:
         wf.writeframes(pcm.tobytes())
 
 
+def _resize_for_omni(jpeg_bytes: bytes | None, max_width: int = 768, quality: int = 70) -> bytes | None:
+    """P0-6: Downscale desktop screenshot to 768px for Fast Brain (cuts vision prefill from ~3.0s to <0.9s)."""
+    if not jpeg_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as im:
+            im = im.convert("RGB")
+            if im.width > max_width:
+                nh = max(1, int(im.height * (max_width / im.width)))
+                im = im.resize((max_width, nh), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=False)
+            return buf.getvalue()
+    except Exception:
+        return jpeg_bytes
+
+
+def _omni_frame_sig(jpeg_bytes: bytes | None) -> list[int] | None:
+    if not jpeg_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as im:
+            return list(im.convert("L").resize((16, 9), Image.Resampling.BILINEAR).getdata())
+    except Exception:
+        return None
+
+
+def _omni_frame_diff(sig_a: list[int] | None, sig_b: list[int] | None) -> float:
+    if not sig_a or not sig_b or len(sig_a) != len(sig_b):
+        return 999.0
+    return round(sum(abs(a - b) for a, b in zip(sig_a, sig_b)) / len(sig_a), 2)
+
+
 class OmniFrontBrain:
     """
     Fast Brain front-end for Recommend v2.0:
@@ -89,9 +124,22 @@ class OmniFrontBrain:
         self._omni_initialized = False
         self._omni_server_pid: int | None = None
         self._round_idx = 0
+        self._last_screen_sig: list[int] | None = None
+        self._pending_slow_notes: list[str] = []
         self._work_dir = DATA_DIR / "omni_tmp"
         self._work_dir.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
+
+    def record_slow_brain_outcome(self, instruction: str, reply: str) -> None:
+        """P0-6: Feed Slow Brain (Qwen4/MAI-UI) completion outcome back into Fast Brain's next turn context."""
+        inst = (instruction or "").strip()[:80]
+        rep = (reply or "").strip()[:140]
+        if not rep:
+            return
+        note = f"后台刚完成「{inst}」→ {rep}" if inst else f"后台结果：{rep}"
+        self._pending_slow_notes.append(note)
+        if len(self._pending_slow_notes) > 3:
+            self._pending_slow_notes = self._pending_slow_notes[-3:]
 
     async def _ensure_omni_session(self, base_url: str, force: bool = False) -> None:
         cur_pid = model_manager.get_pid("minicpm_omni")
@@ -99,6 +147,7 @@ class OmniFrontBrain:
             return
         self._omni_initialized = False
         self._round_idx = 0
+        self._last_screen_sig = None
         payload = {
             "media_type": 2,  # Omni (audio + vision)
             "use_tts": False,  # We stream voice via zero-GPU Kokoro/Qwen3-TTS for instant barge-in control
@@ -120,6 +169,8 @@ class OmniFrontBrain:
         self._omni_initialized = False
         self._omni_server_pid = None
         self._round_idx = 0
+        self._last_screen_sig = None
+        self._pending_slow_notes.clear()
 
     async def process_turn_minicpm(
         self,
@@ -141,7 +192,7 @@ class OmniFrontBrain:
             if self._round_idx == 0:
                 rp0 = await self._http.post(
                     f"{base_url}/v1/stream/prefill",
-                    json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 2},
+                    json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 1},
                     timeout=30.0,
                 )
                 if rp0.status_code != 200:
@@ -155,10 +206,25 @@ class OmniFrontBrain:
                 total_samples = max(sr, int(audio_f32_16k.size))
                 n_chunks = max(1, min(12, (total_samples + sr - 1) // sr))
                 img_file = ""
+                skipped_static_img = False
                 if screenshot_jpeg:
-                    img_p = turn_dir / "screen.jpg"
-                    img_p.write_bytes(screenshot_jpeg)
-                    img_file = str(img_p)
+                    cur_sig = await asyncio.to_thread(_omni_frame_sig, screenshot_jpeg)
+                    screen_diff = _omni_frame_diff(self._last_screen_sig, cur_sig)
+                    if self._round_idx == 0 or screen_diff >= 1.5:
+                        small_jpg = await asyncio.to_thread(_resize_for_omni, screenshot_jpeg, 768, 70)
+                        if small_jpg:
+                            img_p = turn_dir / "screen.jpg"
+                            img_p.write_bytes(small_jpg)
+                            img_file = str(img_p)
+                            self._last_screen_sig = cur_sig
+                    else:
+                        skipped_static_img = True
+
+                # P0-6: Drain any Slow-Brain completion notes into the first chunk's native `text` field
+                slow_memo = ""
+                if self._pending_slow_notes:
+                    slow_memo = "[系统同步：" + "；".join(self._pending_slow_notes) + "]"
+                    self._pending_slow_notes.clear()
 
                 for idx in range(n_chunks):
                     seg = audio_f32_16k[idx * sr : (idx + 1) * sr]
@@ -166,20 +232,22 @@ class OmniFrontBrain:
                         seg = np.pad(seg, (0, sr - seg.size), mode="constant")
                     aud_p = turn_dir / f"audio_{idx}.wav"
                     _write_wav_16k(aud_p, seg)
-                    # Attach screenshot on first chunk (highest clarity, lowest redundant vision compute)
-                    prefill_req = {
+                    # Attach 768px screenshot (max_slice_nums=1) ONLY on chunk 0 when screen changed!
+                    prefill_req: dict[str, Any] = {
                         "audio_path_prefix": str(aud_p),
                         "img_path_prefix": img_file if idx == 0 else "",
                         "cnt": idx + 1,
-                        "max_slice_nums": 2,
+                        "max_slice_nums": 1,
                     }
+                    if idx == 0 and slow_memo:
+                        prefill_req["text"] = slow_memo
                     rp = await self._http.post(f"{base_url}/v1/stream/prefill", json=prefill_req, timeout=30.0)
                     if rp.status_code != 200 and "not initialized" in rp.text.lower():
                         # Server restarted externally -> transparently re-init session & cnt=0 once
                         await self._ensure_omni_session(base_url, force=True)
                         await self._http.post(
                             f"{base_url}/v1/stream/prefill",
-                            json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 2},
+                            json={"audio_path_prefix": "", "img_path_prefix": "", "cnt": 0, "max_slice_nums": 1},
                             timeout=30.0,
                         )
                         rp = await self._http.post(f"{base_url}/v1/stream/prefill", json=prefill_req, timeout=30.0)

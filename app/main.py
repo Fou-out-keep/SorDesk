@@ -587,7 +587,7 @@ async def upload_voice(
         raise HTTPException(status_code=400, detail="录音内容过短")
     suffix = Path(audio.filename or "voice.webm").suffix or ".webm"
     recent_ctx = orchestrator.recent_context_summary(max_turns=5)
-    screen_kw = orchestrator.last_screen_keywords
+    screen_kw = await orchestrator.get_live_screen_keywords()
     try:
         tr = await asyncio.to_thread(
             asr_service.transcribe_bytes,
@@ -775,10 +775,11 @@ async def ws_voice_stream(ws: WebSocket):
         turn_cancel.clear()
         await safe_send({"type": "turn_end", "turn_info": turn_info or {}})
         jpeg, _, _, _ = portal_desktop.get_latest_frame()
+        live_kw = await orchestrator.get_live_screen_keywords()
         decision = await omni_front_brain.process_turn(
             audio_f32,
             screenshot_jpeg=jpeg,
-            screen_keywords=orchestrator.last_screen_keywords,
+            screen_keywords=live_kw,
             mode=stream_mode,
             cancel_event=turn_cancel,
         )
@@ -787,6 +788,7 @@ async def ws_voice_stream(ws: WebSocket):
         transcript = str(decision.get("transcript") or decision.get("task_instruction") or "").strip()
 
         if kind == "empty":
+            orchestrator.resume_after_barge_in()
             await safe_send({"type": "transcript", "text": ""})
             return
 
@@ -802,9 +804,11 @@ async def ws_voice_stream(ws: WebSocket):
             await safe_send({"type": "transcript", "text": transcript, "engine": decision.get("engine", "")})
 
         if kind == "direct_reply":
+            orchestrator.resume_after_barge_in()
             await safe_send(
                 {
                     "type": "task_done",
+                    "evt_id": f"omni_{int(time.time() * 1000)}",
                     "ok": True,
                     "reply": spoken,
                     "brain": decision.get("engine", "MiniCPM-o 4.5"),
@@ -816,6 +820,7 @@ async def ws_voice_stream(ws: WebSocket):
         # kind == 'dispatch': speak fast acknowledgment immediately & dispatch Slow Brain asynchronously!
         inst = str(decision.get("task_instruction") or transcript).strip()
         if orchestrator.has_pending_clarify() and inst:
+            orchestrator.resume_after_barge_in()
             orchestrator.resolve_clarify(inst)
             return
         if spoken:
@@ -831,6 +836,7 @@ async def ws_voice_stream(ws: WebSocket):
             if etype == "task_done":
                 reply_txt = str(evt.get("reply") or "").strip()
                 if reply_txt:
+                    omni_front_brain.record_slow_brain_outcome(inst, reply_txt)
                     await speak_streaming(reply_txt)
             elif etype == "ask_user":
                 q_txt = str(evt.get("question") or "").strip()
@@ -843,6 +849,7 @@ async def ws_voice_stream(ws: WebSocket):
         orchestrator._active_task = asyncio.create_task(_bg())
 
     utterance_task: asyncio.Task | None = None
+    feed_lock = asyncio.Lock()
     try:
         await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status(), "tts": tts_service.status()})
         while True:
@@ -853,6 +860,7 @@ async def ws_voice_stream(ws: WebSocket):
                 stream_mode = str(msg.get("mode") or config.omni_front_mode or "duplex")
                 brain_mode = str(msg.get("brain_mode") or config.default_brain_mode or "local")
                 tracker.reset()
+                orchestrator.resume_after_barge_in()
                 await stop_tts(notify=False)
                 await safe_send({"type": "stream_started", "mode": stream_mode, "brain_mode": brain_mode})
 
@@ -861,9 +869,13 @@ async def ws_voice_stream(ws: WebSocket):
                 if not b64:
                     continue
                 pcm_bytes = base64.b64decode(b64)
-                ev = tracker.feed_pcm16(pcm_bytes)
+                # P0-4: Offload Silero VAD + Smart Turn v3.2 ONNX to worker thread (never stalls asyncio event loop!)
+                async with feed_lock:
+                    ev = await asyncio.to_thread(tracker.feed_pcm16, pcm_bytes)
                 if ev["barge_in"]:
                     turn_cancel.set()
+                    # P0-4: Immediately freeze Slow Brain before next GUI click/type until speech intent is decoded!
+                    orchestrator.pause_for_barge_in()
                     await stop_tts(notify=True)
                     await safe_send({"type": "barge_in_ack"})
                 if ev["utterance_f32"] is not None:
@@ -885,6 +897,7 @@ async def ws_voice_stream(ws: WebSocket):
                 ans = str(msg.get("answer") or "").strip()
                 cid = str(msg.get("clarify_id") or "")
                 if ans:
+                    orchestrator.resume_after_barge_in()
                     orchestrator.resolve_clarify(ans, clarify_id=cid)
 
             elif op == "speak":
@@ -896,7 +909,8 @@ async def ws_voice_stream(ws: WebSocket):
                 turn_cancel.set()
                 if utterance_task and not utterance_task.done():
                     utterance_task.cancel()
-                # Hanging up the voice call stops mic/TTS, NOT an already-dispatched desktop task!
+                # Hanging up the voice call stops mic/TTS and unfreezes any already-dispatched task!
+                orchestrator.resume_after_barge_in()
                 await stop_tts(notify=True)
                 tracker.reset()
                 await safe_send({"type": "stream_stopped"})
@@ -910,6 +924,7 @@ async def ws_voice_stream(ws: WebSocket):
         logger.warning("ws_voice_stream closed with err: %s", exc)
     finally:
         turn_cancel.set()
+        orchestrator.resume_after_barge_in()
         await stop_tts(notify=False)
         if utterance_task and not utterance_task.done():
             utterance_task.cancel()

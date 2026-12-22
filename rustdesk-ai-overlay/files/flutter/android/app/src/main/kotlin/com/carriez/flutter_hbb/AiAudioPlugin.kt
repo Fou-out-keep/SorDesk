@@ -1,8 +1,11 @@
 package com.carriez.flutter_hbb
 
 import android.app.Activity
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -58,8 +61,14 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
     // Low-latency streaming PCM16 AudioTrack playback (shares AEC audio session!)
     private var audioTrack: AudioTrack? = null
     private var audioTrackSr: Int = 0
+    private var audioTrackSessionId: Int = 0
     private val playExecutor = Executors.newSingleThreadExecutor()
     private val playGen = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // AudioManager communication routing state (restored cleanly on hangup)
+    private var commAudioActive: Boolean = false
+    private var prevAudioMode: Int = AudioManager.MODE_NORMAL
+    private var prevSpeakerOn: Boolean = false
 
     // System TTS fallback (for non-streamed replies)
     private var tts: TextToSpeech? = null
@@ -182,6 +191,10 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         stopDuplexStream()
         cancelRecord()
         try {
+            // P0-5: Enter MODE_IN_COMMUNICATION + speaker/headset auto-routing BEFORE creating AudioRecord
+            // so chip-level Qualcomm/MTK hardware AEC binds cleanly and audio doesn't get stuck in faint earpiece!
+            val routedSpeaker = configureCommAudioRouting()
+
             val minBuf = AudioRecord.getMinBufferSize(
                 STREAM_SR,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -197,12 +210,15 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
             )
             if (ar.state != AudioRecord.STATE_INITIALIZED) {
                 ar.release()
+                restoreCommAudioRouting()
                 result.success(mapOf("ok" to false, "error" to "audio_record_init_failed"))
                 return
             }
 
             val sid = ar.audioSessionId
             sharedAudioSessionId = sid
+            // Release any stale AudioTrack from an earlier call so next playback binds to the NEW sessionId!
+            playExecutor.execute { releaseAudioTrack() }
             var aecEnabled = false
             var nsEnabled = false
             if (AcousticEchoCanceler.isAvailable()) {
@@ -262,12 +278,98 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
                 }
             }, "RdAiDuplexMic").apply { start() }
 
-            Log.i(TAG, "startDuplexStream ok: sr=$STREAM_SR sessionId=$sid aec=$aecEnabled ns=$nsEnabled")
-            result.success(mapOf("ok" to true, "aec" to aecEnabled, "ns" to nsEnabled, "sr" to STREAM_SR))
+            Log.i(TAG, "startDuplexStream ok: sr=$STREAM_SR sessionId=$sid aec=$aecEnabled ns=$nsEnabled speaker=$routedSpeaker")
+            result.success(
+                mapOf(
+                    "ok" to true,
+                    "aec" to aecEnabled,
+                    "ns" to nsEnabled,
+                    "speaker" to routedSpeaker,
+                    "sessionId" to sid,
+                    "sr" to STREAM_SR,
+                )
+            )
         } catch (e: Exception) {
             Log.e(TAG, "startDuplexStream failed", e)
             stopDuplexStream()
             result.success(mapOf("ok" to false, "error" to (e.message ?: "duplex_failed")))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureCommAudioRouting(): Boolean {
+        val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return try {
+            if (!commAudioActive) {
+                prevAudioMode = am.mode
+                prevSpeakerOn = am.isSpeakerphoneOn
+                commAudioActive = true
+            }
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val hasExternalHeadset = outputs.any { dev ->
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+                    else -> false
+                }
+            }
+
+            if (hasExternalHeadset) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val commDevs = am.availableCommunicationDevices
+                    val ext = commDevs.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                    if (ext != null) am.setCommunicationDevice(ext)
+                } else {
+                    am.isSpeakerphoneOn = false
+                }
+                false
+            } else {
+                // Default to loud loudspeaker when no headset/Bluetooth is connected (avoid faint earpiece!)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val speaker = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speaker != null) {
+                        am.setCommunicationDevice(speaker)
+                    } else {
+                        am.isSpeakerphoneOn = true
+                    }
+                } else {
+                    am.isSpeakerphoneOn = true
+                }
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "configureCommAudioRouting warning: ${e.message}")
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restoreCommAudioRouting() {
+        if (!commAudioActive) return
+        commAudioActive = false
+        val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                am.isSpeakerphoneOn = prevSpeakerOn
+            }
+            am.mode = prevAudioMode
+        } catch (e: Exception) {
+            Log.w(TAG, "restoreCommAudioRouting warning: ${e.message}")
         }
     }
 
@@ -302,12 +404,22 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         } catch (_: Exception) {
         }
         duplexRecord = null
+        sharedAudioSessionId = 0
+        // P0-5: Release session-bound AudioTrack on hangup so next call NEVER reuses stale AEC sessionId!
+        playGen.incrementAndGet()
+        playExecutor.execute { releaseAudioTrack() }
+        restoreCommAudioRouting()
     }
 
     // ==================== Low-Latency Streaming AudioTrack (AEC-aligned) ====================
     private fun ensureAudioTrack(sampleRate: Int): AudioTrack? {
         val existing = audioTrack
-        if (existing != null && audioTrackSr == sampleRate && existing.state == AudioTrack.STATE_INITIALIZED) {
+        val targetSid = sharedAudioSessionId
+        if (existing != null &&
+            audioTrackSr == sampleRate &&
+            audioTrackSessionId == targetSid &&
+            existing.state == AudioTrack.STATE_INITIALIZED
+        ) {
             return existing
         }
         releaseAudioTrack()
@@ -332,13 +444,15 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
                 .setBufferSizeInBytes(maxOf(minBuf * 2, FRAME_BYTES * 2))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .apply {
-                    if (sharedAudioSessionId > 0) {
-                        setSessionId(sharedAudioSessionId)
+                    if (targetSid > 0) {
+                        setSessionId(targetSid)
                     }
                 }
                 .build()
             audioTrack = track
             audioTrackSr = sampleRate
+            audioTrackSessionId = targetSid
+            Log.i(TAG, "AudioTrack created: sr=$sampleRate sessionId=$targetSid")
             track
         } catch (e: Exception) {
             Log.e(TAG, "ensureAudioTrack failed", e)
@@ -386,6 +500,7 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         }
         audioTrack = null
         audioTrackSr = 0
+        audioTrackSessionId = 0
     }
 
     // ==================== WeChat-Style Push-to-Talk MediaRecorder ====================

@@ -200,12 +200,20 @@ class LocalASRService:
             stream.accept_waveform(sr, samples)
             rec.decode_stream(stream)
             text = (stream.result.text or "").strip()
+            raw_emo = str(getattr(stream.result, "emotion", "") or "").strip("<|>")
+            raw_evt = str(getattr(stream.result, "event", "") or "").strip("<|>")
+            raw_lang = str(getattr(stream.result, "lang", "") or "zh/en").strip("<|>")
+            # P1-1: Drop pure background non-speech events (BGM/Applause/Cough) with no real words
+            if raw_evt in ("BGM", "Applause", "Cough", "Sneeze") and len(text) <= 1:
+                text = ""
             elapsed_ms = int((time.time() - t0) * 1000)
             return {
                 "text": text,
                 "intent": text,
                 "ack": "",
-                "language": "zh/en",
+                "language": raw_lang or "zh/en",
+                "emotion": raw_emo,
+                "event": raw_evt,
                 "elapsed_ms": elapsed_ms,
                 "model": "sensevoice-small-int8",
             }
