@@ -257,14 +257,32 @@ async def manifest():
     return FileResponse(str(STATIC_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
 
 
+@app.get("/dist")
+async def list_dist():
+    dist_dir = (ROOT_DIR / "dist").resolve()
+    items = []
+    if dist_dir.is_dir():
+        for p in sorted(dist_dir.iterdir()):
+            if p.is_file() and p.name.endswith((".apk", ".deb", ".tar.gz", ".txt")):
+                items.append({"name": p.name, "size_bytes": p.stat().st_size, "url": f"/dist/{p.name}"})
+    return {"files": items}
+
+
 @app.get("/dist/{filename}")
 async def download_dist(filename: str):
-    if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith((".apk", ".deb")):
+    if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith((".apk", ".deb", ".tar.gz", ".txt")):
         raise HTTPException(status_code=400, detail="非法文件名")
     fpath = (ROOT_DIR / "dist" / filename).resolve()
     if not fpath.exists() or fpath.parent != (ROOT_DIR / "dist").resolve():
         raise HTTPException(status_code=404, detail="安装包不存在")
-    media = "application/vnd.android.package-archive" if filename.endswith(".apk") else "application/vnd.debian.binary-package"
+    if filename.endswith(".apk"):
+        media = "application/vnd.android.package-archive"
+    elif filename.endswith(".deb"):
+        media = "application/vnd.debian.binary-package"
+    elif filename.endswith(".tar.gz"):
+        media = "application/gzip"
+    else:
+        media = "text/plain; charset=utf-8"
     return FileResponse(str(fpath), media_type=media, filename=filename)
 
 
