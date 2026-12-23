@@ -30,9 +30,10 @@ flowchart LR
     end
 
     subgraph Hub["🖥️ 主机端 Recommend AI 引擎 v2.3 (纯 IPC 后台服务 · 0 GPU 子进程)"]
-        subgraph Base["第 1 层：内置零配置纯 CPU 底座 (~250 MB · 0% GPU · 随包即用)"]
+        subgraph Base["第 1 层：内置零配置纯 CPU 底座 (~270 MB · 0% GPU · 随包即用)"]
             VAD["Silero VAD v5 + Smart Turn v3.2\n(10 MB · 语调判停 & 插话检测)"]
-            OCR["RapidOCR PP-OCRv4\n(15 MB · 1080p ~545ms 屏幕文字定位)"]
+            ATSPI["Linux AT-SPI 原生控件树\n(8–35 ms · 65ms 硬超时 · 原生按钮直读)"]
+            OCR["RapidOCR PP-OCRv6 Small\n(29.7 MB · 4并发+增量框缓存 · 热帧 ~222ms)"]
             SV["SenseVoice-Small\n(0.23B / 230 MB · 默认内置语音保底)"]
             WS["UniversalWorkspaceIndex\n(零硬编码扫描 $HOME 与 IDE 最近项目)"]
         end
@@ -44,10 +45,10 @@ flowchart LR
         end
 
         subgraph Exec["4 级精准控屏执行层"]
-            E1["1. 路径词典 + 系统应用启动 / Shell"]
-            E2["2. Chrome CDP 网页 DOM 精准接管"]
-            E3["3. OCR 屏幕文字像素居中点击"]
-            E4["4. 外部 GUI 定位或主大脑视觉坐标 + Wayland Portal 键鼠注入"]
+            E1["1. Chrome CDP 网页 DOM 精准接管 (<20ms)"]
+            E2["2. Linux AT-SPI 原生控件树直点 (8–35ms)"]
+            E3["3. 内置 PP-OCRv6 Small 文字像素居中点击 (冷帧 452ms / 热帧 222ms)"]
+            E4["4. 外部 MAI-UI-8B 无文字图标精确定位 / Wayland Portal 键鼠注入"]
         end
     end
 
@@ -75,7 +76,7 @@ flowchart LR
 | :--- | :--- | :---: | :---: | :--- |
 | **Android 手机控制端**（ARM64） | `rustdesk-ai-v2.3.0-android-arm64.apk` | `29 MB` | ✅ 已打包 | 原生 RustDesk 浅色/深色全屏 AI 配置页、0ms 微信式按住说话、免提直连、硬件降噪/AEC |
 | **Ubuntu / Debian Linux 主机 & 控制端**（x86_64） | `rustdesk-ai-v2.3.0-linux-amd64.deb` | `27 MB` | ✅ 已打包 | 首页左侧原生风格「AI 控屏」配置入口，自动拉起本机 AI 引擎并向手机加密转发配置与语音 |
-| **离线纯 CPU 底座模型包**（全平台通用） | `recommend-base-models-v2.3.0.tar.gz` | `162 MB` | ✅ 已打包 | 含 `Silero VAD v5 + Smart Turn v3.2 + SenseVoice-Small`，新机断网也能一键解压即用 |
+| **离线纯 CPU 底座模型包**（全平台通用） | `recommend-base-models-v2.3.0.tar.gz` | `189 MB` | ✅ 已打包 | 含 `Silero VAD v5 + Smart Turn v3.2 + SenseVoice-Small + PP-OCRv6 Small`，新机断网也能一键解压即用 |
 | **校验清单** | `SHA256SUMS.txt` | `<1 KB` | ✅ 已生成 | 安装包完整性校验 |
 | **Windows / macOS 控制端**（去控 Linux 主机） | 原版 [RustDesk 客户端](https://github.com/rustdesk/rustdesk/releases) | — | ✅ 可用 | 填同一中继服务器即可高速远控画面 |
 | **Windows / macOS 被控主机 AI 引擎** | — | — | 🚧 规划中 | 阶段 2 路线图：抽象跨平台截屏与键鼠驱动（DXGI/SendInput + ScreenCaptureKit） |
@@ -113,7 +114,7 @@ curl -fLO http://<HOST_IP>:8770/dist/recommend-base-models-v2.3.0.tar.gz
 ```text
 276e1af6d4b24a3e7140dbab3d6f4109307ca668bf4c11315d71845267814888  rustdesk-ai-v2.3.0-android-arm64.apk
 d0dd999c2de5bd7a7bc30107e1f13f52daa4d2bff031cdf2c4fd4d234a2c5243  rustdesk-ai-v2.3.0-linux-amd64.deb
-91ab187069e6d77d5bc693f1a9ee27673f86e8b14a618d9a568e359f159a2bb9  recommend-base-models-v2.3.0.tar.gz
+881454fdeb41b8ef24eebce7bc2e5ea655adf185cbec21bd1500b3da17f4ddfd  recommend-base-models-v2.3.0.tar.gz
 ```
 
 ---
@@ -184,7 +185,8 @@ bash scripts/start_mai_ui.sh
 recommend/
 ├── app/                         # 主机端 FastAPI + Wayland Portal + v2.3 后台 IPC 引擎
 │   ├── main.py                  # 内部 IPC 路由 (/api/task, /api/voice, /api/settings, /ws/*)、默认关闭 Web UI
-│   ├── ocr_service.py           # 内置 RapidOCR PP-OCRv4 (CPU ~545ms 零依赖) + 外置侧车自动路由
+│   ├── atspi_ctl.py             # Linux AT-SPI 原生控件树扫描直点 (8–35ms · 65ms 硬超时 · 慢应用黑名单)
+│   ├── ocr_service.py           # 内置 PP-OCRv6 Small (CPU 4并发+增量框缓存，热帧 ~222ms，零 KllmQ 依赖)
 │   ├── workspace_index.py       # 零硬编码跨机工作区热词、IDE 最近项目发现与模糊路径解析
 │   ├── asr_service.py           # 纯两级 ASR：外部 OpenAI/Audio-LLM API -> 内置 CPU SenseVoice-Small
 │   ├── gui_grounder.py          # 纯两级图标定位：外部 Vision API (2 阶段 Zoom-In) -> 主大脑视觉兜底

@@ -64,8 +64,10 @@ async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
     assert data["features"]["tts_enabled"] is False, data["features"]
     assert data["features"]["omni_front_mode"] == "precision", data["features"]
     assert data["ocr"]["online"] is True and data["ocr"]["builtin_ready"] is True, data["ocr"]
+    assert "PP-OCRv6" in data["ocr"]["engine"], data["ocr"]
+    assert "atspi" in data and "available" in data["atspi"], data
     assert data["asr"]["mode"] == "external" and data["asr"]["external_configured"] is True, data["asr"]
-    assert data["gui_grounder"]["mode"] == "main_brain_fallback", data["gui_grounder"]
+    assert data["gui_grounder"]["mode"] in ("external", "main_brain_fallback"), data["gui_grounder"]
     assert data["workspace"]["total_indexed_folders"] >= 5, data["workspace"]
     assert data["turn_detector"]["smart_turn_ready"] is True
     assert data["turn_detector"]["silero_vad_ready"] is True

@@ -8,6 +8,7 @@ pydantic>=2.9.0
 numpy>=1.26.0
 pillow>=10.4.0
 onnxruntime>=1.19.0
+rapidocr>=3.4.0
 rapidocr-onnxruntime>=1.4.0
 sherpa-onnx>=1.10.0
 faster-whisper>=1.1.0

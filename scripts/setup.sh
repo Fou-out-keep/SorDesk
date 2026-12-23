@@ -52,8 +52,8 @@ echo "[2/4] 安装 Python 依赖 (含内置零依赖 RapidOCR)..."
 "$ROOT_DIR/.venv/bin/pip" install -q --upgrade pip
 "$ROOT_DIR/.venv/bin/pip" install -q -r "$ROOT_DIR/requirements.txt"
 
-# 3. Download built-in CPU base models (~240MB total, 100% idempotent)
-mkdir -p "$ROOT_DIR/data/models/smart-turn-v3" "$ROOT_DIR/data/models/sensevoice" "$ROOT_DIR/logs"
+# 3. Download built-in CPU base models (~270MB total, 100% idempotent)
+mkdir -p "$ROOT_DIR/data/models/smart-turn-v3" "$ROOT_DIR/data/models/sensevoice" "$ROOT_DIR/data/models/ppocr-v6" "$ROOT_DIR/logs"
 
 download_file() {
   local url="$1"
@@ -68,7 +68,7 @@ download_file() {
   mv -f "$tmp" "$dest"
 }
 
-echo "[3/4] 校验并准备内置 CPU 基础底座模型 (~240 MB)..."
+echo "[3/4] 校验并准备内置 CPU 基础底座模型 (~270 MB: VAD + Smart Turn + SenseVoice + PP-OCRv6 Small)..."
 download_file \
   "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx" \
   "$ROOT_DIR/data/models/smart-turn-v3/silero_vad.onnx"
@@ -76,6 +76,14 @@ download_file \
 download_file \
   "${HF_MIRROR}/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx" \
   "$ROOT_DIR/data/models/smart-turn-v3/smart-turn-v3.2-cpu.onnx"
+
+download_file \
+  "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx" \
+  "$ROOT_DIR/data/models/ppocr-v6/PP-OCRv6_det_small.onnx"
+
+download_file \
+  "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx" \
+  "$ROOT_DIR/data/models/ppocr-v6/PP-OCRv6_rec_small.onnx"
 
 SV_DIR="$ROOT_DIR/data/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 if [ -s "$SV_DIR/model.int8.onnx" ] && [ -s "$SV_DIR/tokens.txt" ]; then

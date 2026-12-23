@@ -18,6 +18,7 @@ from PIL import Image
 from .browser_ctl import chrome_ctl
 from .config import config
 from .gui_grounder import gui_grounder
+from .atspi_ctl import atspi_ctl
 from .ocr_service import ocr_service
 from .portal_desktop import portal_desktop
 from .system_ctl import (
@@ -822,16 +823,24 @@ class AgentOrchestrator:
                     frame, fseq, w, h = portal_desktop.get_latest_frame()
                     if frame:
                         jpeg_bytes = frame
-                        # Run PP-OCRv4 (0% GPU) + 1024px VLM resize + diff fingerprint IN PARALLEL!
-                        ocr_items, vlm_resized, before_sig = await asyncio.gather(
+                        # Run AT-SPI native control tree (10-35ms) + PP-OCRv6 Small (0% GPU, parallel+cached)
+                        # + 1024px VLM resize + diff fingerprint IN PARALLEL!
+                        atspi_ctrls, ocr_items, vlm_resized, before_sig = await asyncio.gather(
+                            asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
                             _ocr_scan_items(frame, w, h, frame_seq=fseq),
                             asyncio.to_thread(_resize_for_vlm, frame, 1024, 72),
                             asyncio.to_thread(_frame_signature, frame),
                         )
+                        parts_hint: list[str] = []
+                        if atspi_ctrls:
+                            atspi_compact = atspi_ctl.format_compact(atspi_ctrls, limit=30)
+                            parts_hint.append(f"[当前窗口原生控件(AT-SPI·精确坐标0~1000)]: {atspi_compact}")
                         if ocr_items:
                             compact = " | ".join(f"[{x},{y}]{t[:24]}" for x, y, t in ocr_items[:50])
                             self.last_screen_keywords = " ".join(t[:18] for _, _, t in ocr_items[:30])
-                            ocr_hint = f"\n[当前屏幕OCR精确坐标(0~1000)]: {compact}"
+                            parts_hint.append(f"[当前屏幕OCR精确坐标(0~1000)]: {compact}")
+                        if parts_hint:
+                            ocr_hint = "\n" + "\n".join(parts_hint)
 
                 call_messages = list(messages)
                 if ocr_hint and call_messages and call_messages[-1]["role"] == "user":
@@ -1126,26 +1135,42 @@ class AgentOrchestrator:
                         return {"cancelled": True, "message": "用户取消发送该消息"}
                 return await chrome_ctl.fill_and_send(txt, tab_q, press_ent)
 
-            if action == "desktop_ocr_click":
-                target = str(plan.get("text") or "")
+            if action in ("desktop_ocr_click", "desktop_ui_click"):
+                target = str(plan.get("text") or plan.get("target") or "")
                 jpeg, fseq, w, h = portal_desktop.get_latest_frame()
-                hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
-                if not hit:
-                    return {"found": False, "message": f"本地 OCR 未在当前屏幕找到文字「{target}」，请尝试相近文字或直接用 desktop_click 视觉坐标。"}
-                nx, ny, matched = hit
+                # Tier 2 Fast-Path: Linux AT-SPI native widget tree (8–35ms, zero OCR overhead!)
+                atspi_hit = await asyncio.to_thread(atspi_ctl.find_control, target, w or 1920, h or 1080)
+                if atspi_hit:
+                    nx, ny = atspi_hit["nx"] / 1000.0, atspi_hit["ny"] / 1000.0
+                    matched = atspi_hit["name"]
+                    source = "atspi"
+                else:
+                    # Tier 3 Universal Fallback: Built-in PP-OCRv6 Small
+                    hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
+                    if not hit:
+                        return {"found": False, "message": f"AT-SPI 与 OCR 均未在当前屏幕找到文字「{target}」，请尝试相近文字或改用 desktop_gui_click / desktop_click。"}
+                    nx, ny, matched = hit
+                    source = "ocr"
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
-                await asyncio.sleep(0.18)
+                await asyncio.sleep(0.15)
                 px, py = portal_desktop.click_norm(nx, ny)
-                return {"found": True, "matched": matched, "px": round(px, 1), "py": round(py, 1)}
+                return {"found": True, "source": source, "matched": matched, "px": round(px, 1), "py": round(py, 1)}
 
-            if action == "desktop_ocr_click_and_type":
+            if action in ("desktop_ocr_click_and_type", "desktop_ui_click_and_type"):
                 target = str(plan.get("target_text") or plan.get("target") or "")
                 txt = str(plan.get("text") or "")
                 jpeg, fseq, w, h = portal_desktop.get_latest_frame()
-                hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
-                if not hit:
-                    return {"found": False, "message": f"OCR 未找到「{target}」，请改用 desktop_click_and_type 指定坐标。"}
-                nx, ny, matched = hit
+                atspi_hit = await asyncio.to_thread(atspi_ctl.find_control, target, w or 1920, h or 1080)
+                if atspi_hit:
+                    nx, ny = atspi_hit["nx"] / 1000.0, atspi_hit["ny"] / 1000.0
+                    matched = atspi_hit["name"]
+                    source = "atspi"
+                else:
+                    hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
+                    if not hit:
+                        return {"found": False, "message": f"AT-SPI 与 OCR 均未找到「{target}」，请改用 desktop_gui_click_and_type 或 desktop_click_and_type。"}
+                    nx, ny, matched = hit
+                    source = "ocr"
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
                 portal_desktop.click_norm(nx, ny)
                 await asyncio.sleep(0.25)
@@ -1156,10 +1181,10 @@ class AgentOrchestrator:
                 if plan.get("press_enter"):
                     ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=target)
                     if not ok:
-                        return {"found": True, "matched": matched, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
+                        return {"found": True, "source": source, "matched": matched, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
                     await asyncio.sleep(0.1)
                     portal_desktop.tap_key("Return")
-                return {"found": True, "matched": matched, "typed": txt[:100]}
+                return {"found": True, "source": source, "matched": matched, "typed": txt[:100]}
 
             if action == "desktop_gui_click":
                 target = str(plan.get("target") or plan.get("label") or "").strip()

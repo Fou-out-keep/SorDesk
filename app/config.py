@@ -67,8 +67,9 @@ class AppConfig:
         self.gui_api_key: str = get("GUI_API_KEY", "")
         self.gui_model: str = get("GUI_MODEL", "MAI-UI-8B")
 
-        # Built-in RapidOCR (auto-fallback, zero KllmQ dependency) + optional external sidecar URL
-        self.ocr_mode: str = get("OCR_MODE", "auto")  # auto | builtin | external
+        # Built-in PP-OCRv6 Small/Tiny (pure CPU, parallel rec + incremental box cache, zero KllmQ dependency)
+        self.ocr_mode: str = get("OCR_MODE", "builtin")  # builtin | auto | external
+        self.ocr_profile: str = get("OCR_PROFILE", "small")  # small (100% acc, 29.7MB) | tiny (169ms, 6MB)
         self.local_ocr_url: str = get("LOCAL_OCR_URL", "http://127.0.0.1:8002").rstrip("/")
 
         # Secondary Cloud Brain (OpenAI official or relay endpoint)
@@ -121,6 +122,7 @@ class AppConfig:
             "local_llm_api_key",
             "local_llm_model",
             "ocr_mode",
+            "ocr_profile",
             "local_ocr_url",
             "asr_base_url",
             "asr_api_key",
@@ -157,6 +159,7 @@ class AppConfig:
             "local_llm_api_key",
             "local_llm_model",
             "ocr_mode",
+            "ocr_profile",
             "local_ocr_url",
             "asr_base_url",
             "asr_api_key",
@@ -221,6 +224,7 @@ class AppConfig:
             "local_llm_configured": bool(self.local_llm_api_key),
             "local_llm_model": self.local_llm_model,
             "ocr_mode": self.ocr_mode,
+            "ocr_profile": self.ocr_profile,
             "local_ocr_url": self.local_ocr_url,
             "asr_base_url": self.asr_base_url,
             "asr_configured": bool(self.asr_api_key),

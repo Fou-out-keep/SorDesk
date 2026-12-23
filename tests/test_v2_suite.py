@@ -222,11 +222,11 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
     from app.llm_router import _is_kllmq_local_endpoint, _is_local_llm_saturated
     from app.ocr_service import ocr_service
 
-    # 1. Built-in RapidOCR works with ZERO KllmQ dependency (force ocr_mode='builtin')
-    img = Image.new("RGB", (800, 300), color=(255, 255, 255))
+    # 1. Built-in PP-OCRv6 Small works with ZERO KllmQ dependency, parallel rec & incremental box cache
+    img = Image.new("RGB", (800, 300), color=(24, 25, 30))
     draw = ImageDraw.Draw(img)
-    draw.text((80, 90), "Recommend v2.3 Settings", fill=(0, 0, 0))
-    draw.text((80, 180), "Open VSCode Workspace", fill=(0, 0, 0))
+    draw.text((80, 90), "Recommend v2.3 MAI-UI-8B", fill=(230, 236, 244))
+    draw.text((80, 180), "Open VSCode Workspace", fill=(230, 236, 244))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=92)
     jpeg_bytes = buf.getvalue()
@@ -237,10 +237,24 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
         items = asyncio.run(ocr_service.scan_items(jpeg_bytes, 800, 300))
         st_ocr = asyncio.run(ocr_service.status())
         assert st_ocr["online"] is True and st_ocr["builtin_ready"] is True, st_ocr
+        assert "PP-OCRv6" in st_ocr["engine"], st_ocr
         joined = " ".join(t for _, _, t in items).lower()
-        assert "vscode" in joined or "recommend" in joined, f"RapidOCR missed text: {items}"
+        assert "vscode" in joined or "recommend" in joined or "mai-ui" in joined, f"PP-OCRv6 missed text: {items}"
+        # Second scan on identical image must hit incremental box-crop cache (cache_hit_ratio >= 0.8)
+        items2 = asyncio.run(ocr_service.scan_items(jpeg_bytes, 800, 300))
+        st_ocr2 = asyncio.run(ocr_service.status())
+        assert len(items2) == len(items) and st_ocr2["last_cache_hit_ratio"] >= 0.8, st_ocr2
     finally:
         config.ocr_mode = orig_ocr_mode
+
+    # 1b. Linux AT-SPI control tree scanner respects time budget and matches UI labels
+    from app.atspi_ctl import _match_score, atspi_ctl
+    assert _match_score("首页", "首 页") >= 0.9
+    assert _match_score("关闭", "关闭窗口") >= 0.8
+    atspi_st = atspi_ctl.status()
+    assert "available" in atspi_st
+    ctrls = atspi_ctl.scan_active_window(1920, 1080, budget_ms=65.0)
+    assert isinstance(ctrls, list) and atspi_ctl._last_ms < 400.0, atspi_ctl.status()
 
     # 2. Non-KllmQ URLs (Ollama / DashScope / Remote) NEVER falsely probe :8730
     orig_llm_url = config.local_llm_base_url

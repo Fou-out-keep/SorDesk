@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .asr_service import asr_service
+from .atspi_ctl import atspi_ctl
 from .browser_ctl import chrome_ctl
 from .config import ROOT_DIR, config
 from .gui_grounder import gui_grounder
@@ -347,6 +348,7 @@ async def get_status(request: Request):
         "portal": portal_desktop.status(),
         "local_llm": llm_st,
         "local_ocr": ocr_st,
+        "atspi": atspi_ctl.status(),
         "chrome_cdp": cdp_st,
         "asr": asr_service.status(),
         "gui_grounder": gui_grounder.status(),
@@ -711,6 +713,7 @@ async def v2_status(request: Request):
         "architecture": "external_api_plus_cpu_base",
         "web_ui_enabled": config.enable_web_ui,
         "ocr": await ocr_service.status(),
+        "atspi": atspi_ctl.status(),
         "asr": asr_service.status(),
         "gui_grounder": gui_grounder.status(),
         "workspace": workspace_index.status(),
