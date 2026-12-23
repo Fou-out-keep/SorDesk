@@ -1,4 +1,4 @@
-# Recommend v2.3 — 一体化远程控屏与 AI 语音操控框架
+# Recommend v2.5 — 一体化远程控屏与 AI 语音操控框架
 
 > **一台手机，一个 App，同时搞定 60fps 低延迟远控 + 免提自然语音控全机 + 人工随时接管。**  
 > 将开源 **RustDesk 1.5.5** 端到端加密远控与「**内置零配置纯 CPU 底座 + 统一外部 OpenAI 兼容 API（主大脑 / 语音 / 图标定位）**」深度融合成单一原生软件：默认关闭旧版网页调试台、绝不私自拉起或强杀本机 GPU 进程，界面与交互完全贴合原版 RustDesk 浅色/深色主题，既支持 100% 离线本地模型（Ollama / LM Studio / vLLM / llama.cpp / 本地聚合网关），也支持任意云端 API（阿里云百炼 / OpenAI / 硅基流动 / Gemini）。
@@ -68,14 +68,14 @@ flowchart LR
 ## 各平台安装包下载与快速获取指令
 
 > **仓库地址**：`https://gitee.com/keep__out/recommend`  
-> **Release 发布页**：`https://gitee.com/keep__out/recommend/releases/tag/v2.3.0`
+> **Release 发布页**：`https://gitee.com/keep__out/recommend/releases/tag/v2.5.0`
 
-### 平台支持与安装包总览（`v2.3.0`）
+### 平台支持与安装包总览（`v2.5.0`）
 
 | 适用环境 / 角色 | 文件名 | 体积 | 状态 | 说明 |
 | :--- | :--- | :---: | :---: | :--- |
-| **Android 手机控制端**（ARM64） | `rustdesk-ai-v2.3.0-android-arm64.apk` | `29 MB` | ✅ 已打包 | 原生 RustDesk 浅色/深色全屏 AI 配置页、0ms 微信式按住说话、免提直连、硬件降噪/AEC |
-| **Ubuntu / Debian Linux 主机 & 控制端**（x86_64） | `rustdesk-ai-v2.3.0-linux-amd64.deb` | `27 MB` | ✅ 已打包 | 首页左侧原生风格「AI 控屏」配置入口，自动拉起本机 AI 引擎并向手机加密转发配置与语音 |
+| **Android 手机控制端**（ARM64） | `rustdesk-ai-v2.5.0-android-arm64.apk` | `29 MB` | ✅ 已打包 | 普适化设置页（支持一键复用主大脑网关、零私有端口模板）、0ms 按住说话、免提直连、硬件降噪/AEC |
+| **Ubuntu / Debian Linux 主机 & 控制端**（x86_64） | `rustdesk-ai-v2.5.0-linux-amd64.deb` | `25 MB` | ✅ 已打包 | 首页左侧原生风格「AI 控屏」配置入口，自动拉起本机 AI 引擎并向手机加密转发配置与语音 |
 | **离线纯 CPU 底座模型包**（全平台通用） | `recommend-base-models-v2.3.0.tar.gz` | `189 MB` | ✅ 已打包 | 含 `Silero VAD v5 + Smart Turn v3.2 + SenseVoice-Small + PP-OCRv6 Small`，新机断网也能一键解压即用 |
 | **校验清单** | `SHA256SUMS.txt` | `<1 KB` | ✅ 已生成 | 安装包完整性校验 |
 | **Windows / macOS 控制端**（去控 Linux 主机） | 原版 [RustDesk 客户端](https://github.com/rustdesk/rustdesk/releases) | — | ✅ 可用 | 填同一中继服务器即可高速远控画面 |
@@ -84,19 +84,19 @@ flowchart LR
 ### 快速下载指令
 
 #### 方式 1：从 Gitee Release 直接下载（公网通用）
-> 将本地 `dist/` 下 4 个文件上传至 Gitee Release `v2.3.0` 后即可全球直链下载：
+> 将本地 `dist/` 下 4 个文件上传至 Gitee Release `v2.5.0` 后即可全球直链下载：
 ```bash
 # 下载 Android 手机控制端 APK
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.3.0/rustdesk-ai-v2.3.0-android-arm64.apk
+curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/rustdesk-ai-v2.5.0-android-arm64.apk
 
 # 下载 Ubuntu / Debian Linux 主机端 .deb
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.3.0/rustdesk-ai-v2.3.0-linux-amd64.deb
+curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/rustdesk-ai-v2.5.0-linux-amd64.deb
 
 # （可选）下载离线 CPU 底座模型包（免外网拉取模型）
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.3.0/recommend-base-models-v2.3.0.tar.gz
+curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/recommend-base-models-v2.3.0.tar.gz
 
 # 校验完整性
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.3.0/SHA256SUMS.txt
+curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/SHA256SUMS.txt
 sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
@@ -104,16 +104,16 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 主机启动 `recommend-hub` 后，内置了 `/dist` 文件分发接口（查看文件列表：`http://<主机IP>:8770/dist`）：
 ```bash
 # 替换 <HOST_IP> 为你主机的局域网或 Tailscale IP
-curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.3.0-android-arm64.apk
-curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.3.0-linux-amd64.deb
+curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-android-arm64.apk
+curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-linux-amd64.deb
 curl -fLO http://<HOST_IP>:8770/dist/recommend-base-models-v2.3.0.tar.gz
 ```
-手机浏览器直接打开 `http://<HOST_IP>:8770/dist/rustdesk-ai-v2.3.0-android-arm64.apk` 即可点击下载安装。
+手机浏览器直接打开 `http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-android-arm64.apk` 即可点击下载安装。
 
-#### 本地 `dist/` 文件 SHA-256 校验码（`v2.3.0`）
+#### 本地 `dist/` 文件 SHA-256 校验码（`v2.5.0`）
 ```text
-276e1af6d4b24a3e7140dbab3d6f4109307ca668bf4c11315d71845267814888  rustdesk-ai-v2.3.0-android-arm64.apk
-d0dd999c2de5bd7a7bc30107e1f13f52daa4d2bff031cdf2c4fd4d234a2c5243  rustdesk-ai-v2.3.0-linux-amd64.deb
+1eddff1d619d156815fab6afc708ff4e2d3e4b54415717fc3d49a5fd3e5cb4f0  rustdesk-ai-v2.5.0-android-arm64.apk
+0fa4d210e608458804b562e1f73a0c1493edf45f8b9e37c9cd1f3639d87eec27  rustdesk-ai-v2.5.0-linux-amd64.deb
 881454fdeb41b8ef24eebce7bc2e5ea655adf185cbec21bd1500b3da17f4ddfd  recommend-base-models-v2.3.0.tar.gz
 ```
 
@@ -144,7 +144,7 @@ bash scripts/setup.sh
 ### 第 2 步：安装 RustDesk AI 主机包并在 App 内配好模型（无需开浏览器）
 ```bash
 bash scripts/start.sh --bg
-sudo dpkg -i dist/rustdesk-ai-v2.3.0-linux-amd64.deb
+sudo dpkg -i dist/rustdesk-ai-v2.5.0-linux-amd64.deb
 ```
 > 首次在 GNOME Wayland 启动时，桌面会弹出一次「屏幕共享授权」窗口，勾选「记住选择」并点共享，以后自动静默恢复。电脑端打开 RustDesk AI 时会自动检测并拉起本机 AI 引擎。
 
@@ -165,7 +165,7 @@ sudo dpkg -i dist/rustdesk-ai-v2.3.0-linux-amd64.deb
 3. **独立外部 API**：分别填入硅基流动、OpenAI Whisper 或自托管服务的独立 `Base URL + API Key + Model`。
 
 ### 第 3 步：手机端安装并连接
-1. 安装 `rustdesk-ai-v2.3.0-android-arm64.apk`（USB 调试可一键 `adb install -r dist/rustdesk-ai-v2.3.0-android-arm64.apk`）；
+1. 安装 `rustdesk-ai-v2.5.0-android-arm64.apk`（USB 调试可一键 `adb install -r dist/rustdesk-ai-v2.5.0-android-arm64.apk`）；
 2. 在电脑端和手机端填入相同的自建中继服务器（或留空用公共服务器），手机输入电脑 **9 位设备 ID** 与密码进入桌面；
 3. 右下角 RustDesk 蓝色 **AI 悬浮球亮绿点** 即表示通道就绪：
    - **微信式按住说话**：0ms 即录、松开发送、上滑取消；
