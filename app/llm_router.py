@@ -18,6 +18,7 @@ from PIL import Image
 from .browser_ctl import chrome_ctl
 from .config import config
 from .gui_grounder import gui_grounder
+from .ocr_service import ocr_service
 from .portal_desktop import portal_desktop
 from .system_ctl import (
     get_active_window_info,
@@ -232,8 +233,22 @@ def _get_cloud_http() -> httpx.AsyncClient:
     return _CLOUD_HTTP
 
 
+def _is_kllmq_local_endpoint(url: str) -> bool:
+    u = (url or "").strip().lower()
+    return ("127.0.0.1:8731" in u) or ("localhost:8731" in u)
+
+
+def _is_local_or_lan_url(url: str) -> bool:
+    import urllib.parse
+
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith(("10.", "192.168.", "172.16.", "172.17.", "100."))
+
+
 async def _is_local_llm_saturated() -> tuple[bool, int, int]:
-    """2ms non-blocking check of kllmq :8730 slot load so hybrid mode never stalls behind a full or offline engine."""
+    """2ms non-blocking check of local KllmQ :8730 slot load (skipped cleanly for Ollama/LM Studio/Cloud URLs)."""
+    if not _is_kllmq_local_endpoint(config.local_llm_base_url):
+        return False, 0, 4
     try:
         r = await _get_local_http().get("http://127.0.0.1:8730/health", timeout=0.5)
         if r.status_code == 200:
@@ -336,14 +351,22 @@ async def _call_local_llm(
     screenshot_jpeg: bytes | None = None,
     pre_resized_jpeg: bytes | None = None,
 ) -> tuple[str, str]:
-    think_on = bool(config.short_thinking_enabled)
-    extra: dict[str, Any] = {
-        "enable_thinking": think_on,
-        "chat_template_kwargs": {"enable_thinking": think_on},
-    }
-    if think_on:
-        # P0-1: Native KllmQ hard thinking cap (kllm-q/src/api_types.rs:46) -> guarantees </think> closes cleanly
-        extra["max_thinking_tokens"] = 128
+    is_kllmq = _is_kllmq_local_endpoint(config.local_llm_base_url)
+    use_proxy = not _is_local_or_lan_url(config.local_llm_base_url)
+    think_on = bool(config.short_thinking_enabled) and is_kllmq
+    extra: dict[str, Any] | None = None
+    if is_kllmq:
+        extra = {
+            "enable_thinking": think_on,
+            "chat_template_kwargs": {"enable_thinking": think_on},
+        }
+        if think_on:
+            # P0-1: Native KllmQ hard thinking cap (kllm-q/src/api_types.rs:46) -> guarantees </think> closes cleanly
+            extra["max_thinking_tokens"] = 128
+
+    label = (f"本地 {config.local_llm_model}" if not use_proxy else f"主大脑 {config.local_llm_model}") + (
+        " (短思考)" if think_on else ""
+    )
     try:
         return await _call_openai_compat(
             base_url=config.local_llm_base_url,
@@ -351,30 +374,45 @@ async def _call_local_llm(
             model=config.local_llm_model,
             messages=messages,
             screenshot_jpeg=screenshot_jpeg,
-            use_proxy=False,
-            label=f"本地 {config.local_llm_model}" + (" (短思考)" if think_on else ""),
+            use_proxy=use_proxy,
+            label=label,
             extra_body=extra,
             pre_resized_jpeg=pre_resized_jpeg,
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
-        # Auto-discover renamed KllmQ primary model ID on HTTP 404 (e.g. halogen-* -> kllmq-*)
+        # If an external/custom OpenAI-compatible provider rejected extra thinking params (400/422), retry pure OpenAI JSON
+        if isinstance(exc, httpx.HTTPStatusError) and status_code in (400, 422) and extra:
+            logger.warning("Primary LLM rejected extra fields (%s); retrying with standard OpenAI payload", status_code)
+            return await _call_openai_compat(
+                base_url=config.local_llm_base_url,
+                api_key=config.local_llm_api_key,
+                model=config.local_llm_model,
+                messages=messages,
+                screenshot_jpeg=screenshot_jpeg,
+                use_proxy=use_proxy,
+                label=f"主大脑 {config.local_llm_model}",
+                extra_body=None,
+                pre_resized_jpeg=pre_resized_jpeg,
+            )
+        # Auto-discover renamed primary model ID on HTTP 404 (e.g. KllmQ / Ollama / LM Studio)
         if isinstance(exc, httpx.HTTPStatusError) and status_code == 404:
             try:
                 hdrs = {"Authorization": f"Bearer {config.local_llm_api_key}"} if config.local_llm_api_key else {}
-                rm = await _get_local_http().get(f"{config.local_llm_base_url}/models", headers=hdrs, timeout=2.0)
+                client = _get_cloud_http() if use_proxy else _get_local_http()
+                rm = await client.get(f"{config.local_llm_base_url}/models", headers=hdrs, timeout=3.0)
                 if rm.status_code == 200:
                     ids = [str(m.get("id") or "") for m in rm.json().get("data", [])]
                     picked = next(
                         (
                             mid
                             for mid in ids
-                            if mid and not any(k in mid.lower() for k in ("ocr", "asr", "whisper", "tts", "gemma-4-e2b"))
+                            if mid and not any(k in mid.lower() for k in ("ocr", "asr", "whisper", "tts", "gemma-4-e2b", "embedding"))
                         ),
                         ids[0] if ids else "",
                     )
                     if picked and picked != config.local_llm_model:
-                        logger.warning("Local model '%s' returned 404; auto-switched to '%s'", config.local_llm_model, picked)
+                        logger.warning("Primary model '%s' returned 404; auto-switched to '%s'", config.local_llm_model, picked)
                         config.local_llm_model = picked
                         return await _call_openai_compat(
                             base_url=config.local_llm_base_url,
@@ -382,8 +420,8 @@ async def _call_local_llm(
                             model=picked,
                             messages=messages,
                             screenshot_jpeg=screenshot_jpeg,
-                            use_proxy=False,
-                            label=f"本地 {picked}" + (" (短思考)" if think_on else ""),
+                            use_proxy=use_proxy,
+                            label=f"主大脑 {picked}" + (" (短思考)" if think_on else ""),
                             extra_body=extra,
                             pre_resized_jpeg=pre_resized_jpeg,
                         )
@@ -392,22 +430,25 @@ async def _call_local_llm(
         if isinstance(exc, httpx.HTTPStatusError) and status_code not in (500, 502, 503, 504):
             raise
         logger.warning(
-            "Local Qwen4-35B unavailable (%s); auto-failing over to OpenAI/Gemma4",
+            "Primary LLM (%s) unavailable (%s); checking failover brains",
+            config.local_llm_base_url,
             status_code or type(exc).__name__,
         )
-        # 1) Prefer OpenAI gpt-6.1-sol if configured (highest accuracy)
+        # 1) Prefer secondary OpenAI endpoint if configured
         if config.openai_api_key:
             try:
                 content, _ = await _call_openai_relay(
                     messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
                 )
-                return content, f"OpenAI {config.openai_model} (Qwen4未启动自动接管)"
+                return content, f"OpenAI {config.openai_model} (主大脑离线自动接管)"
             except Exception as cloud_exc:
-                logger.warning("OpenAI failover also failed: %s; trying local Gemma4-E2B", cloud_exc)
-        # 2) Fallback to always-on local Gemma4-E2B (:8003)
-        return await _call_local_gemma4(
-            messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
-        )
+                logger.warning("OpenAI failover also failed: %s", cloud_exc)
+        # 2) On local KllmQ host only, try always-on Gemma4-E2B (:8003) backup
+        if is_kllmq:
+            return await _call_local_gemma4(
+                messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
+            )
+        raise
 
 
 async def _call_openai_relay(
@@ -482,50 +523,12 @@ async def _ocr_scan_items(
     height: int,
     frame_seq: int | None = None,
 ) -> list[tuple[int, int, str]]:
-    """Return list of (nx_0_1000, ny_0_1000, text) from local zero-GPU PP-OCRv4 with per-frame caching."""
-    global _OCR_CACHE_SEQ, _OCR_CACHE_ITEMS
+    """Return list of (nx_0_1000, ny_0_1000, text) via UniversalOCRService (external sidecar -> built-in RapidOCR)."""
     if not jpeg_bytes:
         return []
-    if frame_seq is not None and frame_seq > 0 and frame_seq == _OCR_CACHE_SEQ and _OCR_CACHE_ITEMS:
-        return _OCR_CACHE_ITEMS
-    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     img_w = getattr(portal_desktop, "_enc_w", width) or width
     img_h = getattr(portal_desktop, "_enc_h", height) or height
-    try:
-        r = await _get_local_http().post(
-            f"{config.local_ocr_url}/v1/ocr",
-            json={"image": f"data:image/jpeg;base64,{b64}"},
-            timeout=8.0,
-        )
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        w = int(data.get("width") or img_w or 1280)
-        h = int(data.get("height") or img_h or 720)
-        items = data.get("lines") or data.get("boxes") or data.get("results") or data.get("items") or []
-        out: list[tuple[int, int, str]] = []
-        for it in items:
-            txt = str(it.get("text") or it.get("label") or "").strip()
-            if not txt:
-                continue
-            box = it.get("box") or it.get("bbox") or it.get("poly")
-            if isinstance(box, list) and len(box) >= 4:
-                if isinstance(box[0], (list, tuple)):
-                    xs = [pt[0] for pt in box]
-                    ys = [pt[1] for pt in box]
-                    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
-                else:
-                    cx = (box[0] + box[2]) / 2.0
-                    cy = (box[1] + box[3]) / 2.0
-                nx = max(0, min(1000, int(round(cx * 1000.0 / max(1, w)))))
-                ny = max(0, min(1000, int(round(cy * 1000.0 / max(1, h)))))
-                out.append((nx, ny, txt))
-        if frame_seq is not None and frame_seq > 0:
-            _OCR_CACHE_SEQ = frame_seq
-            _OCR_CACHE_ITEMS = out
-        return out
-    except Exception:
-        return []
+    return await ocr_service.scan_items(jpeg_bytes, img_w, img_h, frame_seq=frame_seq)
 
 
 async def _ocr_find_text_norm(
@@ -1165,12 +1168,12 @@ class AgentOrchestrator:
                 jpeg, _, _, _ = portal_desktop.get_latest_frame()
                 if not jpeg:
                     return {"found": False, "message": "未获取到桌面画面"}
-                if not config.mai_ui_enabled:
-                    return {"found": False, "message": "MAI-UI-8B 已关闭，请改用 desktop_click 视觉坐标"}
+                if not gui_grounder.is_available():
+                    return {"found": False, "message": "未配置图标定位模型，请改用 desktop_click 视觉坐标"}
                 use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
                 loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
-                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"GUI: {target[:16]}"})
                 await asyncio.sleep(0.15)
                 px, py = portal_desktop.click_norm(
                     nx,
@@ -1193,12 +1196,12 @@ class AgentOrchestrator:
                 jpeg, _, _, _ = portal_desktop.get_latest_frame()
                 if not jpeg or not target:
                     return {"found": False, "message": "缺少桌面画面或目标描述"}
-                if not config.mai_ui_enabled:
-                    return {"found": False, "message": "MAI-UI-8B 已关闭，请改用 desktop_click_and_type 视觉坐标"}
+                if not gui_grounder.is_available():
+                    return {"found": False, "message": "未配置图标定位模型，请改用 desktop_click_and_type 视觉坐标"}
                 use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
                 loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
-                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"MAI-UI: {target[:16]}"})
+                await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"GUI: {target[:16]}"})
                 px, py = portal_desktop.click_norm(nx, ny)
                 await asyncio.sleep(0.25)
                 if plan.get("clear_first"):

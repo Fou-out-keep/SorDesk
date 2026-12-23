@@ -52,10 +52,11 @@ async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
     r = await client.get(f"{BASE}/api/v2/status")
     assert r.status_code == 200, f"status={r.status_code} {r.text}"
     data = r.json()
-    assert data["version"] == "2.1.0", data
+    assert data["version"] == "2.2.0", data
     assert data["features"]["tts_enabled"] is False, data["features"]
     assert data["features"]["omni_front_mode"] == "precision", data["features"]
     assert data["features"]["asr_gpu_enabled"] is True, data["features"]
+    assert data["ocr"]["online"] is True and data["ocr"]["builtin_ready"] is True, data["ocr"]
     assert data["asr"]["gpu_asr_ready"] is True, data["asr"]
     assert data["models"]["qwen3_asr"]["ready"] is True, data["models"]["qwen3_asr"]
     assert data["workspace"]["total_indexed_folders"] >= 5, data["workspace"]
@@ -65,7 +66,7 @@ async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
     assert data["models"]["mai_ui"]["files_ready"] is True
     print(
         f"[PASS] L3-1 /api/v2/status -> v{data['version']}, GPU Qwen3-ASR-1.7B ready on :8006, "
-        f"workspace={data['workspace']['total_indexed_folders']} dirs ({data['workspace']['recent_ide_folders']} IDE recent), tts_enabled=False"
+        f"OCR={data['ocr']['engine']}, workspace={data['workspace']['total_indexed_folders']} dirs, tts_enabled=False"
     )
     return data
 
@@ -201,6 +202,20 @@ async def test_5_clarify_and_idle_models(client: httpx.AsyncClient):
     print("[PASS] L3-5 /api/task/clarify verified & optional heavy models (MiniCPM-o / MAI-UI) stay stopped")
 
 
+async def test_6_presets_and_connectivity_api(client: httpx.AsyncClient):
+    rp = await client.get(f"{BASE}/api/providers/presets")
+    assert rp.status_code == 200, rp.text
+    presets = rp.json()
+    assert len(presets.get("llm", [])) >= 4 and len(presets.get("asr", [])) >= 3, presets
+
+    rt = await client.post(f"{BASE}/api/settings/test", json={"target": "all"})
+    assert rt.status_code == 200, rt.text
+    res = rt.json()
+    assert res["ok"] is True, res
+    assert res["llm"]["ok"] is True and res["ocr"]["ok"] is True and res["asr"]["ok"] is True, res
+    print(f"[PASS] L3-6 /api/providers/presets & /api/settings/test(all) -> llm={res['llm']['detail']} | ocr={res['ocr']['detail']}")
+
+
 async def main():
     async with httpx.AsyncClient(timeout=60.0) as client:
         await test_1_v2_status(client)
@@ -208,7 +223,8 @@ async def main():
         await test_3_ws_precision_direct_and_barge_in(pcm)
         await test_4_ptt_voice_gpu_asr(client, pcm)
         await test_5_clarify_and_idle_models(client)
-    print("\nALL L3 v2.1 LIVE INTEGRATION TESTS PASSED!")
+        await test_6_presets_and_connectivity_api(client)
+    print("\nALL L3 v2.2 LIVE INTEGRATION TESTS PASSED!")
 
 
 if __name__ == "__main__":

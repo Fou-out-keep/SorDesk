@@ -21,8 +21,9 @@ from .asr_service import asr_service
 from .browser_ctl import chrome_ctl
 from .config import ROOT_DIR, config
 from .gui_grounder import gui_grounder
-from .llm_router import orchestrator
+from .llm_router import _cloud_proxy, _is_local_or_lan_url, orchestrator
 from .model_manager import model_manager
+from .ocr_service import ocr_service
 from .omni_front_brain import is_barge_in_stop_phrase, omni_front_brain
 from .portal_desktop import portal_desktop
 from .system_ctl import open_app
@@ -39,7 +40,7 @@ logger = logging.getLogger("recommend.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="2.1.0")
+app = FastAPI(title="Recommend AI Remote & Voice Control Hub", version="2.2.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -224,9 +225,13 @@ async def _check_local_llm() -> dict[str, Any]:
     headers = {}
     if config.local_llm_api_key:
         headers["Authorization"] = f"Bearer {config.local_llm_api_key}"
+    base = (config.local_llm_base_url or "").strip().rstrip("/")
+    if not base:
+        return {"online": False, "error": "未配置主大脑 URL"}
+    proxy = None if _is_local_or_lan_url(base) else _cloud_proxy()
     try:
-        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-            r = await client.get(f"{config.local_llm_base_url}/models", headers=headers)
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False, proxy=proxy) as client:
+            r = await client.get(f"{base}/models", headers=headers)
             if r.status_code == 200:
                 models = [m.get("id") for m in r.json().get("data", [])]
                 return {"online": True, "models": models[:6]}
@@ -236,12 +241,7 @@ async def _check_local_llm() -> dict[str, Any]:
 
 
 async def _check_local_ocr() -> dict[str, Any]:
-    try:
-        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
-            r = await client.get(f"{config.local_ocr_url}/health")
-            return {"online": r.status_code == 200}
-    except Exception:
-        return {"online": False}
+    return await ocr_service.status()
 
 
 # ---- Routes ----
@@ -321,6 +321,8 @@ async def get_status(request: Request):
         "local_ocr": ocr_st,
         "chrome_cdp": cdp_st,
         "asr": asr_service.status(),
+        "gui_grounder": gui_grounder.status(),
+        "turn_detector": turn_detector_status(),
         "workspace": workspace_index.status(),
         "network": _detect_network_info(),
         "tunnel": tunnel_mgr.status(),
@@ -366,8 +368,8 @@ async def _on_startup():
         asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
     # Pre-warm universal workspace index & check ASR backends
     asyncio.create_task(asyncio.to_thread(asr_service.preload))
-    # Pre-warm GPU Qwen3-ASR-1.7B in background (~1.5s) so even the very first voice turn takes ~350ms
-    if config.asr_gpu_enabled and asr_service._gpu_weights_ready():
+    # Pre-warm GPU Qwen3-ASR-1.7B in background (~1.5s) unless an external ASR URL overrides it
+    if not (config.asr_base_url or "").strip() and config.asr_gpu_enabled and asr_service._gpu_weights_ready():
         async def _prewarm_gpu_asr():
             try:
                 await model_manager.ensure_started("qwen3_asr")
@@ -685,15 +687,20 @@ async def synthesize_tts(request: Request, body: TtsReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.1.0",
+        "version": "2.2.0",
         "models": await model_manager.status(),
+        "ocr": await ocr_service.status(),
         "asr": asr_service.status(),
+        "gui_grounder": gui_grounder.status(),
         "workspace": workspace_index.status(),
         "turn_detector": turn_detector_status(),
         "tts": tts_service.status(),
         "omni_front": omni_front_brain.status(),
         "features": {
+            "ocr_mode": config.ocr_mode,
             "asr_gpu_enabled": config.asr_gpu_enabled,
+            "asr_external_configured": bool((config.asr_base_url or "").strip()),
+            "gui_external_configured": bool((config.gui_base_url or "").strip()),
             "omni_front_mode": config.omni_front_mode,
             "short_thinking_enabled": config.short_thinking_enabled,
             "mai_ui_enabled": config.mai_ui_enabled,
@@ -951,6 +958,16 @@ class SettingsPatch(BaseModel):
     local_llm_base_url: str | None = None
     local_llm_api_key: str | None = None
     local_llm_model: str | None = None
+    ocr_mode: str | None = None
+    local_ocr_url: str | None = None
+    asr_base_url: str | None = None
+    asr_api_key: str | None = None
+    asr_model: str | None = None
+    asr_protocol: str | None = None
+    gui_base_url: str | None = None
+    gui_api_key: str | None = None
+    gui_model: str | None = None
+    mai_ui_enabled: bool | None = None
     openai_base_url: str | None = None
     openai_api_key: str | None = None
     openai_model: str | None = None
@@ -967,6 +984,152 @@ class SettingsPatch(BaseModel):
     stream_quality: int | None = None
 
 
+@app.get("/api/providers/presets")
+async def get_provider_presets(request: Request):
+    _check_http_auth(request)
+    return {
+        "llm": [
+            {"id": "kllmq", "label": "本机 KllmQ", "base_url": "http://127.0.0.1:8731/v1", "model": "kllmq-qwen4-35b-a3b", "need_key": False},
+            {"id": "ollama", "label": "Ollama (本地)", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl:7b", "need_key": False},
+            {"id": "lmstudio", "label": "LM Studio", "base_url": "http://127.0.0.1:1234/v1", "model": "qwen2.5-vl-7b-instruct", "need_key": False},
+            {"id": "dashscope", "label": "阿里云百炼 (Qwen-VL)", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-vl-max-latest", "need_key": True},
+            {"id": "openai", "label": "OpenAI / 中转", "base_url": "https://api.openai.com/v1", "model": "gpt-4o", "need_key": True},
+        ],
+        "asr": [
+            {"id": "builtin", "label": "内置保底 / 本机 GPU (留空)", "base_url": "", "model": "", "protocol": "auto"},
+            {"id": "siliconflow", "label": "硅基流动 (SenseVoice)", "base_url": "https://api.siliconflow.cn/v1", "model": "FunAudioLLM/SenseVoiceSmall", "protocol": "openai_audio"},
+            {"id": "openai_whisper", "label": "OpenAI Whisper", "base_url": "https://api.openai.com/v1", "model": "whisper-1", "protocol": "openai_audio"},
+            {"id": "remote_qwen3", "label": "远端 Qwen3-ASR-1.7B", "base_url": "http://127.0.0.1:8006/v1", "model": "Qwen3-ASR-1.7B", "protocol": "chat_audio"},
+        ],
+        "gui": [
+            {"id": "builtin", "label": "默认 (本机 MAI-UI 或主大脑)", "base_url": "", "model": "MAI-UI-8B"},
+            {"id": "remote_mai", "label": "远端 MAI-UI-8B", "base_url": "http://127.0.0.1:8007/v1", "model": "MAI-UI-8B"},
+        ],
+    }
+
+
+class TestConnReq(BaseModel):
+    target: str = "llm"  # llm | asr | gui | ocr | all
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+
+
+async def _probe_openai_endpoint(base_url: str, api_key: str, model: str, allow_chat_fallback: bool = True) -> dict[str, Any]:
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "latency_ms": 0, "detail": "未填写接口地址 (Base URL)"}
+    t0 = time.perf_counter()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    proxy = None if _is_local_or_lan_url(base) else _cloud_proxy()
+    # Normalize root for /models vs /health check
+    models_url = base[:-len("/chat/completions")] + "/models" if base.endswith("/chat/completions") else (f"{base}/models" if base.endswith("/v1") or "/v1" in base else f"{base}/v1/models")
+    try:
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False, proxy=proxy) as client:
+            r = await client.get(models_url, headers=headers)
+            ms = int((time.perf_counter() - t0) * 1000)
+            if r.status_code == 200:
+                ids = []
+                try:
+                    ids = [str(m.get("id") or "") for m in r.json().get("data", []) if m.get("id")]
+                except Exception:
+                    pass
+                hit = (not model) or (model in ids)
+                note = f"连通正常 ({ms}ms)" + (f"，发现 {len(ids)} 个模型" if ids else "")
+                if model and ids and not hit:
+                    note += f"（提示：列表中未见 {model}，可用如 {ids[0]}）"
+                return {"ok": True, "latency_ms": ms, "detail": note, "models": ids[:10]}
+            if r.status_code in (401, 403):
+                return {"ok": False, "latency_ms": ms, "detail": f"鉴权失败 (HTTP {r.status_code})，请检查 API Key"}
+            # Some providers don't implement /models -> fallback to minimal chat ping if allowed
+            if allow_chat_fallback and model:
+                chat_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+                r2 = await client.post(
+                    chat_url,
+                    headers=headers,
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4},
+                )
+                ms2 = int((time.perf_counter() - t0) * 1000)
+                if r2.status_code == 200:
+                    return {"ok": True, "latency_ms": ms2, "detail": f"对话接口连通正常 ({ms2}ms)"}
+                return {"ok": False, "latency_ms": ms2, "detail": f"HTTP {r2.status_code}: {r2.text[:140]}"}
+            return {"ok": False, "latency_ms": ms, "detail": f"HTTP {r.status_code}: {r.text[:140]}"}
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": False, "latency_ms": ms, "detail": f"无法连接: {exc}"}
+
+
+@app.post("/api/settings/test")
+async def test_settings_connectivity(request: Request, body: TestConnReq):
+    _check_http_auth(request)
+    target = (body.target or "llm").strip().lower()
+
+    if target == "ocr":
+        t0 = time.perf_counter()
+        st = await ocr_service.status()
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": bool(st["online"]), "target": "ocr", "latency_ms": ms, "detail": st["engine"], "status": st}
+
+    if target == "llm":
+        base = body.base_url if body.base_url is not None else config.local_llm_base_url
+        key = body.api_key if (body.api_key is not None and body.api_key != "") else config.local_llm_api_key
+        model = body.model if body.model is not None else config.local_llm_model
+        res = await _probe_openai_endpoint(base, key, model, allow_chat_fallback=True)
+        return {"target": "llm", **res}
+
+    if target == "asr":
+        base = (body.base_url if body.base_url is not None else config.asr_base_url).strip()
+        key = body.api_key if (body.api_key is not None and body.api_key != "") else config.asr_api_key
+        model = (body.model if body.model is not None else config.asr_model).strip()
+        if base:
+            res = await _probe_openai_endpoint(base, key, model, allow_chat_fallback=False)
+            return {"target": "asr", **res}
+        st = asr_service.status()
+        return {
+            "ok": bool(st["ready_on_disk"] or st["loaded"]),
+            "target": "asr",
+            "latency_ms": 1,
+            "detail": f"当前使用：{st['engine']}",
+            "status": st,
+        }
+
+    if target == "gui":
+        base = (body.base_url if body.base_url is not None else config.gui_base_url).strip()
+        key = body.api_key if (body.api_key is not None and body.api_key != "") else config.gui_api_key
+        model = (body.model if body.model is not None else config.gui_model).strip()
+        if base:
+            res = await _probe_openai_endpoint(base, key, model, allow_chat_fallback=False)
+            return {"target": "gui", **res}
+        st = gui_grounder.status()
+        return {
+            "ok": True,
+            "target": "gui",
+            "latency_ms": 1,
+            "detail": st["engine"],
+            "status": st,
+        }
+
+    if target == "all":
+        llm_res, ocr_st = await asyncio.gather(
+            _probe_openai_endpoint(config.local_llm_base_url, config.local_llm_api_key, config.local_llm_model),
+            ocr_service.status(),
+        )
+        asr_st = asr_service.status()
+        gui_st = gui_grounder.status()
+        return {
+            "ok": bool(llm_res["ok"] and ocr_st["online"] and asr_st["ready_on_disk"]),
+            "target": "all",
+            "llm": llm_res,
+            "ocr": {"ok": ocr_st["online"], "detail": ocr_st["engine"]},
+            "asr": {"ok": bool(asr_st["ready_on_disk"]), "detail": asr_st["engine"]},
+            "gui": {"ok": True, "detail": gui_st["engine"]},
+        }
+
+    raise HTTPException(status_code=400, detail=f"未知测试目标: {target}")
+
+
 @app.post("/api/settings")
 async def update_settings(request: Request, body: SettingsPatch):
     _check_http_auth(request)
@@ -976,18 +1139,29 @@ async def update_settings(request: Request, body: SettingsPatch):
         "local_llm_base_url",
         "local_llm_api_key",
         "local_llm_model",
+        "local_ocr_url",
+        "asr_base_url",
+        "asr_api_key",
+        "asr_model",
+        "gui_base_url",
+        "gui_api_key",
+        "gui_model",
         "openai_base_url",
         "openai_api_key",
         "openai_model",
         "gemini_api_key",
         "gemini_model",
         "chrome_cdp_url",
+        "workspace_roots",
     ):
         if k in patch and isinstance(patch[k], str):
             patch[k] = patch[k].strip().strip('"').strip("'").strip()
-    if "gemini_api_key" in patch and patch["gemini_api_key"] == "__KEEP__":
-        patch.pop("gemini_api_key")
+    for secret_k in ("local_llm_api_key", "asr_api_key", "gui_api_key", "openai_api_key", "gemini_api_key"):
+        if secret_k in patch and patch[secret_k] == "__KEEP__":
+            patch.pop(secret_k)
     config.update_runtime_overrides(patch)
+    if "workspace_roots" in patch:
+        workspace_index.refresh(force=True)
     return {"ok": True, "config": config.public_dict()}
 
 

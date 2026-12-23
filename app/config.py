@@ -48,7 +48,21 @@ class AppConfig:
         self.local_llm_base_url: str = get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8731/v1").rstrip("/")
         self.local_llm_api_key: str = get("LOCAL_LLM_API_KEY", "")
         self.local_llm_model: str = get("LOCAL_LLM_MODEL", "kllmq-qwen4-35b-a3b")
+
+        # Built-in RapidOCR (auto-fallback, zero KllmQ dependency) + optional external sidecar URL
+        self.ocr_mode: str = get("OCR_MODE", "auto")  # auto | builtin | external
         self.local_ocr_url: str = get("LOCAL_OCR_URL", "http://127.0.0.1:8002").rstrip("/")
+
+        # Optional pluggable high-precision ASR endpoint (blank = local GPU 1.7B -> built-in CPU SenseVoice)
+        self.asr_base_url: str = get("ASR_BASE_URL", "").rstrip("/")
+        self.asr_api_key: str = get("ASR_API_KEY", "")
+        self.asr_model: str = get("ASR_MODEL", "")
+        self.asr_protocol: str = get("ASR_PROTOCOL", "auto")  # auto | openai_audio | chat_audio
+
+        # Optional pluggable GUI icon grounding VLM endpoint (blank = local on-demand MAI-UI-8B -> main brain)
+        self.gui_base_url: str = get("GUI_BASE_URL", "").rstrip("/")
+        self.gui_api_key: str = get("GUI_API_KEY", "")
+        self.gui_model: str = get("GUI_MODEL", "MAI-UI-8B")
 
         # OpenAI official or relay endpoint
         self.openai_base_url: str = get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -105,6 +119,15 @@ class AppConfig:
             "local_llm_base_url",
             "local_llm_api_key",
             "local_llm_model",
+            "ocr_mode",
+            "local_ocr_url",
+            "asr_base_url",
+            "asr_api_key",
+            "asr_model",
+            "asr_protocol",
+            "gui_base_url",
+            "gui_api_key",
+            "gui_model",
             "openai_base_url",
             "openai_api_key",
             "openai_model",
@@ -114,6 +137,7 @@ class AppConfig:
             "chrome_cdp_url",
             "asr_language",
             "asr_gpu_enabled",
+            "mai_ui_enabled",
             "workspace_roots",
             "omni_front_mode",
             "tts_enabled",
@@ -124,7 +148,7 @@ class AppConfig:
                 val = data[field]
                 if field in ("stream_fps", "stream_quality"):
                     val = int(val)
-                elif field in ("asr_gpu_enabled", "tts_enabled"):
+                elif field in ("asr_gpu_enabled", "mai_ui_enabled", "tts_enabled"):
                     val = bool(val) if isinstance(val, bool) else str(val).lower() in ("1", "true", "yes")
                 setattr(self, field, val)
 
@@ -133,6 +157,15 @@ class AppConfig:
             "local_llm_base_url",
             "local_llm_api_key",
             "local_llm_model",
+            "ocr_mode",
+            "local_ocr_url",
+            "asr_base_url",
+            "asr_api_key",
+            "asr_model",
+            "asr_protocol",
+            "gui_base_url",
+            "gui_api_key",
+            "gui_model",
             "openai_base_url",
             "openai_api_key",
             "openai_model",
@@ -142,6 +175,7 @@ class AppConfig:
             "chrome_cdp_url",
             "asr_language",
             "asr_gpu_enabled",
+            "mai_ui_enabled",
             "workspace_roots",
             "omni_front_mode",
             "tts_enabled",
@@ -162,9 +196,11 @@ class AppConfig:
                 v = max(2, min(30, int(v)))
             elif k == "stream_quality":
                 v = max(30, min(95, int(v)))
+            elif k in ("asr_gpu_enabled", "mai_ui_enabled", "tts_enabled"):
+                v = bool(v) if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
             elif isinstance(v, str):
                 v = v.strip()
-                if k in ("local_llm_base_url", "openai_base_url", "chrome_cdp_url"):
+                if k in ("local_llm_base_url", "local_ocr_url", "asr_base_url", "gui_base_url", "openai_base_url", "chrome_cdp_url"):
                     v = v.rstrip("/")
             setattr(self, k, v)
             existing[k] = v
@@ -180,8 +216,18 @@ class AppConfig:
             "host": self.host,
             "port": self.port,
             "local_llm_base_url": self.local_llm_base_url,
+            "local_llm_configured": bool(self.local_llm_api_key),
             "local_llm_model": self.local_llm_model,
+            "ocr_mode": self.ocr_mode,
             "local_ocr_url": self.local_ocr_url,
+            "asr_base_url": self.asr_base_url,
+            "asr_configured": bool(self.asr_api_key),
+            "asr_model": self.asr_model,
+            "asr_protocol": self.asr_protocol,
+            "gui_base_url": self.gui_base_url,
+            "gui_configured": bool(self.gui_api_key),
+            "gui_model": self.gui_model,
+            "mai_ui_enabled": self.mai_ui_enabled,
             "openai_base_url": self.openai_base_url,
             "openai_configured": bool(self.openai_api_key),
             "openai_model": self.openai_model,

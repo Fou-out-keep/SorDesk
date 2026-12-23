@@ -4,14 +4,17 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import time
+import urllib.parse
 from typing import Any
 
 import httpx
 from PIL import Image
 
-from .model_manager import model_manager
+from .config import MODELS_DIR, config
+from .model_manager import find_llama_server_bin, model_manager
 
 logger = logging.getLogger("recommend.grounder")
 
@@ -29,9 +32,37 @@ Return a json object with a reasoning process in <grounding_think></grounding_th
 </answer>""".strip()
 
 
-def parse_mai_coordinate(raw_text: str) -> tuple[float, float, str] | None:
+def _is_local_host(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith(("10.", "192.168.", "172.16.", "172.17.", "100."))
+
+
+def _resolve_proxy() -> str | None:
+    proxy = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or os.environ.get("http_proxy")
+        or os.environ.get("ALL_PROXY")
+        or os.environ.get("all_proxy")
+    )
+    if proxy and proxy.startswith("socks://"):
+        proxy = "socks5://" + proxy[len("socks://"):]
+    return proxy or None
+
+
+def _chat_completions_url(base_url: str) -> str:
+    b = base_url.strip().rstrip("/")
+    if b.endswith("/chat/completions"):
+        return b
+    if b.endswith("/v1") or re.search(r"/v\d+$", b):
+        return f"{b}/chat/completions"
+    return f"{b}/v1/chat/completions"
+
+
+def parse_mai_coordinate(raw_text: str) -> tuple[tuple[float, float], str] | None:
     """
-    Parse MAI-UI-8B grounding response into normalized (nx, ny) in [0.0, 1.0] plus reasoning.
+    Parse GUI grounding response into normalized (nx, ny) in [0.0, 1.0] plus reasoning.
     Supports official <answer>{"coordinate":[x,y]}</answer> (0..999) as well as fallback JSON/brackets.
     """
     text = (raw_text or "").strip()
@@ -92,17 +123,71 @@ def _encode_jpeg(img: Image.Image, max_width: int = 1280, quality: int = 84) -> 
 
 class GuiGrounder:
     """
-    Dedicated high-precision GUI icon & small-target locator backed by Tongyi MAI-UI-8B (GGUF).
-    Supports 2-stage Zoom-In refinement for dense desktop toolbars (VSCode, tray icons, Chrome).
+    Pluggable high-precision GUI icon & small-target locator (Recommend v2.2):
+      1. If external `config.gui_base_url` is configured -> calls OpenAI-compatible vision endpoint
+         (cloud or remote MAI-UI / UI-TARS, 0 local GPU required!).
+      2. Else if local `MAI-UI-8B` weights exist & `config.mai_ui_enabled` -> on-demand local Vulkan :8007.
+      3. Else -> cleanly reports unavailable so Main Brain VLM uses its own vision coordinates directly.
+    Supports 2-stage Zoom-In refinement for dense desktop toolbars.
     """
 
     def __init__(self) -> None:
-        self._http = httpx.AsyncClient(timeout=45.0, trust_env=False)
+        self._http_local = httpx.AsyncClient(timeout=45.0, trust_env=False)
+        self._http_cloud: httpx.AsyncClient | None = None
+        self._http_cloud_proxy: str | None = None
 
-    async def _query_mai(self, base_url: str, jpeg_bytes: bytes, target_desc: str) -> tuple[float, float, str]:
+    def _get_client(self, url: str) -> httpx.AsyncClient:
+        if _is_local_host(url):
+            return self._http_local
+        proxy = _resolve_proxy()
+        if self._http_cloud is None or self._http_cloud.is_closed or self._http_cloud_proxy != proxy:
+            self._http_cloud_proxy = proxy
+            self._http_cloud = httpx.AsyncClient(timeout=45.0, trust_env=False, proxy=proxy)
+        return self._http_cloud
+
+    def _local_weights_ready(self) -> bool:
+        mdir = MODELS_DIR / "mai-ui-8b"
+        has_model = (mdir / "MAI-UI-8B.Q4_K_M.gguf").is_file()
+        has_mmproj = (mdir / "MAI-UI-8B.mmproj-Q8_0.gguf").is_file() or (mdir / "MAI-UI-8B.mmproj-f16.gguf").is_file()
+        return has_model and has_mmproj and (find_llama_server_bin() is not None)
+
+    def is_available(self) -> bool:
+        if (config.gui_base_url or "").strip():
+            return True
+        return bool(config.mai_ui_enabled and self._local_weights_ready())
+
+    def status(self) -> dict[str, Any]:
+        ext_url = (config.gui_base_url or "").strip()
+        local_ok = self._local_weights_ready()
+        if ext_url:
+            mode = "external"
+            engine = f"{config.gui_model or 'MAI-UI-8B'} (外部接口)"
+        elif config.mai_ui_enabled and local_ok:
+            mode = "local_mai_ui"
+            engine = "MAI-UI-8B (本机按需 GPU)"
+        else:
+            mode = "main_brain_fallback"
+            engine = "未单独配置（自动由主大脑看图定位）"
+        return {
+            "available": self.is_available(),
+            "mode": mode,
+            "engine": engine,
+            "external_configured": bool(ext_url),
+            "local_weights_ready": local_ok,
+            "model": config.gui_model or "MAI-UI-8B",
+        }
+
+    async def _query_endpoint(
+        self,
+        endpoint_url: str,
+        api_key: str,
+        model_name: str,
+        jpeg_bytes: bytes,
+        target_desc: str,
+    ) -> tuple[float, float, str]:
         b64 = base64.b64encode(jpeg_bytes).decode("ascii")
         payload = {
-            "model": "MAI-UI-8B",
+            "model": model_name,
             "messages": [
                 {"role": "system", "content": MAI_GROUNDING_SYS_PROMPT},
                 {
@@ -117,12 +202,16 @@ class GuiGrounder:
             "max_tokens": 384,
             "stream": False,
         }
-        r = await self._http.post(f"{base_url}/v1/chat/completions", json=payload)
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        client = self._get_client(endpoint_url)
+        r = await client.post(endpoint_url, headers=headers, json=payload)
         r.raise_for_status()
         content = r.json()["choices"][0]["message"]["content"]
         parsed = parse_mai_coordinate(content)
         if not parsed:
-            raise RuntimeError(f"MAI-UI-8B 未返回有效坐标: {content[:200]}")
+            raise RuntimeError(f"图标定位模型 ({model_name}) 未返回有效坐标: {content[:200]}")
         (nx, ny), think = parsed
         return nx, ny, think
 
@@ -134,25 +223,34 @@ class GuiGrounder:
         zoom_crop_ratio: float = 0.42,
     ) -> dict[str, Any]:
         """
-        Locate `target_desc` on `screenshot_jpeg`.
-        Returns {"x_norm_1000": int, "y_norm_1000": int, "nx": float, "ny": float,
-                 "px": int, "py": int, "stage": str, "latency_ms": int, "think": str}.
+        Locate `target_desc` on `screenshot_jpeg` via external GUI URL or on-demand local MAI-UI-8B.
         """
         t0 = time.time()
-        base_url = await model_manager.ensure_started("mai_ui")
-        model_manager.touch("mai_ui")
+        ext_url = (config.gui_base_url or "").strip()
+        if ext_url:
+            endpoint_url = _chat_completions_url(ext_url)
+            api_key = config.gui_api_key
+            model_name = config.gui_model or "MAI-UI-8B"
+            using_local = False
+        elif config.mai_ui_enabled and self._local_weights_ready():
+            base_url = await model_manager.ensure_started("mai_ui")
+            model_manager.touch("mai_ui")
+            endpoint_url = _chat_completions_url(base_url)
+            api_key = ""
+            model_name = "MAI-UI-8B"
+            using_local = True
+        else:
+            raise RuntimeError("未配置外部图标定位接口且本机未安装 MAI-UI-8B，请改用主大脑视觉坐标")
 
         with Image.open(io.BytesIO(screenshot_jpeg)) as full_img:
             orig_w, orig_h = full_img.size
-            # Stage 1: Full-screen coarse grounding
             stage1_bytes = _encode_jpeg(full_img, max_width=1280, quality=82)
-            nx1, ny1, think1 = await self._query_mai(base_url, stage1_bytes, target_desc)
+            nx1, ny1, think1 = await self._query_endpoint(endpoint_url, api_key, model_name, stage1_bytes, target_desc)
 
             final_nx, final_ny = nx1, ny1
             final_think = think1
             stage = "full"
 
-            # Stage 2: High-res local Zoom-In refinement for dense desktop icons
             if zoom_in and orig_w >= 1000:
                 try:
                     crop_w = max(320, int(orig_w * zoom_crop_ratio))
@@ -163,16 +261,17 @@ class GuiGrounder:
                     y0 = max(0, min(orig_h - crop_h, cy_px - crop_h // 2))
                     roi = full_img.crop((x0, y0, x0 + crop_w, y0 + crop_h))
                     roi_bytes = _encode_jpeg(roi, max_width=1024, quality=88)
-                    rx, ry, think2 = await self._query_mai(base_url, roi_bytes, target_desc)
+                    rx, ry, think2 = await self._query_endpoint(endpoint_url, api_key, model_name, roi_bytes, target_desc)
                     final_nx = max(0.0, min(1.0, (x0 + rx * crop_w) / float(orig_w)))
                     final_ny = max(0.0, min(1.0, (y0 + ry * crop_h) / float(orig_h)))
                     if think2:
                         final_think = think2
                     stage = "zoom_in"
                 except Exception as exc:
-                    logger.warning("MAI-UI-8B zoom-in refinement skipped: %s", exc)
+                    logger.warning("GUI zoom-in refinement skipped: %s", exc)
 
-        model_manager.touch("mai_ui")
+        if using_local:
+            model_manager.touch("mai_ui")
         elapsed_ms = int((time.time() - t0) * 1000)
         return {
             "nx": round(final_nx, 4),
@@ -184,7 +283,7 @@ class GuiGrounder:
             "stage": stage,
             "latency_ms": elapsed_ms,
             "think": final_think[:200],
-            "model": "MAI-UI-8B",
+            "model": model_name,
         }
 
 

@@ -1289,13 +1289,30 @@
     const net = st.network || {};
     $("infoLan").textContent = net.lan_url || "-";
     $("infoTs").textContent = net.tailscale_url || "未开启";
-    $("infoLlm").textContent = st.local_llm?.online ? `在线 (${st.config?.local_llm_model || "Qwen4"})` : "离线";
-    $("infoAsr").textContent = st.asr?.engine || "sensevoice-small-int8";
+    $("infoLlm").textContent = st.local_llm?.online ? `在线 (${st.config?.local_llm_model || "主大脑"})` : `离线 (${st.local_llm?.error || "请检查URL/Key"})`;
+    if ($("infoOcr")) $("infoOcr").textContent = st.local_ocr?.engine || (st.local_ocr?.online ? "就绪" : "未就绪");
+    $("infoAsr").textContent = st.asr?.engine || "SenseVoice-Small (内置)";
+    if ($("infoGui")) $("infoGui").textContent = st.gui_grounder?.engine || "主大脑兜底";
+    if ($("infoTurn")) $("infoTurn").textContent = st.turn_detector?.model || "Silero VAD + Smart Turn v3.2";
+    if ($("infoWs")) {
+      const ws = st.workspace || {};
+      $("infoWs").textContent = `已索引 ${ws.total_indexed_folders || 0} 目录 / ${ws.recent_ide_folders || 0} 个最近项目`;
+    }
     $("infoCdp").textContent = st.chrome_cdp?.connected ? `已连接 (${st.chrome_cdp.tab_count} 标签)` : "未启动";
 
     const cfg = st.config || {};
     $("setLocalUrl").value = cfg.local_llm_base_url || "";
     $("setLocalModel").value = cfg.local_llm_model || "";
+    if ($("setLocalKey")) $("setLocalKey").placeholder = cfg.local_llm_configured ? "已配置（留空保持不变）" : "sk-... 或留空";
+    if ($("setAsrUrl")) $("setAsrUrl").value = cfg.asr_base_url || "";
+    if ($("setAsrModel")) $("setAsrModel").value = cfg.asr_model || "";
+    if ($("setAsrKey")) $("setAsrKey").placeholder = cfg.asr_configured ? "已配置（留空保持不变）" : "留空或 sk-...";
+    if ($("setAsrGpu")) $("setAsrGpu").checked = cfg.asr_gpu_enabled !== false;
+    if ($("setGuiUrl")) $("setGuiUrl").value = cfg.gui_base_url || "";
+    if ($("setGuiModel")) $("setGuiModel").value = cfg.gui_model || "MAI-UI-8B";
+    if ($("setGuiKey")) $("setGuiKey").placeholder = cfg.gui_configured ? "已配置（留空保持不变）" : "留空或 sk-...";
+    if ($("setMaiUi")) $("setMaiUi").checked = cfg.mai_ui_enabled !== false;
+    if ($("setWorkspaceRoots")) $("setWorkspaceRoots").value = cfg.workspace_roots || "";
     $("setOpenaiBase").value = cfg.openai_base_url || "https://api.openai.com/v1";
     $("setOpenaiModel").value = cfg.openai_model || "gpt-4o";
     $("setOpenaiKey").placeholder = cfg.openai_configured ? "已配置（留空保持不变）" : "sk-...";
@@ -1418,15 +1435,80 @@
       $("infoCdp").textContent = r.chrome_cdp?.connected ? `已连接 (${r.chrome_cdp.tab_count} 标签)` : "启动中";
     });
 
+    // One-click LLM preset pills (KllmQ / Ollama / LM Studio / DashScope / OpenAI)
+    document.querySelectorAll("#llmPresets .preset-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("setLocalUrl").value = btn.dataset.url || "";
+        $("setLocalModel").value = btn.dataset.model || "";
+        if ($("testLlmMsg")) $("testLlmMsg").textContent = `已填入「${btn.textContent}」模板，请补充 Key（如有）并点「测试连通」`;
+      });
+    });
+
+    async function runConnTest(target, msgEl, payload) {
+      if (!msgEl) return;
+      msgEl.style.color = "#94a3b8";
+      msgEl.textContent = "正在探测连通性…";
+      try {
+        const res = await api("/api/settings/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target, ...payload }),
+        });
+        msgEl.style.color = res.ok ? "#4ade80" : "#f87171";
+        msgEl.textContent = (res.ok ? "✓ " : "✕ ") + (res.detail || (res.ok ? "连通正常" : "连接失败"));
+      } catch (e) {
+        msgEl.style.color = "#f87171";
+        msgEl.textContent = `✕ 测试异常: ${e.message}`;
+      }
+    }
+
+    if ($("testLlmBtn")) {
+      $("testLlmBtn").addEventListener("click", () =>
+        runConnTest("llm", $("testLlmMsg"), {
+          base_url: $("setLocalUrl").value.trim(),
+          api_key: $("setLocalKey") ? $("setLocalKey").value.trim() : "",
+          model: $("setLocalModel").value.trim(),
+        })
+      );
+    }
+    if ($("testAsrBtn")) {
+      $("testAsrBtn").addEventListener("click", () =>
+        runConnTest("asr", $("testAsrMsg"), {
+          base_url: $("setAsrUrl").value.trim(),
+          api_key: $("setAsrKey").value.trim(),
+          model: $("setAsrModel").value.trim(),
+        })
+      );
+    }
+    if ($("testGuiBtn")) {
+      $("testGuiBtn").addEventListener("click", () =>
+        runConnTest("gui", $("testGuiMsg"), {
+          base_url: $("setGuiUrl").value.trim(),
+          api_key: $("setGuiKey").value.trim(),
+          model: $("setGuiModel").value.trim(),
+        })
+      );
+    }
+
     $("saveSettingsBtn").addEventListener("click", async () => {
       const patch = {
         local_llm_base_url: $("setLocalUrl").value.trim(),
         local_llm_model: $("setLocalModel").value.trim(),
+        asr_base_url: $("setAsrUrl") ? $("setAsrUrl").value.trim() : "",
+        asr_model: $("setAsrModel") ? $("setAsrModel").value.trim() : "",
+        asr_gpu_enabled: $("setAsrGpu") ? $("setAsrGpu").checked : true,
+        gui_base_url: $("setGuiUrl") ? $("setGuiUrl").value.trim() : "",
+        gui_model: $("setGuiModel") ? $("setGuiModel").value.trim() : "MAI-UI-8B",
+        mai_ui_enabled: $("setMaiUi") ? $("setMaiUi").checked : true,
+        workspace_roots: $("setWorkspaceRoots") ? $("setWorkspaceRoots").value.trim() : "",
         openai_base_url: $("setOpenaiBase").value.trim(),
         openai_model: $("setOpenaiModel").value.trim(),
         gemini_model: $("setGeminiModel").value.trim(),
         default_brain_mode: state.brain,
       };
+      if ($("setLocalKey") && $("setLocalKey").value.trim()) patch.local_llm_api_key = $("setLocalKey").value.trim();
+      if ($("setAsrKey") && $("setAsrKey").value.trim()) patch.asr_api_key = $("setAsrKey").value.trim();
+      if ($("setGuiKey") && $("setGuiKey").value.trim()) patch.gui_api_key = $("setGuiKey").value.trim();
       if ($("setOpenaiKey").value.trim()) patch.openai_api_key = $("setOpenaiKey").value.trim();
       if ($("setGeminiKey").value.trim()) patch.gemini_api_key = $("setGeminiKey").value.trim();
       try {
@@ -1435,6 +1517,9 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(patch),
         });
+        if ($("setLocalKey")) $("setLocalKey").value = "";
+        if ($("setAsrKey")) $("setAsrKey").value = "";
+        if ($("setGuiKey")) $("setGuiKey").value = "";
         $("setOpenaiKey").value = "";
         $("setGeminiKey").value = "";
         $("settingsMsg").textContent = "已保存并立即生效 ✓";

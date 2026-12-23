@@ -222,3 +222,69 @@ def test_v21_workspace_gpu_asr_and_no_tts():
     # 4. Smart Turn v3.2 relaxed pause threshold (520ms) prevents mid-command breath cutoff
     tr = StreamingTurnTracker()
     assert tr.min_pause_ms >= 500
+
+
+def test_v22_standalone_rapidocr_and_pluggable_tiers():
+    import io
+    from PIL import Image, ImageDraw
+    from app.asr_service import asr_service
+    from app.config import config
+    from app.gui_grounder import gui_grounder
+    from app.llm_router import _is_kllmq_local_endpoint, _is_local_llm_saturated
+    from app.ocr_service import ocr_service
+
+    # 1. Built-in RapidOCR works with ZERO KllmQ dependency (force ocr_mode='builtin')
+    img = Image.new("RGB", (800, 300), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.text((80, 90), "Recommend v2.2 Settings", fill=(0, 0, 0))
+    draw.text((80, 180), "Open VSCode Workspace", fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    jpeg_bytes = buf.getvalue()
+
+    orig_ocr_mode = config.ocr_mode
+    try:
+        config.ocr_mode = "builtin"
+        items = asyncio.run(ocr_service.scan_items(jpeg_bytes, 800, 300))
+        st_ocr = asyncio.run(ocr_service.status())
+        assert st_ocr["online"] is True and st_ocr["builtin_ready"] is True, st_ocr
+        joined = " ".join(t for _, _, t in items).lower()
+        assert "vscode" in joined or "recommend" in joined, f"RapidOCR missed text: {items}"
+    finally:
+        config.ocr_mode = orig_ocr_mode
+
+    # 2. Non-KllmQ URLs (Ollama / DashScope / Remote) NEVER falsely probe :8730
+    orig_llm_url = config.local_llm_base_url
+    try:
+        config.local_llm_base_url = "http://127.0.0.1:11434/v1"
+        assert _is_kllmq_local_endpoint(config.local_llm_base_url) is False
+        busy, active, mx = asyncio.run(_is_local_llm_saturated())
+        assert busy is False and mx >= 1
+    finally:
+        config.local_llm_base_url = orig_llm_url
+
+    # 3. Pluggable ASR external override + built-in SenseVoice fallback status
+    orig_asr_url, orig_asr_model = config.asr_base_url, config.asr_model
+    try:
+        config.asr_base_url = "https://api.siliconflow.cn/v1"
+        config.asr_model = "FunAudioLLM/SenseVoiceSmall"
+        st_ext = asr_service.status()
+        assert st_ext["external_configured"] is True and "外部" in st_ext["engine"], st_ext
+        config.asr_base_url = ""
+        st_def = asr_service.status()
+        assert st_def["external_configured"] is False and st_def["builtin_sensevoice_ready"] is True, st_def
+    finally:
+        config.asr_base_url, config.asr_model = orig_asr_url, orig_asr_model
+
+    # 4. Pluggable GUI Grounder: external override vs graceful main_brain_fallback when disabled
+    orig_gui_url, orig_mai = config.gui_base_url, config.mai_ui_enabled
+    try:
+        config.gui_base_url = "http://127.0.0.1:8007/v1"
+        st_g1 = gui_grounder.status()
+        assert st_g1["mode"] == "external" and st_g1["available"] is True, st_g1
+        config.gui_base_url = ""
+        config.mai_ui_enabled = False
+        st_g2 = gui_grounder.status()
+        assert st_g2["mode"] == "main_brain_fallback" and st_g2["available"] is False, st_g2
+    finally:
+        config.gui_base_url, config.mai_ui_enabled = orig_gui_url, orig_mai

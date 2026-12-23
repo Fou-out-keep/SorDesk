@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#070b14" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>AMD 395 智控台 · 一体化远控与 AI</title>
+  <title>Recommend 智控台 · 一体化远控与 AI</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
-  <link rel="stylesheet" href="/static/style.css?v=7" />
+  <link rel="stylesheet" href="/static/style.css?v=8" />
 </head>
 <body>
   <!-- 登录遮罩 -->
@@ -52,11 +52,16 @@
         </div>
 
         <div class="panel-box">
+          <div class="section-title">内置零配置底座（安装即用 · 0 外部依赖）</div>
           <div class="kv-grid">
             <span>局域网 / 热点</span><code id="infoLan">-</code>
             <span>Tailscale 地址</span><code id="infoTs">-</code>
-            <span>本地 Qwen4</span><code id="infoLlm">-</code>
-            <span>语音识别</span><code id="infoAsr">SenseVoice-Small</code>
+            <span>语调判停</span><code id="infoTurn">Silero VAD + Smart Turn v3.2 (10MB CPU)</code>
+            <span>屏幕 OCR</span><code id="infoOcr">-</code>
+            <span>语音识别</span><code id="infoAsr">-</code>
+            <span>图标定位</span><code id="infoGui">-</code>
+            <span>工作区热词</span><code id="infoWs">-</code>
+            <span>主大脑状态</span><code id="infoLlm">-</code>
             <span>Chrome 接管</span>
             <span class="inline-act">
               <code id="infoCdp">-</code>
@@ -65,45 +70,110 @@
           </div>
         </div>
 
-        <div class="form-section">
-          <label>OpenAI / 中转 API 地址 (支持 GPT 与 Freefall)
-            <input id="setOpenaiBase" type="text" placeholder="https://api.openai.com/v1 或中转站 /v1" />
+        <div class="panel-box form-section">
+          <div class="panel-row">
+            <strong class="section-title" style="margin:0;">① 主大脑 VLM（必填 · 支持任意 OpenAI 兼容视觉接口）</strong>
+            <button id="testLlmBtn" class="btn-ghost xs-btn">测试连通</button>
+          </div>
+          <div id="llmPresets" class="preset-pills">
+            <button type="button" class="chip xs-chip preset-pill" data-url="http://127.0.0.1:8731/v1" data-model="kllmq-qwen4-35b-a3b">本机 KllmQ</button>
+            <button type="button" class="chip xs-chip preset-pill" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5vl:7b">Ollama</button>
+            <button type="button" class="chip xs-chip preset-pill" data-url="http://127.0.0.1:1234/v1" data-model="qwen2.5-vl-7b-instruct">LM Studio</button>
+            <button type="button" class="chip xs-chip preset-pill" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-vl-max-latest">阿里云百炼</button>
+            <button type="button" class="chip xs-chip preset-pill" data-url="https://api.openai.com/v1" data-model="gpt-4o">OpenAI / 中转</button>
+          </div>
+          <label>主大脑 Base URL
+            <input id="setLocalUrl" type="text" placeholder="http://127.0.0.1:11434/v1 或云端 /v1" />
           </label>
           <div class="two-col">
-            <label>OpenAI / 中转 Key
-              <input id="setOpenaiKey" type="password" placeholder="sk-..." />
+            <label>API Key（本地 Ollama 可留空）
+              <input id="setLocalKey" type="password" placeholder="sk-..." />
             </label>
-            <label>模型名称
-              <input id="setOpenaiModel" type="text" placeholder="gpt-4o" />
+            <label>模型名称 (Model ID)
+              <input id="setLocalModel" type="text" placeholder="qwen-vl-max-latest / qwen2.5vl:7b" />
             </label>
           </div>
+          <p id="testLlmMsg" class="small muted" style="margin:0;"></p>
         </div>
 
-        <div class="form-section">
-          <div class="two-col">
-            <label>Gemini API Key (可选)
-              <input id="setGeminiKey" type="password" placeholder="AIza..." />
+        <details class="panel-box adv-details">
+          <summary class="section-title" style="cursor:pointer;margin:0;">② 可选增强接口：高精度语音 ASR / 图标定位 GUI / 工作区（留空自动降级内置）</summary>
+          <div class="form-section" style="margin-top:10px;">
+            <div class="panel-row">
+              <span class="small"><strong>高精度语音 ASR</strong>（留空用本机 GPU 1.7B 或内置 SenseVoice）</span>
+              <button id="testAsrBtn" class="btn-ghost xs-btn">测试语音</button>
+            </div>
+            <label>外部 ASR Base URL（可选）
+              <input id="setAsrUrl" type="text" placeholder="留空自动降级；如 https://api.siliconflow.cn/v1 或远端 :8006/v1" />
             </label>
-            <label>Gemini 模型
-              <input id="setGeminiModel" type="text" placeholder="gemini-2.5-flash" />
+            <div class="two-col">
+              <label>ASR API Key
+                <input id="setAsrKey" type="password" placeholder="留空或 sk-..." />
+              </label>
+              <label>ASR 模型名
+                <input id="setAsrModel" type="text" placeholder="FunAudioLLM/SenseVoiceSmall / whisper-1" />
+              </label>
+            </div>
+            <label class="inline-check">
+              <input id="setAsrGpu" type="checkbox" checked />
+              <span>本机有独显/权重时优先启用 GPU Qwen3-ASR-1.7B</span>
             </label>
-          </div>
-        </div>
+            <p id="testAsrMsg" class="small muted" style="margin:0;"></p>
 
-        <div class="form-section">
-          <div class="two-col">
-            <label>本地推理地址 (KllmQ)
-              <input id="setLocalUrl" type="text" />
+            <hr class="soft-sep" />
+            <div class="panel-row">
+              <span class="small"><strong>无文字图标定位 GUI</strong>（留空用本机 MAI-UI 或主大脑看图定位）</span>
+              <button id="testGuiBtn" class="btn-ghost xs-btn">测试定位</button>
+            </div>
+            <label>外部 GUI Base URL（可选）
+              <input id="setGuiUrl" type="text" placeholder="留空自动降级；如远端 MAI-UI-8B / UI-TARS 地址" />
             </label>
-            <label>本地模型 ID
-              <input id="setLocalModel" type="text" />
+            <div class="two-col">
+              <label>GUI API Key
+                <input id="setGuiKey" type="password" placeholder="留空或 sk-..." />
+              </label>
+              <label>GUI 模型名
+                <input id="setGuiModel" type="text" placeholder="MAI-UI-8B" />
+              </label>
+            </div>
+            <label class="inline-check">
+              <input id="setMaiUi" type="checkbox" checked />
+              <span>本机存在 MAI-UI-8B 权重时按需启用（用完自动释放显存）</span>
             </label>
+            <p id="testGuiMsg" class="small muted" style="margin:0;"></p>
+
+            <hr class="soft-sep" />
+            <label>自定义工作区目录（逗号分隔，留空自动扫描 $HOME 与 IDE 最近项目）
+              <input id="setWorkspaceRoots" type="text" placeholder="留空自动发现；例如 ~/Projects,~/Code" />
+            </label>
+
+            <hr class="soft-sep" />
+            <span class="small"><strong>备用云端大脑（供顶部切换 GPT / 智能混合 / Gemini）</strong></span>
+            <label>OpenAI / 中转 API 地址
+              <input id="setOpenaiBase" type="text" placeholder="https://api.openai.com/v1 或中转站 /v1" />
+            </label>
+            <div class="two-col">
+              <label>OpenAI / 中转 Key
+                <input id="setOpenaiKey" type="password" placeholder="sk-..." />
+              </label>
+              <label>模型名称
+                <input id="setOpenaiModel" type="text" placeholder="gpt-4o" />
+              </label>
+            </div>
+            <div class="two-col">
+              <label>Gemini API Key (可选)
+                <input id="setGeminiKey" type="password" placeholder="AIza..." />
+              </label>
+              <label>Gemini 模型
+                <input id="setGeminiModel" type="text" placeholder="gemini-2.5-flash" />
+              </label>
+            </div>
           </div>
-        </div>
+        </details>
 
         <div class="panel-row" style="margin-top:6px;">
-          <button id="reauthPortalBtn" class="btn-ghost small-btn">重新授权 Ubuntu 共享</button>
-          <button id="saveSettingsBtn" class="btn-primary small-btn">保存设置</button>
+          <button id="reauthPortalBtn" class="btn-ghost small-btn">重新授权桌面共享</button>
+          <button id="saveSettingsBtn" class="btn-primary small-btn">保存并生效</button>
         </div>
         <p id="settingsMsg" class="ok-text"></p>
       </div>
@@ -252,7 +322,7 @@
         </button>
         <button id="vadBtn" class="chip vad-chip" title="免按键连续通话，说完自动执行，说话自动打断播报">🎙 连续通话</button>
         <label class="tts-toggle" title="语音播报结果">
-          <input id="ttsChk" type="checkbox" checked />
+          <input id="ttsChk" type="checkbox" />
           <span>播报</span>
         </label>
       </div>
@@ -263,6 +333,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>
