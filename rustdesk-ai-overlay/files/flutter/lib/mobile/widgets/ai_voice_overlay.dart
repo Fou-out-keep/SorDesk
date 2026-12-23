@@ -7,6 +7,13 @@ import 'package:get/get.dart';
 import '../../common/ai_bridge.dart';
 import '../../common/widgets/ai_settings_sheet.dart';
 
+const Color _kRdAccent = Color(0xFF0071FF);
+const Color _kRdAccentLight = Color(0xFF2C8CFF);
+const Color _kRdDarkBg = Color(0xFF18191E);
+const Color _kRdDarkCard = Color(0xFF24252B);
+const Color _kRdLightCard = Color(0xFFEFEFF2);
+const Color _kRdLightBorder = Color(0xFFE2E4EA);
+
 /// Flagship frosted-glass AI Voice Orb & Control Drawer mounted over
 /// RustDesk's native 60fps remote desktop canvas.
 class AiVoiceOverlay extends StatefulWidget {
@@ -305,10 +312,15 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               ),
             ),
 
-          // 4. Flagship Frosted Glass Control Sheet (auto-compacts in text/keyboard mode so desktop stays visible!)
+          // 4. Native RustDesk-Styled Control Sheet (auto-compacts in text/keyboard mode so desktop stays visible!)
           if (panelOpen)
-            Builder(builder: (_) {
+            Builder(builder: (ctx) {
               final compactKb = _textInputMode;
+              final isDark = Theme.of(ctx).brightness == Brightness.dark;
+              final sheetBg =
+                  isDark ? const Color(0xF018191E) : const Color(0xFAFFFFFF);
+              final sheetBorder = isDark ? Colors.white12 : _kRdLightBorder;
+              final dividerColor = isDark ? Colors.white12 : _kRdLightBorder;
               return Positioned(
                 left: 10,
                 right: 10,
@@ -316,7 +328,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 child: Material(
                   color: Colors.transparent,
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(compactKb ? 18 : 24),
+                    borderRadius: BorderRadius.circular(compactKb ? 16 : 18),
                     child: BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                       child: Container(
@@ -329,35 +341,40 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                                   .clamp(220.0, 480.0),
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xDC0B1220),
+                          color: sheetBg,
                           borderRadius:
-                              BorderRadius.circular(compactKb ? 18 : 24),
+                              BorderRadius.circular(compactKb ? 16 : 18),
                           border: Border.all(
-                            color: const Color(0x4D94A3B8),
+                            color: sheetBorder,
                             width: 1,
                           ),
-                          boxShadow: const [
+                          boxShadow: [
                             BoxShadow(
-                              color: Color(0x99000000),
-                              blurRadius: 28,
-                              offset: Offset(0, 10),
+                              color: isDark
+                                  ? const Color(0x88000000)
+                                  : const Color(0x33000000),
+                              blurRadius: 22,
+                              offset: const Offset(0, 8),
                             )
                           ],
                         ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            _buildSheetHeader(compactKb: compactKb),
+                            _buildSheetHeader(compactKb: compactKb, isDark: isDark),
                             if (!compactKb) ...[
-                              _buildBrainSegmentedControl(),
+                              _buildBrainSegmentedControl(isDark: isDark),
                               const SizedBox(height: 6),
-                              const Divider(height: 1, color: Color(0x2694A3B8)),
+                              Divider(height: 1, color: dividerColor),
                             ],
                             _buildConfirmBanner(),
-                            _buildClarifyBanner(),
-                            Flexible(child: _buildBody(compactKb: compactKb)),
-                            const Divider(height: 1, color: Color(0x2694A3B8)),
-                            _buildBottomBar(compactKb: compactKb),
+                            _buildClarifyBanner(isDark: isDark),
+                            Flexible(
+                                child: _buildBody(
+                                    compactKb: compactKb, isDark: isDark)),
+                            Divider(height: 1, color: dividerColor),
+                            _buildBottomBar(
+                                compactKb: compactKb, isDark: isDark),
                           ],
                         ),
                       ),
@@ -431,8 +448,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
             ? const [Color(0xFF991B1B), Color(0xFF7F1D1D)]
             : const [Color(0xFFEF4444), Color(0xFFDC2626)])
         : run
-            ? const [Color(0xFF0EA5E9), Color(0xFF6366F1)]
-            : const [Color(0xFF1D4ED8), Color(0xFF4F46E5)];
+            ? const [_kRdAccent, _kRdAccentLight]
+            : const [_kRdAccent, _kRdAccentLight];
 
     return AnimatedBuilder(
       animation: _pulseCtrl,
@@ -755,7 +772,10 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         cur == 'local' ? 'openai' : (cur == 'openai' ? 'hybrid' : 'local');
   }
 
-  Widget _buildSheetHeader({bool compactKb = false}) {
+  Widget _buildSheetHeader({bool compactKb = false, bool isDark = true}) {
+    final titleColor = isDark ? Colors.white : Colors.black87;
+    final subIconColor = isDark ? Colors.white60 : Colors.black54;
+    final handleColor = isDark ? Colors.white24 : Colors.black26;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onVerticalDragEnd: (d) {
@@ -776,7 +796,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 8),
                 decoration: BoxDecoration(
-                  color: const Color(0x6694A3B8),
+                  color: handleColor,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
@@ -793,7 +813,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               color: _ai.hostReady.value
-                                  ? const Color(0xFF22C55E)
+                                  ? const Color(0xFF16A34A)
                                   : const Color(0xFFF59E0B),
                             ),
                           ),
@@ -801,8 +821,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           Text(
                             compactKb ? 'AI 控屏' : 'AI 语音控屏',
                             style: TextStyle(
-                              color: Colors.white,
-                              fontSize: compactKb ? 13 : 14,
+                              color: titleColor,
+                              fontSize: compactKb ? 13 : 14.5,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -812,8 +832,10 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                               _ai.hostReady.value ? '已连接' : '重连',
                               style: TextStyle(
                                 color: _ai.hostReady.value
-                                    ? const Color(0xFF86EFAC)
-                                    : const Color(0xFFFCD34D),
+                                    ? (isDark
+                                        ? const Color(0xFF4ADE80)
+                                        : const Color(0xFF16A34A))
+                                    : const Color(0xFFD97706),
                                 fontSize: 11.5,
                               ),
                             ),
@@ -829,14 +851,15 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: const Color(0x4D38BDF8)),
+                            color: isDark ? _kRdDarkCard : _kRdLightCard,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: _kRdAccent.withOpacity(0.45)),
                           ),
                           child: Text(
                             _brainShortLabel(_ai.brainMode.value),
                             style: const TextStyle(
-                                color: Color(0xFF7DD3FC),
+                                color: _kRdAccent,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w500),
                           ),
@@ -860,7 +883,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           ));
                         },
                         icon: const Icon(Icons.tune_rounded,
-                            size: 18, color: Color(0xFF7DD3FC)),
+                            size: 19, color: _kRdAccent),
                       ),
                     if (!compactKb)
                       IconButton(
@@ -869,8 +892,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                             const BoxConstraints(minWidth: 34, minHeight: 34),
                         tooltip: '清空对话',
                         onPressed: _ai.sendReset,
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            size: 18, color: Color(0xFF94A3B8)),
+                        icon: Icon(Icons.delete_outline_rounded,
+                            size: 19, color: subIconColor),
                       ),
                     IconButton(
                       key: const Key('rdai_close_drawer'),
@@ -879,8 +902,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           const BoxConstraints(minWidth: 32, minHeight: 32),
                       tooltip: '收起',
                       onPressed: _closeDrawer,
-                      icon: const Icon(Icons.keyboard_arrow_down_rounded,
-                          size: 22, color: Colors.white70),
+                      icon: Icon(Icons.keyboard_arrow_down_rounded,
+                          size: 22, color: subIconColor),
                     ),
                   ],
                 )),
@@ -890,7 +913,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     );
   }
 
-  Widget _buildBrainSegmentedControl() {
+  Widget _buildBrainSegmentedControl({bool isDark = true}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Obx(() {
@@ -898,15 +921,16 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         return Container(
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-            color: const Color(0xFF111827),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0x33475569)),
+            color: isDark ? _kRdDarkCard : _kRdLightCard,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: isDark ? Colors.white10 : _kRdLightBorder),
           ),
           child: Row(
             children: [
-              _segmentItem('local', 'Qwen4 本地', mode == 'local'),
-              _segmentItem('openai', 'GPT 云端', mode == 'openai'),
-              _segmentItem('hybrid', '智能混合', mode == 'hybrid'),
+              _segmentItem('local', 'Qwen4 本地', mode == 'local', isDark),
+              _segmentItem('openai', 'GPT 云端', mode == 'openai', isDark),
+              _segmentItem('hybrid', '智能混合', mode == 'hybrid', isDark),
             ],
           ),
         );
@@ -914,7 +938,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     );
   }
 
-  Widget _segmentItem(String value, String label, bool selected) {
+  Widget _segmentItem(String value, String label, bool selected, bool isDark) {
     return Expanded(
       child: GestureDetector(
         onTap: () {
@@ -925,20 +949,19 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
-            gradient: selected
-                ? const LinearGradient(
-                    colors: [Color(0xFF0284C7), Color(0xFF4F46E5)])
-                : null,
-            borderRadius: BorderRadius.circular(11),
+            color: selected ? _kRdAccent : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
           ),
           alignment: Alignment.center,
           child: Text(
             label,
             maxLines: 1,
             style: TextStyle(
-              color: selected ? Colors.white : const Color(0xFF94A3B8),
+              color: selected
+                  ? Colors.white
+                  : (isDark ? Colors.white60 : Colors.black54),
               fontSize: 12,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
         ),
@@ -990,7 +1013,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     });
   }
 
-  Widget _buildClarifyBanner() {
+  Widget _buildClarifyBanner({bool isDark = true}) {
     return Obx(() {
       final c = _ai.pendingClarify.value;
       if (c == null) return const SizedBox.shrink();
@@ -1002,7 +1025,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
       return Container(
         key: const Key('rdai_clarify_banner'),
         width: double.infinity,
-        color: const Color(0xCC1E1B4B),
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEFF6FF),
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1011,15 +1034,15 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
             Row(
               children: [
                 const Icon(Icons.help_outline_rounded,
-                    color: Color(0xFFA5B4FC), size: 16),
+                    color: _kRdAccent, size: 16),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     q,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white,
+                    style: TextStyle(
+                        color: isDark ? Colors.white : Colors.black87,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w500),
                   ),
@@ -1041,14 +1064,16 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 5),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF312E81),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0x80818CF8)),
+                        color: _kRdAccent.withOpacity(isDark ? 0.22 : 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _kRdAccent.withOpacity(0.5)),
                       ),
                       child: Text(
                         opt,
                         style: const TextStyle(
-                            color: Color(0xFFE0E7FF), fontSize: 12),
+                            color: _kRdAccent,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500),
                       ),
                     ),
                   );
@@ -1061,7 +1086,12 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     });
   }
 
-  Widget _buildBody({bool compactKb = false}) {
+  Widget _buildBody({bool compactKb = false, bool isDark = true}) {
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final subColor = isDark ? Colors.white60 : Colors.black54;
+    final chipBg = isDark ? _kRdDarkCard : _kRdLightCard;
+    final chipBorder = isDark ? Colors.white12 : _kRdLightBorder;
+
     return Obx(() {
       if (_ai.feed.isEmpty && !_ai.isRunning.value && !_ai.isSending.value) {
         // When soft keyboard is open, hide quick chips & hint completely so upper desktop stays clear!
@@ -1084,23 +1114,22 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 7),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF172033),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0x4038BDF8)),
+                        color: chipBg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: chipBorder),
                       ),
                       child: Text(
                         q['label']!,
-                        style: const TextStyle(
-                            color: Color(0xFFE2E8F0), fontSize: 12),
+                        style: TextStyle(color: textColor, fontSize: 12),
                       ),
                     ),
                   );
                 }).toList(),
               ),
               const SizedBox(height: 10),
-              const Text(
+              Text(
                 '按住下方「按住 说话」即刻录音，松开发送、上滑取消',
-                style: TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                style: TextStyle(color: subColor, fontSize: 11.5),
               ),
             ],
           ),
@@ -1123,8 +1152,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   height: 12,
                   child: CircularProgressIndicator(
                     strokeWidth: 1.8,
-                    valueColor:
-                        AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                    valueColor: AlwaysStoppedAnimation<Color>(_kRdAccent),
                   ),
                 ),
                 const SizedBox(width: 7),
@@ -1134,8 +1162,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   lastText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style:
-                      const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+                  style: TextStyle(color: textColor, fontSize: 12),
                 ),
               ),
             ],
@@ -1156,6 +1183,20 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 final item = _ai.feed[i];
                 final isUser = item.kind == 'user';
                 final isErr = item.kind == 'error';
+                final bubbleBg = isUser
+                    ? _kRdAccent
+                    : isErr
+                        ? (isDark
+                            ? const Color(0xCC7F1D1D)
+                            : const Color(0xFFFEE2E2))
+                        : chipBg;
+                final bubbleText = isUser
+                    ? Colors.white
+                    : isErr
+                        ? (isDark
+                            ? const Color(0xFFFECACA)
+                            : const Color(0xFFB91C1C))
+                        : textColor;
                 return Align(
                   alignment:
                       isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -1171,16 +1212,12 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
-                        color: isUser
-                            ? const Color(0xFF2563EB)
-                            : isErr
-                                ? const Color(0xCC7F1D1D)
-                                : const Color(0xFF1E293B),
+                        color: bubbleBg,
                         borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(14),
-                          topRight: const Radius.circular(14),
-                          bottomLeft: Radius.circular(isUser ? 14 : 4),
-                          bottomRight: Radius.circular(isUser ? 4 : 14),
+                          topLeft: const Radius.circular(12),
+                          topRight: const Radius.circular(12),
+                          bottomLeft: Radius.circular(isUser ? 12 : 4),
+                          bottomRight: Radius.circular(isUser ? 4 : 12),
                         ),
                       ),
                       child: Column(
@@ -1193,7 +1230,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                               child: Text(
                                 item.tag,
                                 style: const TextStyle(
-                                  color: Color(0xFF7DD3FC),
+                                  color: _kRdAccent,
                                   fontSize: 10,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1207,15 +1244,13 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                                 const Padding(
                                   padding: EdgeInsets.only(right: 4, top: 2),
                                   child: Icon(Icons.mic_rounded,
-                                      size: 13, color: Color(0xFFBAE6FD)),
+                                      size: 13, color: Colors.white70),
                                 ),
                               Flexible(
                                 child: Text(
                                   item.text,
                                   style: TextStyle(
-                                    color: isErr
-                                        ? const Color(0xFFFECACA)
-                                        : Colors.white,
+                                    color: bubbleText,
                                     fontSize: 13,
                                     height: 1.35,
                                   ),
@@ -1241,8 +1276,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                     height: 14,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                      valueColor: AlwaysStoppedAnimation<Color>(_kRdAccent),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1251,8 +1285,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       _ai.statusHint.value,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: Color(0xFF7DD3FC), fontSize: 12.5),
+                      style: const TextStyle(color: _kRdAccent, fontSize: 12.5),
                     ),
                   ),
                 ],
@@ -1263,7 +1296,12 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
     });
   }
 
-  Widget _buildBottomBar({bool compactKb = false}) {
+  Widget _buildBottomBar({bool compactKb = false, bool isDark = true}) {
+    final btnSurface = isDark ? _kRdDarkCard : _kRdLightCard;
+    final btnBorder = isDark ? Colors.white12 : _kRdLightBorder;
+    final iconColor = isDark ? Colors.white70 : Colors.black87;
+    final textColor = isDark ? Colors.white : Colors.black87;
+
     return Padding(
       padding: compactKb
           ? const EdgeInsets.fromLTRB(10, 6, 10, 8)
@@ -1276,55 +1314,42 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         final speaking = _ai.isAiSpeaking.value;
 
         if (!_textInputMode && duplex) {
-          // v2.1 Hands-Free Direct Call Bar (Smart Turn v3.2 + GPU Qwen3-ASR-1.7B + Qwen4-35B + Instant Barge-In)
-          final isOmni = _ai.duplexMode.value == 'duplex';
+          // v2.3 Hands-Free Precision Direct Call Bar (Smart Turn v3.2 + Configured ASR/SenseVoice + Main Brain + Instant Barge-In)
           return Row(
             children: [
-              GestureDetector(
+              Container(
                 key: const Key('rdai_duplex_mode_chip'),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  final next = isOmni ? 'precision' : 'duplex';
-                  _ai.switchDuplexMode(next);
-                  _ai.showNotice(next == 'duplex'
-                      ? '已切至 Omni 音视频快脑'
-                      : '已切至 35B 精准直连（推荐）');
-                },
-                child: Container(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x6622C55E)),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    isOmni ? 'Omni' : '35B直连',
-                    style: const TextStyle(
-                        color: Color(0xFF86EFAC),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600),
-                  ),
+                height: 46,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: btnSurface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: const Color(0xFF16A34A).withOpacity(0.55)),
+                ),
+                alignment: Alignment.center,
+                child: const Text(
+                  '免提直连',
+                  style: TextStyle(
+                      color: Color(0xFF16A34A),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Container(
                   key: const Key('rdai_duplex_active_bar'),
-                  height: 48,
+                  height: 46,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF064E3B), Color(0xFF0F766E)],
-                    ),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFF34D399)),
+                    color: const Color(0xFF16A34A),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Row(
                     children: [
                       const Icon(Icons.graphic_eq_rounded,
-                          color: Color(0xFF6EE7B7), size: 18),
+                          color: Colors.white, size: 18),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -1345,17 +1370,17 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 const SizedBox(width: 8),
                 Material(
                   color: const Color(0xFFD97706),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(10),
                   child: InkWell(
                     key: const Key('rdai_barge_in_btn'),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(10),
                     onTap: () {
                       HapticFeedback.mediumImpact();
                       _ai.bargeInInterrupt();
                     },
                     child: const SizedBox(
                       width: 46,
-                      height: 48,
+                      height: 46,
                       child: Icon(Icons.front_hand_rounded,
                           color: Colors.white, size: 19),
                     ),
@@ -1365,17 +1390,17 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               const SizedBox(width: 8),
               Material(
                 color: const Color(0xFFDC2626),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(10),
                 child: InkWell(
                   key: const Key('rdai_duplex_hangup'),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(10),
                   onTap: () {
                     HapticFeedback.mediumImpact();
                     unawaited(_ai.stopDuplexCall());
                   },
                   child: const SizedBox(
-                    width: 48,
-                    height: 48,
+                    width: 46,
+                    height: 46,
                     child: Icon(Icons.call_end_rounded,
                         color: Colors.white, size: 21),
                   ),
@@ -1386,21 +1411,25 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         }
 
         if (!_textInputMode) {
-          // WeChat-Style Voice-First Bar: 0ms instant push-to-talk via raw Listener + 1-tap Full-Duplex Call!
+          // WeChat-Style Voice-First Bar: 0ms instant push-to-talk via raw Listener + 1-tap Hands-Free Call
           return Row(
             children: [
               Material(
-                color: const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(14),
+                color: btnSurface,
+                borderRadius: BorderRadius.circular(10),
                 child: InkWell(
                   key: const Key('rdai_switch_to_text'),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(10),
                   onTap: _enterTextInputMode,
-                  child: const SizedBox(
+                  child: Container(
                     width: 46,
-                    height: 48,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: btnBorder),
+                    ),
                     child: Icon(Icons.keyboard_alt_outlined,
-                        color: Color(0xFFCBD5E1), size: 21),
+                        color: iconColor, size: 21),
                   ),
                 ),
               ),
@@ -1415,23 +1444,19 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   onPointerCancel: _onPttPointerCancel,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 90),
-                    height: 48,
+                    height: 46,
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: rec
-                            ? (cancel
-                                ? const [Color(0xFF991B1B), Color(0xFF7F1D1D)]
-                                : const [Color(0xFF16A34A), Color(0xFF15803D)])
-                            : const [Color(0xFF1E293B), Color(0xFF283548)],
-                      ),
-                      borderRadius: BorderRadius.circular(14),
+                      color: rec
+                          ? (cancel
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFF16A34A))
+                          : btnSurface,
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: rec
-                            ? (cancel
-                                ? const Color(0xFFFCA5A5)
-                                : const Color(0xFF86EFAC))
-                            : const Color(0x5538BDF8),
-                        width: rec ? 1.5 : 1.0,
+                            ? Colors.transparent
+                            : _kRdAccent.withOpacity(0.55),
+                        width: 1.0,
                       ),
                     ),
                     child: Row(
@@ -1443,7 +1468,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                                   ? Icons.undo_rounded
                                   : Icons.graphic_eq_rounded)
                               : Icons.mic_rounded,
-                          color: rec ? Colors.white : const Color(0xFF7DD3FC),
+                          color: rec ? Colors.white : _kRdAccent,
                           size: 20,
                         ),
                         const SizedBox(width: 7),
@@ -1451,11 +1476,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           rec
                               ? (cancel ? '松开 取消' : '松开 结束')
                               : '按住 说话',
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: rec ? Colors.white : textColor,
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            letterSpacing: 0.5,
+                            letterSpacing: 0.4,
                           ),
                         ),
                       ],
@@ -1465,11 +1490,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               ),
               const SizedBox(width: 8),
               Material(
-                color: run ? const Color(0xFFDC2626) : const Color(0xFF059669),
-                borderRadius: BorderRadius.circular(14),
+                color: run ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+                borderRadius: BorderRadius.circular(10),
                 child: InkWell(
                   key: const Key('rdai_duplex_toggle'),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(10),
                   onTap: () {
                     HapticFeedback.mediumImpact();
                     if (run) {
@@ -1479,8 +1504,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                     }
                   },
                   child: SizedBox(
-                    width: 48,
-                    height: 48,
+                    width: 46,
+                    height: 46,
                     child: Icon(
                       run ? Icons.stop_rounded : Icons.call_rounded,
                       color: Colors.white,
@@ -1496,61 +1521,79 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         // Text Input Mode (clears Android FLAG_ALT_FOCUSABLE_IM via onSoftKeyboardToggle!)
         return Row(
           children: [
-            IconButton(
-              key: const Key('rdai_switch_to_voice'),
-              style: IconButton.styleFrom(
-                backgroundColor: const Color(0xFF1E293B),
-                minimumSize: const Size(44, 46),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
+            Material(
+              color: btnSurface,
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                key: const Key('rdai_switch_to_voice'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _exitTextInputMode(switchToVoice: true),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: btnBorder),
+                  ),
+                  child: const Icon(Icons.mic_rounded,
+                      color: _kRdAccent, size: 21),
+                ),
               ),
-              tooltip: '切换语音',
-              onPressed: () => _exitTextInputMode(switchToVoice: true),
-              icon: const Icon(Icons.mic_rounded,
-                  color: Color(0xFF38BDF8), size: 21),
             ),
             const SizedBox(width: 8),
             Expanded(
               child: SizedBox(
-                height: 46,
+                height: 44,
                 child: TextField(
                   key: const Key('rdai_text_input'),
                   controller: _textCtrl,
                   focusNode: _textFocus,
                   onTap: _ensureTextKeyboardShown,
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  style: TextStyle(color: textColor, fontSize: 14),
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _submitText(),
                   decoration: InputDecoration(
                     hintText: '输入指令给 AI...',
-                    hintStyle: const TextStyle(
-                        color: Color(0xFF64748B), fontSize: 13.5),
+                    hintStyle: TextStyle(
+                        color: isDark ? Colors.white38 : Colors.black38,
+                        fontSize: 13.5),
                     filled: true,
-                    fillColor: const Color(0xFF1E293B),
+                    fillColor: btnSurface,
                     contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: btnBorder),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: btnBorder),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide:
+                          const BorderSide(color: _kRdAccent, width: 1.4),
                     ),
                   ),
                 ),
               ),
             ),
             const SizedBox(width: 8),
-            IconButton(
-              style: IconButton.styleFrom(
-                backgroundColor:
-                    run ? const Color(0xFF991B1B) : const Color(0xFF2563EB),
-                minimumSize: const Size(44, 46),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-              onPressed: run ? _ai.sendStop : _submitText,
-              icon: Icon(
-                run ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-                color: Colors.white,
-                size: 21,
+            Material(
+              color: run ? const Color(0xFFDC2626) : _kRdAccent,
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: run ? _ai.sendStop : _submitText,
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    run ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                    color: Colors.white,
+                    size: 21,
+                  ),
+                ),
               ),
             ),
           ],

@@ -3,8 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../ai_bridge.dart';
 
-/// Unified native AI Model & Engine Settings Sheet shared by BOTH Mobile (via __RDAI__ encrypted
-/// tunnel to controlled host) and Desktop (direct local host). Single Source of Truth = Host PC.
+/// Official RustDesk brand blue (`MyTheme.accent` in `common.dart`), kept local here so
+/// widget tests can run without loading native Rust FFI libraries.
+const Color _kRdAccent = Color(0xFF0071FF);
+const Color _kRdDarkBg = Color(0xFF18191E);
+const Color _kRdDarkCard = Color(0xFF24252B);
+const Color _kRdLightCard = Color(0xFFF4F5F8);
+const Color _kRdLightBorder = Color(0xFFE2E4EA);
+
+/// Unified native AI Model & Engine Settings page/dialog shared by BOTH Mobile (via __RDAI__
+/// encrypted tunnel to the controlled host) and Desktop (direct local host).
+/// Follows upstream RustDesk's native Light/Dark `Theme.of(context)` styling seamlessly.
 class AiSettingsSheet extends StatefulWidget {
   final bool isRemoteClient;
 
@@ -23,25 +32,33 @@ class AiSettingsSheet extends StatefulWidget {
     }
     try {
       if (isRemoteClient) {
-        await showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) => Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(context).viewInsets.bottom,
-            ),
-            child: const AiSettingsSheet(isRemoteClient: true),
+        // Native full-screen Settings route on Mobile — matches RustDesk's own SettingsPage
+        // and gives generous breathing room when the soft keyboard pops up.
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => const AiSettingsSheet(isRemoteClient: true),
           ),
         );
       } else {
+        // Native RustDesk Desktop dialog (matches MyTheme.dialogTheme 18px radius & surfaces).
+        final theme = Theme.of(context);
+        final isDark = theme.brightness == Brightness.dark;
         await showDialog<void>(
           context: context,
-          builder: (_) => const Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: EdgeInsets.all(24),
-            child: SizedBox(
-              width: 560,
+          builder: (_) => Dialog(
+            backgroundColor: isDark ? _kRdDarkBg : Colors.white,
+            elevation: 15,
+            insetPadding: const EdgeInsets.all(24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: isDark ? _kRdDarkCard : _kRdLightBorder,
+                width: 1,
+              ),
+            ),
+            child: const SizedBox(
+              width: 580,
               height: 680,
               child: AiSettingsSheet(isRemoteClient: false),
             ),
@@ -81,12 +98,11 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
 
   bool _loading = true;
   bool _saving = false;
-  bool _asrGpuEnabled = true;
-  bool _maiUiEnabled = true;
   bool _llmKeyConfigured = false;
   bool _asrKeyConfigured = false;
   bool _guiKeyConfigured = false;
   bool _openaiKeyConfigured = false;
+  bool _advancedExpanded = false;
 
   String _loadError = '';
   String _saveMessage = '';
@@ -99,7 +115,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   String _guiTestMsg = '';
   bool? _guiTestOk;
 
-  // Built-in zero-config base status
+  // Read-only runtime summary from host engine
   String _ocrEngine = '-';
   String _asrEngine = '-';
   String _guiEngine = '-';
@@ -107,12 +123,24 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   String _wsSummary = '-';
   bool _llmOnline = false;
 
-  static const List<Map<String, String>> _defaultPresets = [
+  static const List<Map<String, String>> _llmPresets = [
     {'label': '本机 KllmQ', 'url': 'http://127.0.0.1:8731/v1', 'model': 'kllmq-qwen4-35b-a3b'},
     {'label': 'Ollama', 'url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5vl:7b'},
     {'label': 'LM Studio', 'url': 'http://127.0.0.1:1234/v1', 'model': 'qwen2.5-vl-7b-instruct'},
     {'label': '阿里云百炼', 'url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model': 'qwen-vl-max-latest'},
     {'label': 'OpenAI / 中转', 'url': 'https://api.openai.com/v1', 'model': 'gpt-4o'},
+  ];
+
+  static const List<Map<String, String>> _asrPresets = [
+    {'label': '内置纯CPU (留空)', 'url': '', 'model': ''},
+    {'label': '独立 Qwen3-ASR (:8006)', 'url': 'http://127.0.0.1:8006/v1', 'model': 'Qwen3-ASR-1.7B'},
+    {'label': '硅基流动', 'url': 'https://api.siliconflow.cn/v1', 'model': 'FunAudioLLM/SenseVoiceSmall'},
+    {'label': 'OpenAI Whisper', 'url': 'https://api.openai.com/v1', 'model': 'whisper-1'},
+  ];
+
+  static const List<Map<String, String>> _guiPresets = [
+    {'label': '主大脑直连 (留空)', 'url': '', 'model': 'MAI-UI-8B'},
+    {'label': '独立 MAI-UI (:8007)', 'url': 'http://127.0.0.1:8007/v1', 'model': 'MAI-UI-8B'},
   ];
 
   @override
@@ -195,12 +223,10 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     _asrUrlCtrl.text = (cfg['asr_base_url'] ?? '').toString();
     _asrModelCtrl.text = (cfg['asr_model'] ?? '').toString();
     _asrKeyConfigured = cfg['asr_configured'] == true;
-    _asrGpuEnabled = cfg['asr_gpu_enabled'] != false;
 
     _guiUrlCtrl.text = (cfg['gui_base_url'] ?? '').toString();
     _guiModelCtrl.text = (cfg['gui_model'] ?? 'MAI-UI-8B').toString();
     _guiKeyConfigured = cfg['gui_configured'] == true;
-    _maiUiEnabled = cfg['mai_ui_enabled'] != false;
 
     _wsRootsCtrl.text = (cfg['workspace_roots'] ?? '').toString();
     _openaiUrlCtrl.text = (cfg['openai_base_url'] ?? 'https://api.openai.com/v1').toString();
@@ -211,10 +237,10 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       setState(() {
         _llmOnline = llm['online'] == true;
         _ocrEngine = (ocr['engine'] ?? (ocr['online'] == true ? 'RapidOCR 就绪' : '未就绪')).toString();
-        _asrEngine = (asr['engine'] ?? 'SenseVoice-Small (内置)').toString();
-        _guiEngine = (gui['engine'] ?? '主大脑兜底').toString();
+        _asrEngine = (asr['engine'] ?? 'SenseVoice-Small (内置纯CPU)').toString();
+        _guiEngine = (gui['engine'] ?? '未配置外部接口（自动由主大脑看图定位）').toString();
         _turnEngine = (turn['model'] ?? 'Silero VAD + Smart Turn v3.2').toString();
-        _wsSummary = '已索引 ${ws['total_indexed_folders'] ?? 0} 目录 / ${ws['recent_ide_folders'] ?? 0} 最近项目';
+        _wsSummary = '已索引 ${ws['total_indexed_folders'] ?? 0} 目录 · ${ws['recent_ide_folders'] ?? 0} 最近项目';
         _loading = false;
       });
     }
@@ -256,15 +282,16 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       final detail = (res['detail'] ?? (ok ? '连通正常' : '连接失败')).toString();
       if (!mounted) return;
       setState(() {
+        final msg = '${ok ? "✓ " : "✕ "}$detail';
         if (target == 'llm') {
           _llmTestOk = ok;
-          _llmTestMsg = '${ok ? "✓ " : "✕ "}$detail';
+          _llmTestMsg = msg;
         } else if (target == 'asr') {
           _asrTestOk = ok;
-          _asrTestMsg = '${ok ? "✓ " : "✕ "}$detail';
+          _asrTestMsg = msg;
         } else if (target == 'gui') {
           _guiTestOk = ok;
-          _guiTestMsg = '${ok ? "✓ " : "✕ "}$detail';
+          _guiTestMsg = msg;
         }
       });
     } catch (e) {
@@ -295,10 +322,8 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       'local_llm_model': _llmModelCtrl.text.trim(),
       'asr_base_url': _asrUrlCtrl.text.trim(),
       'asr_model': _asrModelCtrl.text.trim(),
-      'asr_gpu_enabled': _asrGpuEnabled,
       'gui_base_url': _guiUrlCtrl.text.trim(),
       'gui_model': _guiModelCtrl.text.trim(),
-      'mai_ui_enabled': _maiUiEnabled,
       'workspace_roots': _wsRootsCtrl.text.trim(),
       'openai_base_url': _openaiUrlCtrl.text.trim(),
       'openai_model': _openaiModelCtrl.text.trim(),
@@ -349,86 +374,99 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final maxH = widget.isRemoteClient
-        ? MediaQuery.of(context).size.height * 0.84
-        : 680.0;
-    return Container(
-      key: const Key('rdai_settings_sheet'),
-      constraints: BoxConstraints(maxHeight: maxH),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0B1220),
-        borderRadius: BorderRadius.vertical(
-          top: const Radius.circular(22),
-          bottom: widget.isRemoteClient ? Radius.zero : const Radius.circular(22),
-        ),
-        border: Border.all(color: const Color(0x4D94A3B8)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildHeader(),
-          const Divider(height: 1, color: Color(0x2694A3B8)),
-          Expanded(
-            child: _loading
-                ? const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(strokeWidth: 2.2),
-                        SizedBox(height: 10),
-                        Text('正在从主机同步 AI 配置...',
-                            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
-                      ],
-                    ),
-                  )
-                : _loadError.isNotEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.cloud_off_rounded,
-                                  color: Color(0xFFF59E0B), size: 36),
-                              const SizedBox(height: 10),
-                              Text(_loadError,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                      color: Color(0xFFFDE68A), fontSize: 13)),
-                              const SizedBox(height: 14),
-                              ElevatedButton.icon(
-                                onPressed: _loadSettings,
-                                icon: const Icon(Icons.refresh_rounded, size: 17),
-                                label: const Text('重试连接'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildBaseCard(),
-                            const SizedBox(height: 12),
-                            _buildPrimaryLlmCard(),
-                            const SizedBox(height: 12),
-                            _buildAdvancedAccordion(),
-                          ],
-                        ),
-                      ),
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? _kRdDarkBg : Colors.white;
+    final cardColor = isDark ? _kRdDarkCard : _kRdLightCard;
+    final borderColor = isDark ? Colors.white12 : _kRdLightBorder;
+    final titleColor = isDark ? Colors.white : Colors.black87;
+    final subColor = isDark ? Colors.white60 : Colors.black54;
+
+    final bodyContent = _buildBodyContent(
+      isDark: isDark,
+      cardColor: cardColor,
+      borderColor: borderColor,
+      titleColor: titleColor,
+      subColor: subColor,
+    );
+
+    if (widget.isRemoteClient) {
+      // Native RustDesk Mobile full-screen Settings Scaffold
+      return Scaffold(
+        key: const Key('rdai_settings_sheet'),
+        backgroundColor: bgColor,
+        appBar: AppBar(
+          elevation: 0,
+          backgroundColor: isDark ? _kRdDarkCard : _kRdAccent,
+          foregroundColor: Colors.white,
+          leading: IconButton(
+            key: const Key('rdai_settings_close'),
+            tooltip: '返回',
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => Navigator.of(context).pop(),
           ),
-          const Divider(height: 1, color: Color(0x2694A3B8)),
-          _buildFooter(),
-        ],
+          title: const Text(
+            'AI 模型配置 · 当前主机',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          actions: [
+            IconButton(
+              tooltip: '刷新状态',
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: _loadSettings,
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(child: bodyContent),
+              Divider(height: 1, color: borderColor),
+              _buildFooter(
+                isDark: isDark,
+                bgColor: bgColor,
+                subColor: subColor,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Native RustDesk Desktop Dialog body
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Material(
+        key: const Key('rdai_settings_sheet'),
+        color: bgColor,
+        child: Column(
+          children: [
+            _buildDesktopHeader(
+              isDark: isDark,
+              titleColor: titleColor,
+              subColor: subColor,
+            ),
+            Divider(height: 1, color: borderColor),
+            Expanded(child: bodyContent),
+            Divider(height: 1, color: borderColor),
+            _buildFooter(
+              isDark: isDark,
+              bgColor: bgColor,
+              subColor: subColor,
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildDesktopHeader({
+    required bool isDark,
+    required Color titleColor,
+    required Color subColor,
+  }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
+      padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
       child: Row(
         children: [
           Container(
@@ -436,24 +474,26 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
             height: 9,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: _llmOnline ? const Color(0xFF22C55E) : const Color(0xFFF59E0B),
+              color: _llmOnline ? const Color(0xFF16A34A) : const Color(0xFFF59E0B),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  widget.isRemoteClient ? 'AI 模型配置 · 当前主机' : '本机 AI 控屏配置',
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600),
+                  '本机 AI 控屏配置',
+                  style: TextStyle(
+                    color: titleColor,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-                const Text(
-                  '配置统一保存于被控电脑，手机与电脑实时一致',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                const SizedBox(height: 2),
+                Text(
+                  '配置统一保存于本机，手机远控连接后实时一致',
+                  style: TextStyle(color: subColor, fontSize: 12),
                 ),
               ],
             ),
@@ -461,322 +501,590 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
           IconButton(
             tooltip: '刷新状态',
             onPressed: _loadSettings,
-            icon: const Icon(Icons.refresh_rounded,
-                color: Color(0xFF94A3B8), size: 20),
+            icon: Icon(Icons.refresh_rounded, color: subColor, size: 20),
           ),
           IconButton(
             key: const Key('rdai_settings_close'),
             tooltip: '关闭',
             onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.close_rounded,
-                color: Colors.white70, size: 22),
+            icon: Icon(Icons.close_rounded, color: subColor, size: 22),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBaseCard() {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF131D31),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0x33475569)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            '内置零配置底座（安装即用 · 0 外部依赖）',
-            style: TextStyle(
-                color: Color(0xFF7DD3FC),
-                fontSize: 12,
-                fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          _kvRow('语调判停', _turnEngine),
-          _kvRow('屏幕 OCR', _ocrEngine),
-          _kvRow('语音识别', _asrEngine),
-          _kvRow('图标定位', _guiEngine),
-          _kvRow('工作区热词', _wsSummary),
-        ],
-      ),
-    );
-  }
+  Widget _buildBodyContent({
+    required bool isDark,
+    required Color cardColor,
+    required Color borderColor,
+    required Color titleColor,
+    required Color subColor,
+  }) {
+    if (_loading) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(
+              strokeWidth: 2.4,
+              valueColor: AlwaysStoppedAnimation<Color>(_kRdAccent),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '正在从主机读取 AI 配置...',
+              style: TextStyle(color: subColor, fontSize: 13),
+            ),
+          ],
+        ),
+      );
+    }
 
-  Widget _kvRow(String label, String val) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 72,
-            child: Text(label,
-                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-          ),
-          Expanded(
-            child: Text(val,
-                style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 12)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPrimaryLlmCard() {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF131D31),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0x4D38BDF8)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    if (_loadError.isNotEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Expanded(
-                child: Text(
-                  '① 主大脑 VLM（必填 · OpenAI 兼容）',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600),
-                ),
+              const Icon(Icons.cloud_off_rounded,
+                  color: Color(0xFFF59E0B), size: 40),
+              const SizedBox(height: 12),
+              Text(
+                _loadError,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: titleColor, fontSize: 13.5),
               ),
-              TextButton(
-                key: const Key('rdai_test_llm_btn'),
-                style: TextButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E293B),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  minimumSize: const Size(0, 30),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _kRdAccent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
                 ),
-                onPressed: () => _runTest('llm'),
-                child: const Text('测试连通',
-                    style: TextStyle(color: Color(0xFF7DD3FC), fontSize: 12)),
+                onPressed: _loadSettings,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('重试连接'),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: _defaultPresets.map((p) {
-              return GestureDetector(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() {
-                    _llmUrlCtrl.text = p['url']!;
-                    _llmModelCtrl.text = p['model']!;
-                    _llmTestOk = null;
-                    _llmTestMsg = '已填入「${p['label']}」模板，点「测试连通」校验';
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0x5538BDF8)),
-                  ),
-                  child: Text(p['label']!,
-                      style: const TextStyle(color: Color(0xFFBAE6FD), fontSize: 11.5)),
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionHeader(
+            '主大脑 VLM（必填 · OpenAI 兼容）',
+            trailing: _buildTestButton(
+              key: const Key('rdai_test_llm_btn'),
+              label: '测试连通',
+              isDark: isDark,
+              onPressed: () => _runTest('llm'),
+            ),
+          ),
+          _buildCard(
+            cardColor: cardColor,
+            borderColor: borderColor,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildPresetRow(
+                  presets: _llmPresets,
+                  currentUrl: _llmUrlCtrl.text.trim(),
+                  isDark: isDark,
+                  onPick: (p) {
+                    setState(() {
+                      _llmUrlCtrl.text = p['url']!;
+                      _llmModelCtrl.text = p['model']!;
+                      _llmTestOk = null;
+                      _llmTestMsg = '已填入「${p['label']}」模板，点击「测试连通」校验';
+                    });
+                  },
                 ),
-              );
-            }).toList(),
+                const SizedBox(height: 12),
+                _buildField(
+                  label: 'Base URL',
+                  ctrl: _llmUrlCtrl,
+                  hint: 'http://127.0.0.1:11434/v1 或云端 /v1',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 10),
+                _buildField(
+                  label: 'API Key（本地服务可留空）',
+                  ctrl: _llmKeyCtrl,
+                  obscure: true,
+                  hint: _llmKeyConfigured ? '已配置（留空保持不变）' : 'sk-...',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 10),
+                _buildField(
+                  label: '模型名称 (Model ID)',
+                  ctrl: _llmModelCtrl,
+                  hint: 'qwen-vl-max-latest / qwen2.5vl:7b',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                if (_llmTestMsg.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _buildStatusText(_llmTestMsg, _llmTestOk, isDark, subColor),
+                ],
+              ],
+            ),
           ),
-          const SizedBox(height: 10),
-          _field('Base URL', _llmUrlCtrl, hint: 'http://127.0.0.1:11434/v1 或云端 /v1'),
-          const SizedBox(height: 8),
-          _field(
-            'API Key（本地 Ollama 可留空）',
-            _llmKeyCtrl,
-            obscure: true,
-            hint: _llmKeyConfigured ? '已配置（留空保持不变）' : 'sk-...',
+
+          const SizedBox(height: 16),
+          _buildSectionHeader(
+            '外部语音与图标定位 API（可选 · 留空使用内置保底）',
           ),
-          const SizedBox(height: 8),
-          _field('模型名称 (Model ID)', _llmModelCtrl, hint: 'qwen-vl-max-latest / qwen2.5vl:7b'),
-          if (_llmTestMsg.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              _llmTestMsg,
-              style: TextStyle(
-                color: _llmTestOk == null
-                    ? const Color(0xFF94A3B8)
-                    : (_llmTestOk! ? const Color(0xFF4ADE80) : const Color(0xFFF87171)),
-                fontSize: 12,
+          _buildCard(
+            cardColor: cardColor,
+            borderColor: borderColor,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1) Optional External High-Precision ASR API
+                _buildSubHeader(
+                  title: '高精度语音识别 ASR',
+                  subtitle: '留空使用内置纯 CPU SenseVoice-Small (0.23B)',
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  trailing: _buildTestButton(
+                    label: '测试语音',
+                    isDark: isDark,
+                    onPressed: () => _runTest('asr'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _buildPresetRow(
+                  presets: _asrPresets,
+                  currentUrl: _asrUrlCtrl.text.trim(),
+                  isDark: isDark,
+                  onPick: (p) {
+                    setState(() {
+                      _asrUrlCtrl.text = p['url']!;
+                      _asrModelCtrl.text = p['model']!;
+                      _asrTestOk = null;
+                      _asrTestMsg = p['url']!.isEmpty
+                          ? '已切换为内置纯 CPU SenseVoice-Small'
+                          : '已填入「${p['label']}」模板';
+                    });
+                  },
+                ),
+                const SizedBox(height: 10),
+                _buildField(
+                  label: 'ASR Base URL（可选）',
+                  ctrl: _asrUrlCtrl,
+                  hint: '留空用内置 CPU；或填 http://127.0.0.1:8006/v1',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 8),
+                _buildField(
+                  label: 'ASR API Key',
+                  ctrl: _asrKeyCtrl,
+                  obscure: true,
+                  hint: _asrKeyConfigured ? '已配置（留空保持不变）' : '本地服务留空或填 sk-...',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 8),
+                _buildField(
+                  label: 'ASR 模型名',
+                  ctrl: _asrModelCtrl,
+                  hint: 'Qwen3-ASR-1.7B / FunAudioLLM/SenseVoiceSmall',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                if (_asrTestMsg.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _buildStatusText(_asrTestMsg, _asrTestOk, isDark, subColor),
+                ],
+
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Divider(height: 1, color: borderColor),
+                ),
+
+                // 2) Optional External GUI Icon Grounding API
+                _buildSubHeader(
+                  title: '无文字图标定位 GUI',
+                  subtitle: '留空自动由主大脑看图定位，不额外拉起本地进程',
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  trailing: _buildTestButton(
+                    label: '测试定位',
+                    isDark: isDark,
+                    onPressed: () => _runTest('gui'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _buildPresetRow(
+                  presets: _guiPresets,
+                  currentUrl: _guiUrlCtrl.text.trim(),
+                  isDark: isDark,
+                  onPick: (p) {
+                    setState(() {
+                      _guiUrlCtrl.text = p['url']!;
+                      _guiModelCtrl.text = p['model']!;
+                      _guiTestOk = null;
+                      _guiTestMsg = p['url']!.isEmpty
+                          ? '已设为留空（由主大脑看图定位）'
+                          : '已填入「${p['label']}」模板';
+                    });
+                  },
+                ),
+                const SizedBox(height: 10),
+                _buildField(
+                  label: 'GUI Base URL（可选）',
+                  ctrl: _guiUrlCtrl,
+                  hint: '留空用主大脑定位；或填 http://127.0.0.1:8007/v1',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 8),
+                _buildField(
+                  label: 'GUI API Key',
+                  ctrl: _guiKeyCtrl,
+                  obscure: true,
+                  hint: _guiKeyConfigured ? '已配置（留空保持不变）' : '本地服务留空或填 sk-...',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                const SizedBox(height: 8),
+                _buildField(
+                  label: 'GUI 模型名',
+                  ctrl: _guiModelCtrl,
+                  hint: 'MAI-UI-8B',
+                  isDark: isDark,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                  borderColor: borderColor,
+                ),
+                if (_guiTestMsg.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _buildStatusText(_guiTestMsg, _guiTestOk, isDark, subColor),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+          // Collapsible Advanced Settings (Workspace roots & Secondary Cloud Brain)
+          _buildCard(
+            cardColor: cardColor,
+            borderColor: borderColor,
+            padding: EdgeInsets.zero,
+            child: Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                initiallyExpanded: _advancedExpanded,
+                onExpansionChanged: (v) => setState(() => _advancedExpanded = v),
+                tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                iconColor: _kRdAccent,
+                collapsedIconColor: subColor,
+                title: Text(
+                  '高级选项（工作区热词 / 备用云端大脑）',
+                  style: TextStyle(
+                    color: titleColor,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '按需配置，留空即可正常工作',
+                  style: TextStyle(color: subColor, fontSize: 11.5),
+                ),
+                children: [
+                  _buildField(
+                    label: '自定义工作区目录（逗号分隔，留空自动发现）',
+                    ctrl: _wsRootsCtrl,
+                    hint: '如 ~/WorkSpace,~/Projects',
+                    isDark: isDark,
+                    titleColor: titleColor,
+                    subColor: subColor,
+                    borderColor: borderColor,
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '备用云端大脑（供抽屉切换 GPT 云端 / 智能混合）',
+                      style: TextStyle(
+                        color: subColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildField(
+                    label: 'OpenAI / 中转 Base URL',
+                    ctrl: _openaiUrlCtrl,
+                    hint: 'https://api.openai.com/v1',
+                    isDark: isDark,
+                    titleColor: titleColor,
+                    subColor: subColor,
+                    borderColor: borderColor,
+                  ),
+                  const SizedBox(height: 8),
+                  _buildField(
+                    label: 'OpenAI / 中转 API Key',
+                    ctrl: _openaiKeyCtrl,
+                    obscure: true,
+                    hint: _openaiKeyConfigured ? '已配置（留空保持不变）' : 'sk-...',
+                    isDark: isDark,
+                    titleColor: titleColor,
+                    subColor: subColor,
+                    borderColor: borderColor,
+                  ),
+                  const SizedBox(height: 8),
+                  _buildField(
+                    label: 'OpenAI 模型名',
+                    ctrl: _openaiModelCtrl,
+                    hint: 'gpt-4o',
+                    isDark: isDark,
+                    titleColor: titleColor,
+                    subColor: subColor,
+                    borderColor: borderColor,
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
+
+          const SizedBox(height: 16),
+          _buildSectionHeader('当前主机运行状态（纯 CPU 底座 · 零自动拉起）'),
+          _buildCard(
+            cardColor: cardColor,
+            borderColor: borderColor,
+            child: Column(
+              children: [
+                _kvRow('主大脑状态', _llmOnline ? '在线' : '未连通',
+                    titleColor: titleColor,
+                    subColor: subColor,
+                    valueColor: _llmOnline
+                        ? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A))
+                        : const Color(0xFFD97706)),
+                _kvRow('语调判停', _turnEngine, titleColor: titleColor, subColor: subColor),
+                _kvRow('屏幕 OCR', _ocrEngine, titleColor: titleColor, subColor: subColor),
+                _kvRow('语音识别', _asrEngine, titleColor: titleColor, subColor: subColor),
+                _kvRow('图标定位', _guiEngine, titleColor: titleColor, subColor: subColor),
+                _kvRow('工作区索引', _wsSummary, titleColor: titleColor, subColor: subColor),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildAdvancedAccordion() {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF131D31),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0x33475569)),
-      ),
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-          iconColor: const Color(0xFF7DD3FC),
-          collapsedIconColor: const Color(0xFF94A3B8),
-          title: const Text(
-            '② 可选增强接口（高精度 ASR / 图标 GUI / 工作区）',
-            style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 12.5, fontWeight: FontWeight.w600),
-          ),
-          subtitle: const Text(
-            '留空即自动使用本机 GPU 或内置纯 CPU 兜底',
-            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-          ),
-          children: [
-            _subHead('高精度语音识别 ASR', () => _runTest('asr'), '测试语音'),
-            _field('外部 ASR Base URL（可选）', _asrUrlCtrl, hint: '留空自动降级；如 https://api.siliconflow.cn/v1'),
-            const SizedBox(height: 6),
-            _field('ASR API Key', _asrKeyCtrl, obscure: true, hint: _asrKeyConfigured ? '已配置（留空保持不变）' : '留空或 sk-...'),
-            const SizedBox(height: 6),
-            _field('ASR 模型名', _asrModelCtrl, hint: 'FunAudioLLM/SenseVoiceSmall / whisper-1'),
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text('优先使用本机 GPU Qwen3-ASR-1.7B',
-                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12)),
-              value: _asrGpuEnabled,
-              onChanged: (v) => setState(() => _asrGpuEnabled = v),
-            ),
-            if (_asrTestMsg.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    _asrTestMsg,
-                    style: TextStyle(
-                      color: _asrTestOk == null
-                          ? const Color(0xFF94A3B8)
-                          : (_asrTestOk! ? const Color(0xFF4ADE80) : const Color(0xFFF87171)),
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
+  Widget _buildSectionHeader(String title, {Widget? trailing}) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(
+                color: _kRdAccent,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
               ),
-            const Divider(color: Color(0x2694A3B8)),
-            _subHead('无文字图标定位 GUI', () => _runTest('gui'), '测试定位'),
-            _field('外部 GUI Base URL（可选）', _guiUrlCtrl, hint: '留空自动用本机 MAI-UI 或主大脑'),
-            const SizedBox(height: 6),
-            _field('GUI API Key', _guiKeyCtrl, obscure: true, hint: _guiKeyConfigured ? '已配置（留空保持不变）' : '留空或 sk-...'),
-            const SizedBox(height: 6),
-            _field('GUI 模型名', _guiModelCtrl, hint: 'MAI-UI-8B'),
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text('允许按需启停本机 MAI-UI-8B',
-                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12)),
-              value: _maiUiEnabled,
-              onChanged: (v) => setState(() => _maiUiEnabled = v),
             ),
-            if (_guiTestMsg.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    _guiTestMsg,
-                    style: TextStyle(
-                      color: _guiTestOk == null
-                          ? const Color(0xFF94A3B8)
-                          : (_guiTestOk! ? const Color(0xFF4ADE80) : const Color(0xFFF87171)),
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
-              ),
-            const Divider(color: Color(0x2694A3B8)),
-            _field('自定义工作区目录（逗号分隔，留空自动发现）', _wsRootsCtrl, hint: '如 ~/WorkSpace,~/Projects'),
-            const SizedBox(height: 10),
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('备用云端大脑（供抽屉切 GPT 云端 / 智能混合）',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5, fontWeight: FontWeight.w600)),
-            ),
-            const SizedBox(height: 6),
-            _field('OpenAI / 中转 Base URL', _openaiUrlCtrl, hint: 'https://api.openai.com/v1'),
-            const SizedBox(height: 6),
-            _field('OpenAI / 中转 Key', _openaiKeyCtrl, obscure: true, hint: _openaiKeyConfigured ? '已配置（留空保持不变）' : 'sk-...'),
-            const SizedBox(height: 6),
-            _field('OpenAI 模型名', _openaiModelCtrl, hint: 'gpt-4o'),
-          ],
-        ),
+          ),
+          if (trailing != null) trailing,
+        ],
       ),
     );
   }
 
-  Widget _subHead(String title, VoidCallback onTest, String btnText) {
+  Widget _buildSubHeader({
+    required String title,
+    required String subtitle,
+    required Color titleColor,
+    required Color subColor,
+    Widget? trailing,
+  }) {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
-          child: Text(title,
-              style: const TextStyle(
-                  color: Color(0xFFE2E8F0),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600)),
-        ),
-        TextButton(
-          style: TextButton.styleFrom(
-            backgroundColor: const Color(0xFF1E293B),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            minimumSize: const Size(0, 26),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  color: titleColor,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(color: subColor, fontSize: 11.5),
+              ),
+            ],
           ),
-          onPressed: onTest,
-          child: Text(btnText,
-              style: const TextStyle(color: Color(0xFF7DD3FC), fontSize: 11.5)),
         ),
+        if (trailing != null) trailing,
       ],
     );
   }
 
-  Widget _field(
-    String label,
-    TextEditingController ctrl, {
+  Widget _buildCard({
+    required Color cardColor,
+    required Color borderColor,
+    required Widget child,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(14),
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildTestButton({
+    Key? key,
+    required String label,
+    required bool isDark,
+    required VoidCallback onPressed,
+  }) {
+    return OutlinedButton(
+      key: key,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: _kRdAccent,
+        backgroundColor: isDark ? _kRdDarkBg : Colors.white,
+        side: BorderSide(color: _kRdAccent.withOpacity(0.55)),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        minimumSize: const Size(0, 30),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+      onPressed: onPressed,
+      child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+    );
+  }
+
+  Widget _buildPresetRow({
+    required List<Map<String, String>> presets,
+    required String currentUrl,
+    required bool isDark,
+    required void Function(Map<String, String>) onPick,
+  }) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: presets.map((p) {
+        final selected = currentUrl == p['url'];
+        return InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onPick(p);
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: selected
+                  ? _kRdAccent.withOpacity(isDark ? 0.24 : 0.12)
+                  : (isDark ? _kRdDarkBg : Colors.white),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected
+                    ? _kRdAccent
+                    : (isDark ? Colors.white12 : _kRdLightBorder),
+              ),
+            ),
+            child: Text(
+              p['label']!,
+              style: TextStyle(
+                color: selected
+                    ? _kRdAccent
+                    : (isDark ? Colors.white70 : Colors.black87),
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildField({
+    required String label,
+    required TextEditingController ctrl,
+    required bool isDark,
+    required Color titleColor,
+    required Color subColor,
+    required Color borderColor,
     String hint = '',
     bool obscure = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5)),
+        Text(label, style: TextStyle(color: subColor, fontSize: 12)),
         const SizedBox(height: 4),
         TextField(
           controller: ctrl,
           obscureText: obscure,
-          style: const TextStyle(color: Colors.white, fontSize: 13),
+          style: TextStyle(color: titleColor, fontSize: 13.5),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+            hintStyle: TextStyle(
+              color: isDark ? Colors.white38 : Colors.black38,
+              fontSize: 12.5,
+            ),
             filled: true,
-            fillColor: const Color(0xFF070B14),
+            fillColor: isDark ? _kRdDarkBg : Colors.white,
             isDense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: Color(0x3394A3B8)),
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: borderColor),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: Color(0x3394A3B8)),
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: borderColor),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: Color(0xFF38BDF8)),
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: _kRdAccent, width: 1.4),
             ),
           ),
         ),
@@ -784,34 +1092,99 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     );
   }
 
-  Widget _buildFooter() {
+  Widget _buildStatusText(
+      String msg, bool? ok, bool isDark, Color neutralColor) {
+    final color = ok == null
+        ? neutralColor
+        : (ok
+            ? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A))
+            : (isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626)));
+    return Text(msg, style: TextStyle(color: color, fontSize: 12));
+  }
+
+  Widget _kvRow(
+    String label,
+    String val, {
+    required Color titleColor,
+    required Color subColor,
+    Color? valueColor,
+  }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      padding: const EdgeInsets.symmetric(vertical: 3.5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 78,
+            child: Text(label, style: TextStyle(color: subColor, fontSize: 12.5)),
+          ),
+          Expanded(
+            child: Text(
+              val,
+              style: TextStyle(
+                color: valueColor ?? titleColor,
+                fontSize: 12.5,
+                fontWeight: valueColor != null ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFooter({
+    required bool isDark,
+    required Color bgColor,
+    required Color subColor,
+  }) {
+    final okColor = isDark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A);
+    final errColor = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    return Container(
+      color: bgColor,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
       child: Row(
         children: [
           Expanded(
             child: Text(
-              _saveMessage,
+              _saveMessage.isNotEmpty
+                  ? _saveMessage
+                  : '保存后实时同步到被控电脑，无需重启',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: _saveOk ? const Color(0xFF4ADE80) : const Color(0xFFF87171),
+                color: _saveMessage.isEmpty
+                    ? subColor
+                    : (_saveOk ? okColor : errColor),
                 fontSize: 12,
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           ElevatedButton(
             key: const Key('rdai_settings_save'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2563EB),
+              backgroundColor: _kRdAccent,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
             ),
-            onPressed: (_loading || _saving || _loadError.isNotEmpty) ? null : _saveSettings,
-            child: Text(_saving ? '保存中...' : '保存并生效',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            onPressed: (_loading || _saving) ? null : _saveSettings,
+            child: _saving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                : const Text(
+                    '保存并生效',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
           ),
         ],
       ),

@@ -81,15 +81,18 @@ async def test_l5_2_five_turn_barge_in_soak():
 
 
 async def test_l5_3_clean_process_check(client: httpx.AsyncClient):
-    await client.post(f"{BASE}/api/v2/model/minicpm_omni/stop")
-    await client.post(f"{BASE}/api/v2/model/mai_ui/stop")
     st = (await client.get(f"{BASE}/api/v2/status")).json()
-    assert st["models"]["minicpm_omni"]["state"] == "stopped"
-    assert st["models"]["mai_ui"]["state"] == "stopped"
-    # Verify no stray llama-omni-server or mai-ui llama-server child remains
+    assert st["architecture"] == "external_api_plus_cpu_base", st
+    # Verify recommend-hub.service owns ZERO child llama-server / llama-omni-server processes!
+    cg = subprocess.run(
+        ["systemctl", "--user", "status", "recommend-hub.service", "--no-pager"],
+        capture_output=True,
+        text=True,
+    )
+    assert "llama-server" not in cg.stdout and "llama-omni-server" not in cg.stdout, cg.stdout
     out = subprocess.run(["pgrep", "-f", "llama-omni-server|MAI-UI-8B"], capture_output=True, text=True)
     assert out.returncode != 0, f"Stray model process still running: {out.stdout}"
-    print("[PASS] L5-3 Clean GPU lifecycle verified: 0 stray llama-omni-server/MAI-UI processes")
+    print("[PASS] L5-3 Pure external-API isolation verified: recommend-hub owns 0 GPU child processes")
 
 
 async def main():

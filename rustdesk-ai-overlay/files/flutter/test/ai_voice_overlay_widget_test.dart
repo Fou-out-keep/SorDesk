@@ -202,19 +202,13 @@ void main() {
     ai.isRunning.value = false;
     await tester.pump();
 
-    // 8. Test v2.1 Hands-Free 35B Direct Call start -> '35B直连' chip -> mode toggle -> barge-in -> hangup!
+    // 8. Test v2.3 Hands-Free Precision Direct Call start -> '免提直连' badge -> barge-in -> hangup!
     await tester.tap(find.byKey(const Key('rdai_duplex_toggle')));
     await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const Key('rdai_duplex_active_bar')), findsOneWidget);
-    expect(find.text('35B直连'), findsOneWidget);
+    expect(find.text('免提直连'), findsOneWidget);
     expect(find.text('免提中 · 直接说话'), findsOneWidget);
     expect(sent.any((m) => m.contains('"op":"stream_start"') && m.contains('"mode":"precision"')), isTrue);
-    await tester.tap(find.byKey(const Key('rdai_duplex_mode_chip')));
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(find.text('Omni'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('rdai_duplex_mode_chip')));
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(find.text('35B直连'), findsOneWidget);
     ai.isRunning.value = true;
     await tester.pump();
     await tester.tap(find.byKey(const Key('rdai_barge_in_btn')));
@@ -236,9 +230,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     expect(ai.feed.length, equals(beforeLen + 1));
 
-    // 10. Test v2.2 native AI Settings Sheet via __RDAI__ encrypted RPC + soft-keyboard unlock/relock!
+    // 10. Test v2.3 native RustDesk full-screen AI Settings route via __RDAI__ encrypted RPC + zero auto-spawn toggles!
     await tester.tap(find.byKey(const Key('rdai_open_settings')));
-    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 350));
     expect(kbStates.last, isTrue);
     final getReqRaw = sent.lastWhere((m) => m.contains('"op":"get_settings"'));
     final getReqId = RegExp(r'"req_id":"([^"]+)"').firstMatch(getReqRaw)!.group(1)!;
@@ -246,13 +240,16 @@ void main() {
       id: 1,
       isClientMode: true,
       text:
-          '__RDAI_EVT__:{"type":"settings_data","req_id":"$getReqId","ok":true,"config":{"local_llm_base_url":"http://127.0.0.1:8731/v1","local_llm_model":"kllmq-qwen4-35b-a3b","local_llm_configured":true},"local_llm":{"online":true},"local_ocr":{"online":true,"engine":"RapidOCR PP-OCRv4 (内置纯CPU)"},"asr":{"engine":"qwen3-asr-1.7b (GPU)"},"gui_grounder":{"engine":"MAI-UI-8B (按需)"},"workspace":{"total_indexed_folders":258,"recent_ide_folders":10}}',
+          '__RDAI_EVT__:{"type":"settings_data","req_id":"$getReqId","ok":true,"config":{"local_llm_base_url":"http://127.0.0.1:8731/v1","local_llm_model":"kllmq-qwen4-35b-a3b","local_llm_configured":true,"asr_base_url":"http://127.0.0.1:8006/v1","asr_model":"Qwen3-ASR-1.7B"},"local_llm":{"online":true},"local_ocr":{"online":true,"engine":"RapidOCR PP-OCRv4 (内置纯CPU)"},"asr":{"engine":"Qwen3-ASR-1.7B (外部语音 API)"},"gui_grounder":{"engine":"未配置外部接口（自动由主大脑看图定位）"},"workspace":{"total_indexed_folders":258,"recent_ide_folders":10}}',
       sendReply: (_) {},
     );
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const Key('rdai_settings_sheet')), findsOneWidget);
     expect(find.text('AI 模型配置 · 当前主机'), findsOneWidget);
-    expect(find.text('RapidOCR PP-OCRv4 (内置纯CPU)'), findsOneWidget);
+    expect(find.text('主大脑 VLM（必填 · OpenAI 兼容）'), findsOneWidget);
+    expect(find.text('外部语音与图标定位 API（可选 · 留空使用内置保底）'), findsOneWidget);
+    expect(find.textContaining('允许按需启停'), findsNothing);
+    expect(find.textContaining('优先使用本机 GPU'), findsNothing);
 
     await tester.tap(find.byKey(const Key('rdai_test_llm_btn')));
     await tester.pump(const Duration(milliseconds: 80));
@@ -270,7 +267,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('rdai_settings_close')));
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 120));
     expect(kbStates.last, isFalse);
 
     // Drain any toast notice timer cleanly

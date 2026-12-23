@@ -13,8 +13,7 @@ from typing import Any
 import httpx
 from PIL import Image
 
-from .config import MODELS_DIR, config
-from .model_manager import find_llama_server_bin, model_manager
+from .config import config
 
 logger = logging.getLogger("recommend.grounder")
 
@@ -123,12 +122,11 @@ def _encode_jpeg(img: Image.Image, max_width: int = 1280, quality: int = 84) -> 
 
 class GuiGrounder:
     """
-    Pluggable high-precision GUI icon & small-target locator (Recommend v2.2):
+    Recommend v2.3 Pure External-API GUI Icon Grounder (Zero Background GPU Process Spawning!):
       1. If external `config.gui_base_url` is configured -> calls OpenAI-compatible vision endpoint
-         (cloud or remote MAI-UI / UI-TARS, 0 local GPU required!).
-      2. Else if local `MAI-UI-8B` weights exist & `config.mai_ui_enabled` -> on-demand local Vulkan :8007.
-      3. Else -> cleanly reports unavailable so Main Brain VLM uses its own vision coordinates directly.
-    Supports 2-stage Zoom-In refinement for dense desktop toolbars.
+         (self-hosted or cloud MAI-UI-8B / UI-TARS, with 2-stage Zoom-In refinement).
+      2. If `config.gui_base_url` is left blank -> reports unavailable so the Primary VLM Brain
+         uses its own vision coordinates directly.
     """
 
     def __init__(self) -> None:
@@ -145,35 +143,23 @@ class GuiGrounder:
             self._http_cloud = httpx.AsyncClient(timeout=45.0, trust_env=False, proxy=proxy)
         return self._http_cloud
 
-    def _local_weights_ready(self) -> bool:
-        mdir = MODELS_DIR / "mai-ui-8b"
-        has_model = (mdir / "MAI-UI-8B.Q4_K_M.gguf").is_file()
-        has_mmproj = (mdir / "MAI-UI-8B.mmproj-Q8_0.gguf").is_file() or (mdir / "MAI-UI-8B.mmproj-f16.gguf").is_file()
-        return has_model and has_mmproj and (find_llama_server_bin() is not None)
-
     def is_available(self) -> bool:
-        if (config.gui_base_url or "").strip():
-            return True
-        return bool(config.mai_ui_enabled and self._local_weights_ready())
+        return bool((config.gui_base_url or "").strip())
 
     def status(self) -> dict[str, Any]:
         ext_url = (config.gui_base_url or "").strip()
-        local_ok = self._local_weights_ready()
         if ext_url:
             mode = "external"
-            engine = f"{config.gui_model or 'MAI-UI-8B'} (外部接口)"
-        elif config.mai_ui_enabled and local_ok:
-            mode = "local_mai_ui"
-            engine = "MAI-UI-8B (本机按需 GPU)"
+            engine = f"{config.gui_model or 'MAI-UI-8B'} (外部定位 API)"
         else:
             mode = "main_brain_fallback"
-            engine = "未单独配置（自动由主大脑看图定位）"
+            engine = "未配置外部接口（自动由主大脑看图定位）"
         return {
-            "available": self.is_available(),
+            "available": bool(ext_url),
             "mode": mode,
             "engine": engine,
             "external_configured": bool(ext_url),
-            "local_weights_ready": local_ok,
+            "external_base_url": ext_url,
             "model": config.gui_model or "MAI-UI-8B",
         }
 
@@ -222,25 +208,15 @@ class GuiGrounder:
         zoom_in: bool = True,
         zoom_crop_ratio: float = 0.42,
     ) -> dict[str, Any]:
-        """
-        Locate `target_desc` on `screenshot_jpeg` via external GUI URL or on-demand local MAI-UI-8B.
-        """
+        """Locate `target_desc` on `screenshot_jpeg` via configured external GUI grounding API."""
         t0 = time.time()
         ext_url = (config.gui_base_url or "").strip()
-        if ext_url:
-            endpoint_url = _chat_completions_url(ext_url)
-            api_key = config.gui_api_key
-            model_name = config.gui_model or "MAI-UI-8B"
-            using_local = False
-        elif config.mai_ui_enabled and self._local_weights_ready():
-            base_url = await model_manager.ensure_started("mai_ui")
-            model_manager.touch("mai_ui")
-            endpoint_url = _chat_completions_url(base_url)
-            api_key = ""
-            model_name = "MAI-UI-8B"
-            using_local = True
-        else:
-            raise RuntimeError("未配置外部图标定位接口且本机未安装 MAI-UI-8B，请改用主大脑视觉坐标")
+        if not ext_url:
+            raise RuntimeError("未配置外部图标定位 API，请改用主大脑视觉坐标")
+
+        endpoint_url = _chat_completions_url(ext_url)
+        api_key = config.gui_api_key
+        model_name = config.gui_model or "MAI-UI-8B"
 
         with Image.open(io.BytesIO(screenshot_jpeg)) as full_img:
             orig_w, orig_h = full_img.size
@@ -270,8 +246,6 @@ class GuiGrounder:
                 except Exception as exc:
                     logger.warning("GUI zoom-in refinement skipped: %s", exc)
 
-        if using_local:
-            model_manager.touch("mai_ui")
         elapsed_ms = int((time.time() - t0) * 1000)
         return {
             "nx": round(final_nx, 4),

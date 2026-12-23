@@ -1307,11 +1307,9 @@
     if ($("setAsrUrl")) $("setAsrUrl").value = cfg.asr_base_url || "";
     if ($("setAsrModel")) $("setAsrModel").value = cfg.asr_model || "";
     if ($("setAsrKey")) $("setAsrKey").placeholder = cfg.asr_configured ? "已配置（留空保持不变）" : "留空或 sk-...";
-    if ($("setAsrGpu")) $("setAsrGpu").checked = cfg.asr_gpu_enabled !== false;
     if ($("setGuiUrl")) $("setGuiUrl").value = cfg.gui_base_url || "";
     if ($("setGuiModel")) $("setGuiModel").value = cfg.gui_model || "MAI-UI-8B";
     if ($("setGuiKey")) $("setGuiKey").placeholder = cfg.gui_configured ? "已配置（留空保持不变）" : "留空或 sk-...";
-    if ($("setMaiUi")) $("setMaiUi").checked = cfg.mai_ui_enabled !== false;
     if ($("setWorkspaceRoots")) $("setWorkspaceRoots").value = cfg.workspace_roots || "";
     $("setOpenaiBase").value = cfg.openai_base_url || "https://api.openai.com/v1";
     $("setOpenaiModel").value = cfg.openai_model || "gpt-4o";
@@ -1496,10 +1494,8 @@
         local_llm_model: $("setLocalModel").value.trim(),
         asr_base_url: $("setAsrUrl") ? $("setAsrUrl").value.trim() : "",
         asr_model: $("setAsrModel") ? $("setAsrModel").value.trim() : "",
-        asr_gpu_enabled: $("setAsrGpu") ? $("setAsrGpu").checked : true,
         gui_base_url: $("setGuiUrl") ? $("setGuiUrl").value.trim() : "",
         gui_model: $("setGuiModel") ? $("setGuiModel").value.trim() : "MAI-UI-8B",
-        mai_ui_enabled: $("setMaiUi") ? $("setMaiUi").checked : true,
         workspace_roots: $("setWorkspaceRoots") ? $("setWorkspaceRoots").value.trim() : "",
         openai_base_url: $("setOpenaiBase").value.trim(),
         openai_model: $("setOpenaiModel").value.trim(),

@@ -45,26 +45,33 @@ class AppConfig:
         self.host: str = get("HOST", "0.0.0.0")
         self.port: int = int(get("PORT", "8770"))
 
+        # Legacy browser Web UI is OFF by default in v2.3+ (use native RustDesk AI client!)
+        self.enable_web_ui: bool = get("ENABLE_WEB_UI", "false").lower() in ("1", "true", "yes")
+
+        # 1. Primary Vision-Language Brain (OpenAI-compatible URL + Key + Model)
         self.local_llm_base_url: str = get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8731/v1").rstrip("/")
         self.local_llm_api_key: str = get("LOCAL_LLM_API_KEY", "")
         self.local_llm_model: str = get("LOCAL_LLM_MODEL", "kllmq-qwen4-35b-a3b")
+
+        # 2. Optional External High-Precision ASR API (blank = built-in CPU SenseVoice-Small 0.23B)
+        # Never spawns or kills local GPU processes; connect to any local/remote OpenAI-compatible ASR API!
+        self.asr_base_url: str = get("ASR_BASE_URL", "").rstrip("/")
+        self.asr_api_key: str = get("ASR_API_KEY", "")
+        self.asr_model: str = get("ASR_MODEL", "")
+        self.asr_protocol: str = get("ASR_PROTOCOL", "auto")  # auto | openai_audio | chat_audio
+        self.asr_language: str = get("ASR_LANGUAGE", "zh")
+
+        # 3. Optional External GUI Icon Grounding API (blank = Main Brain VLM coordinates directly)
+        # Never spawns or kills local GPU processes!
+        self.gui_base_url: str = get("GUI_BASE_URL", "").rstrip("/")
+        self.gui_api_key: str = get("GUI_API_KEY", "")
+        self.gui_model: str = get("GUI_MODEL", "MAI-UI-8B")
 
         # Built-in RapidOCR (auto-fallback, zero KllmQ dependency) + optional external sidecar URL
         self.ocr_mode: str = get("OCR_MODE", "auto")  # auto | builtin | external
         self.local_ocr_url: str = get("LOCAL_OCR_URL", "http://127.0.0.1:8002").rstrip("/")
 
-        # Optional pluggable high-precision ASR endpoint (blank = local GPU 1.7B -> built-in CPU SenseVoice)
-        self.asr_base_url: str = get("ASR_BASE_URL", "").rstrip("/")
-        self.asr_api_key: str = get("ASR_API_KEY", "")
-        self.asr_model: str = get("ASR_MODEL", "")
-        self.asr_protocol: str = get("ASR_PROTOCOL", "auto")  # auto | openai_audio | chat_audio
-
-        # Optional pluggable GUI icon grounding VLM endpoint (blank = local on-demand MAI-UI-8B -> main brain)
-        self.gui_base_url: str = get("GUI_BASE_URL", "").rstrip("/")
-        self.gui_api_key: str = get("GUI_API_KEY", "")
-        self.gui_model: str = get("GUI_MODEL", "MAI-UI-8B")
-
-        # OpenAI official or relay endpoint
+        # Secondary Cloud Brain (OpenAI official or relay endpoint)
         self.openai_base_url: str = get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
         self.openai_api_key: str = get("OPENAI_API_KEY", "")
         self.openai_model: str = get("OPENAI_MODEL", "gpt-4o")
@@ -79,17 +86,11 @@ class AppConfig:
             "FREEFALL_BIN",
             str(ROOT_DIR / "tools" / "freefall" / "Freefall-linux-x86_64.AppImage"),
         )
-
-        self.asr_engine: str = get("ASR_ENGINE", "qwen3-asr-1.7b")
-        self.asr_language: str = get("ASR_LANGUAGE", "zh")
-        self.asr_gpu_enabled: bool = get("ASR_GPU_ENABLED", "true").lower() in ("1", "true", "yes")
-        self.asr_gpu_port: int = int(get("ASR_GPU_PORT", "8006"))
         self.workspace_roots: str = get("WORKSPACE_ROOTS", "")
 
-        # Recommend v2.1 hands-free precision & dual-brain controls (100% local by default, TTS off)
-        self.omni_front_mode: str = get("OMNI_FRONT_MODE", "precision")  # precision | duplex | modular | cloud_realtime
+        # Hands-free voice controls (v2.3: pure precision direct mode, TTS off by default)
+        self.omni_front_mode: str = get("OMNI_FRONT_MODE", "precision")
         self.short_thinking_enabled: bool = get("SHORT_THINKING_ENABLED", "true").lower() in ("1", "true", "yes")
-        self.mai_ui_enabled: bool = get("MAI_UI_ENABLED", "true").lower() in ("1", "true", "yes")
         self.tts_enabled: bool = get("TTS_ENABLED", "false").lower() in ("1", "true", "yes")
         self.cloud_realtime_enabled: bool = get("CLOUD_REALTIME_ENABLED", "false").lower() in ("1", "true", "yes")
 
@@ -136,8 +137,6 @@ class AppConfig:
             "default_brain_mode",
             "chrome_cdp_url",
             "asr_language",
-            "asr_gpu_enabled",
-            "mai_ui_enabled",
             "workspace_roots",
             "omni_front_mode",
             "tts_enabled",
@@ -148,7 +147,7 @@ class AppConfig:
                 val = data[field]
                 if field in ("stream_fps", "stream_quality"):
                     val = int(val)
-                elif field in ("asr_gpu_enabled", "mai_ui_enabled", "tts_enabled"):
+                elif field == "tts_enabled":
                     val = bool(val) if isinstance(val, bool) else str(val).lower() in ("1", "true", "yes")
                 setattr(self, field, val)
 
@@ -174,8 +173,6 @@ class AppConfig:
             "default_brain_mode",
             "chrome_cdp_url",
             "asr_language",
-            "asr_gpu_enabled",
-            "mai_ui_enabled",
             "workspace_roots",
             "omni_front_mode",
             "tts_enabled",
@@ -196,7 +193,7 @@ class AppConfig:
                 v = max(2, min(30, int(v)))
             elif k == "stream_quality":
                 v = max(30, min(95, int(v)))
-            elif k in ("asr_gpu_enabled", "mai_ui_enabled", "tts_enabled"):
+            elif k == "tts_enabled":
                 v = bool(v) if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
             elif isinstance(v, str):
                 v = v.strip()
@@ -204,6 +201,10 @@ class AppConfig:
                     v = v.rstrip("/")
             setattr(self, k, v)
             existing[k] = v
+
+        # Clean out legacy v2.2 auto-spawn keys if present
+        existing.pop("asr_gpu_enabled", None)
+        existing.pop("mai_ui_enabled", None)
 
         SETTINGS_JSON_PATH.write_text(
             json.dumps(existing, ensure_ascii=False, indent=2) + "\n",
@@ -215,6 +216,7 @@ class AppConfig:
         return {
             "host": self.host,
             "port": self.port,
+            "enable_web_ui": self.enable_web_ui,
             "local_llm_base_url": self.local_llm_base_url,
             "local_llm_configured": bool(self.local_llm_api_key),
             "local_llm_model": self.local_llm_model,
@@ -227,7 +229,6 @@ class AppConfig:
             "gui_base_url": self.gui_base_url,
             "gui_configured": bool(self.gui_api_key),
             "gui_model": self.gui_model,
-            "mai_ui_enabled": self.mai_ui_enabled,
             "openai_base_url": self.openai_base_url,
             "openai_configured": bool(self.openai_api_key),
             "openai_model": self.openai_model,
@@ -236,9 +237,7 @@ class AppConfig:
             "default_brain_mode": self.default_brain_mode,
             "chrome_cdp_url": self.chrome_cdp_url,
             "freefall_available": Path(self.freefall_bin).exists(),
-            "asr_engine": self.asr_engine,
             "asr_language": self.asr_language,
-            "asr_gpu_enabled": self.asr_gpu_enabled,
             "workspace_roots": self.workspace_roots,
             "omni_front_mode": self.omni_front_mode,
             "tts_enabled": self.tts_enabled,

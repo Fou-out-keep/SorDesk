@@ -44,11 +44,20 @@ void main() {
     expect(pong['hub_ok'], isTrue);
     expect(ai.hostReady.value, isTrue);
 
-    // 2. Test chunked voice upload -> KllmQ Qwen3-ASR-0.6B-int8
-    final wavFile = File(
-        '/home/cheng/WorkSpace/engine/kllmq/models/qwen3-asr-0.6b/test_wavs/cantonese.wav');
-    expect(wavFile.existsSync(), isTrue);
-    final bytes = wavFile.readAsBytesSync();
+    // 2. Test chunked voice upload (uses TEST_WAV_PATH env var if provided, else minimal valid 16kHz WAV)
+    final envWav = Platform.environment['TEST_WAV_PATH'] ?? '';
+    final bytes = (envWav.isNotEmpty && File(envWav).existsSync())
+        ? File(envWav).readAsBytesSync()
+        : Uint8List.fromList([
+            ...utf8.encode('RIFF'),
+            0x24, 0x08, 0x00, 0x00,
+            ...utf8.encode('WAVEfmt '),
+            16, 0, 0, 0, 1, 0, 1, 0,
+            0x80, 0x3E, 0, 0, 0x00, 0x7D, 0, 0, 2, 0, 16, 0,
+            ...utf8.encode('data'),
+            0x00, 0x08, 0x00, 0x00,
+            ...List<int>.filled(2048, 0),
+          ]);
     final b64 = base64Encode(bytes);
     const chunkSize = 16384;
     final total = (b64.length + chunkSize - 1) ~/ chunkSize;

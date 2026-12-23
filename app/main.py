@@ -22,7 +22,6 @@ from .browser_ctl import chrome_ctl
 from .config import ROOT_DIR, config
 from .gui_grounder import gui_grounder
 from .llm_router import _cloud_proxy, _is_local_or_lan_url, orchestrator
-from .model_manager import model_manager
 from .ocr_service import ocr_service
 from .omni_front_brain import is_barge_in_stop_phrase, omni_front_brain
 from .portal_desktop import portal_desktop
@@ -40,8 +39,9 @@ logger = logging.getLogger("recommend.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="Recommend AI Remote & Voice Control Hub", version="2.2.0")
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.3.0")
+if config.enable_web_ui and STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 _portal_watchdog_task: asyncio.Task | None = None
@@ -85,7 +85,6 @@ async def _portal_watchdog() -> None:
 @app.on_event("startup")
 async def _v2_startup() -> None:
     global _portal_watchdog_task
-    model_manager.start_reaper()
     if _portal_watchdog_task is None or _portal_watchdog_task.done():
         _portal_watchdog_task = asyncio.create_task(_portal_watchdog())
 
@@ -95,7 +94,6 @@ async def _v2_shutdown() -> None:
     global _portal_watchdog_task
     if _portal_watchdog_task and not _portal_watchdog_task.done():
         _portal_watchdog_task.cancel()
-    await model_manager.stop_all()
 
 
 class ConnectionManager:
@@ -249,11 +247,23 @@ async def _check_local_ocr() -> dict[str, Any]:
 
 @app.get("/")
 async def index():
+    if not config.enable_web_ui:
+        return JSONResponse(
+            {
+                "service": "recommend-ai-engine",
+                "version": "2.3.0",
+                "status": "running",
+                "web_ui": False,
+                "note": "网页调试面板默认已关闭（如需临时开启请设 ENABLE_WEB_UI=true）。请在 RustDesk AI 客户端内直接使用与配置。",
+            }
+        )
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
 @app.get("/manifest.webmanifest")
 async def manifest():
+    if not config.enable_web_ui:
+        raise HTTPException(status_code=404, detail="Web UI 默认已关闭")
     return FileResponse(str(STATIC_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
 
 
@@ -384,16 +394,8 @@ async def _on_startup():
     # Auto-restore screen portal if a saved restore_token exists (zero click needed on GNOME 46)
     if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
         asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
-    # Pre-warm universal workspace index & check ASR backends
+    # Pre-warm universal workspace index & check built-in CPU SenseVoice (zero background GPU spawning!)
     asyncio.create_task(asyncio.to_thread(asr_service.preload))
-    # Pre-warm GPU Qwen3-ASR-1.7B in background (~1.5s) unless an external ASR URL overrides it
-    if not (config.asr_base_url or "").strip() and config.asr_gpu_enabled and asr_service._gpu_weights_ready():
-        async def _prewarm_gpu_asr():
-            try:
-                await model_manager.ensure_started("qwen3_asr")
-            except Exception as exc:
-                logger.warning("Background GPU Qwen3-ASR-1.7B prewarm skipped: %s", exc)
-        asyncio.create_task(_prewarm_gpu_asr())
 
 
 @app.on_event("shutdown")
@@ -705,8 +707,9 @@ async def synthesize_tts(request: Request, body: TtsReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.2.0",
-        "models": await model_manager.status(),
+        "version": "2.3.0",
+        "architecture": "external_api_plus_cpu_base",
+        "web_ui_enabled": config.enable_web_ui,
         "ocr": await ocr_service.status(),
         "asr": asr_service.status(),
         "gui_grounder": gui_grounder.status(),
@@ -715,34 +718,16 @@ async def v2_status(request: Request):
         "tts": tts_service.status(),
         "omni_front": omni_front_brain.status(),
         "features": {
+            "enable_web_ui": config.enable_web_ui,
             "ocr_mode": config.ocr_mode,
-            "asr_gpu_enabled": config.asr_gpu_enabled,
             "asr_external_configured": bool((config.asr_base_url or "").strip()),
             "gui_external_configured": bool((config.gui_base_url or "").strip()),
             "omni_front_mode": config.omni_front_mode,
             "short_thinking_enabled": config.short_thinking_enabled,
-            "mai_ui_enabled": config.mai_ui_enabled,
             "tts_enabled": config.tts_enabled,
             "cloud_realtime_enabled": config.cloud_realtime_enabled,
         },
     }
-
-
-@app.post("/api/v2/model/{name}/start")
-async def v2_model_start(request: Request, name: str):
-    _check_http_auth(request)
-    try:
-        url = await model_manager.ensure_started(name)
-        return {"ok": True, "name": name, "url": url}
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@app.post("/api/v2/model/{name}/stop")
-async def v2_model_stop(request: Request, name: str):
-    _check_http_auth(request)
-    await model_manager.stop(name)
-    return {"ok": True, "name": name}
 
 
 @app.websocket("/ws/voice_stream")
@@ -985,7 +970,6 @@ class SettingsPatch(BaseModel):
     gui_base_url: str | None = None
     gui_api_key: str | None = None
     gui_model: str | None = None
-    mai_ui_enabled: bool | None = None
     openai_base_url: str | None = None
     openai_api_key: str | None = None
     openai_model: str | None = None
@@ -994,7 +978,6 @@ class SettingsPatch(BaseModel):
     default_brain_mode: str | None = None
     chrome_cdp_url: str | None = None
     asr_language: str | None = None
-    asr_gpu_enabled: bool | None = None
     workspace_roots: str | None = None
     omni_front_mode: str | None = None
     tts_enabled: bool | None = None
@@ -1014,14 +997,14 @@ async def get_provider_presets(request: Request):
             {"id": "openai", "label": "OpenAI / 中转", "base_url": "https://api.openai.com/v1", "model": "gpt-4o", "need_key": True},
         ],
         "asr": [
-            {"id": "builtin", "label": "内置保底 / 本机 GPU (留空)", "base_url": "", "model": "", "protocol": "auto"},
+            {"id": "builtin", "label": "内置 CPU SenseVoice (留空)", "base_url": "", "model": "", "protocol": "auto"},
+            {"id": "local_qwen3", "label": "独立 GPU Qwen3-ASR-1.7B", "base_url": "http://127.0.0.1:8006/v1", "model": "Qwen3-ASR-1.7B", "protocol": "chat_audio"},
             {"id": "siliconflow", "label": "硅基流动 (SenseVoice)", "base_url": "https://api.siliconflow.cn/v1", "model": "FunAudioLLM/SenseVoiceSmall", "protocol": "openai_audio"},
             {"id": "openai_whisper", "label": "OpenAI Whisper", "base_url": "https://api.openai.com/v1", "model": "whisper-1", "protocol": "openai_audio"},
-            {"id": "remote_qwen3", "label": "远端 Qwen3-ASR-1.7B", "base_url": "http://127.0.0.1:8006/v1", "model": "Qwen3-ASR-1.7B", "protocol": "chat_audio"},
         ],
         "gui": [
-            {"id": "builtin", "label": "默认 (本机 MAI-UI 或主大脑)", "base_url": "", "model": "MAI-UI-8B"},
-            {"id": "remote_mai", "label": "远端 MAI-UI-8B", "base_url": "http://127.0.0.1:8007/v1", "model": "MAI-UI-8B"},
+            {"id": "builtin", "label": "主大脑直接看图定位 (留空)", "base_url": "", "model": "MAI-UI-8B"},
+            {"id": "remote_mai", "label": "独立 MAI-UI-8B (:8007)", "base_url": "http://127.0.0.1:8007/v1", "model": "MAI-UI-8B"},
         ],
     }
 

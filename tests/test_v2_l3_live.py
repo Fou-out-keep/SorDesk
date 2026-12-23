@@ -49,24 +49,29 @@ def _pcm16_to_wav(pcm16: bytes, sr: int = 16000) -> bytes:
 
 
 async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
+    # 0. Verify legacy browser Web UI is OFF by default on GET /
+    r_root = await client.get(f"{BASE}/")
+    assert r_root.status_code == 200 and r_root.headers.get("content-type", "").startswith("application/json"), r_root.text
+    root_json = r_root.json()
+    assert root_json.get("web_ui") is False and root_json.get("version") == "2.3.0", root_json
+
     r = await client.get(f"{BASE}/api/v2/status")
     assert r.status_code == 200, f"status={r.status_code} {r.text}"
     data = r.json()
-    assert data["version"] == "2.2.0", data
+    assert data["version"] == "2.3.0", data
+    assert data["architecture"] == "external_api_plus_cpu_base", data
+    assert data["features"]["enable_web_ui"] is False, data["features"]
     assert data["features"]["tts_enabled"] is False, data["features"]
     assert data["features"]["omni_front_mode"] == "precision", data["features"]
-    assert data["features"]["asr_gpu_enabled"] is True, data["features"]
     assert data["ocr"]["online"] is True and data["ocr"]["builtin_ready"] is True, data["ocr"]
-    assert data["asr"]["gpu_asr_ready"] is True, data["asr"]
-    assert data["models"]["qwen3_asr"]["ready"] is True, data["models"]["qwen3_asr"]
+    assert data["asr"]["mode"] == "external" and data["asr"]["external_configured"] is True, data["asr"]
+    assert data["gui_grounder"]["mode"] == "main_brain_fallback", data["gui_grounder"]
     assert data["workspace"]["total_indexed_folders"] >= 5, data["workspace"]
     assert data["turn_detector"]["smart_turn_ready"] is True
     assert data["turn_detector"]["silero_vad_ready"] is True
-    assert data["models"]["minicpm_omni"]["files_ready"] is True
-    assert data["models"]["mai_ui"]["files_ready"] is True
     print(
-        f"[PASS] L3-1 /api/v2/status -> v{data['version']}, GPU Qwen3-ASR-1.7B ready on :8006, "
-        f"OCR={data['ocr']['engine']}, workspace={data['workspace']['total_indexed_folders']} dirs, tts_enabled=False"
+        f"[PASS] L3-1 / (JSON web_ui=False) & /api/v2/status -> v{data['version']}, "
+        f"ASR={data['asr']['engine']}, OCR={data['ocr']['engine']}, GUI={data['gui_grounder']['mode']}, tts_enabled=False"
     )
     return data
 
@@ -188,18 +193,18 @@ async def test_4_ptt_voice_gpu_asr(client: httpx.AsyncClient, pcm_speech: bytes)
     ms = int((time.perf_counter() - t0) * 1000)
     assert r.status_code == 200, f"/api/voice failed: {r.status_code} {r.text}"
     tr = r.json()["transcript"]
-    assert tr.get("model") == "qwen3-asr-1.7b", tr
+    assert "qwen3-asr-1.7b" in str(tr.get("model") or "").lower(), tr
     assert tr.get("text"), tr
     print(f"[PASS] L3-4 POST /api/voice (PTT) -> {tr['engine']} in {ms}ms: {tr['text']!r}")
 
 
-async def test_5_clarify_and_idle_models(client: httpx.AsyncClient):
+async def test_5_clarify_and_no_gpu_spawn(client: httpx.AsyncClient):
     r = await client.post(f"{BASE}/api/task/clarify", json={"clarify_id": "nonexistent", "answer": "测试"})
     assert r.status_code == 200 and r.json().get("resolved") is False
-    st = (await client.get(f"{BASE}/api/v2/status")).json()
-    assert st["models"]["minicpm_omni"]["state"] == "stopped", st["models"]["minicpm_omni"]
-    assert st["models"]["mai_ui"]["state"] == "stopped", st["models"]["mai_ui"]
-    print("[PASS] L3-5 /api/task/clarify verified & optional heavy models (MiniCPM-o / MAI-UI) stay stopped")
+    # Verify legacy /api/v2/model/*/start auto-spawn route is completely removed (404)
+    r_old = await client.post(f"{BASE}/api/v2/model/mai_ui/start")
+    assert r_old.status_code == 404, f"Old auto-spawn endpoint should be removed, got {r_old.status_code}"
+    print("[PASS] L3-5 /api/task/clarify verified & legacy /api/v2/model/*/start auto-spawn route removed (404)")
 
 
 async def test_6_presets_and_connectivity_api(client: httpx.AsyncClient):
@@ -222,9 +227,9 @@ async def main():
         pcm = await test_2_synth_fixture(client, "帮我看看当前电脑内存和运行状态")
         await test_3_ws_precision_direct_and_barge_in(pcm)
         await test_4_ptt_voice_gpu_asr(client, pcm)
-        await test_5_clarify_and_idle_models(client)
+        await test_5_clarify_and_no_gpu_spawn(client)
         await test_6_presets_and_connectivity_api(client)
-    print("\nALL L3 v2.2 LIVE INTEGRATION TESTS PASSED!")
+    print("\nALL L3 v2.3 LIVE INTEGRATION TESTS PASSED!")
 
 
 if __name__ == "__main__":

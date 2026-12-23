@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Recommend v2.2 — One-Command Environment & Built-in Base Models Bootstrap
+# Recommend v2.3 — One-Command Environment & Built-in Base Models Bootstrap
 # Usage:
 #   bash scripts/setup.sh                  # Install venv + RapidOCR + 240MB CPU base models (VAD + Smart Turn + SenseVoice)
-#   bash scripts/setup.sh --with-gpu-asr   # Also download GPU Qwen3-ASR-1.7B (Q8_0, ~2.4GB)
+#   bash scripts/setup.sh --with-gpu-asr   # Also download optional standalone GPU Qwen3-ASR-1.7B (Q8_0, ~2.4GB)
 #   HF_ENDPOINT=https://huggingface.co bash scripts/setup.sh
 set -euo pipefail
 
@@ -26,7 +26,7 @@ HF_MIRROR="${HF_ENDPOINT:-https://huggingface.co}"
 HF_MIRROR="${HF_MIRROR%/}"
 
 echo "============================================================"
-echo "  Recommend v2.2 — 主机端环境与内置基础底座一键部署"
+echo "  Recommend v2.3 — 主机端环境与内置基础底座一键部署"
 echo "============================================================"
 
 # 1. Check basic system tools
@@ -112,6 +112,7 @@ fi
 
 echo ""
 echo "✅ 环境与内置底座已全部就绪！下一步："
-echo "   1) 启动后台中枢服务：bash scripts/start.sh --bg"
-echo "   2) 打开 http://127.0.0.1:8770 点右上角 ⚙ 填入主大脑 URL/Key 并点「测试连通」"
-echo "   3) 安装 dist/ 下的 RustDesk AI 主机包与手机 APK 即可直接控屏"
+echo "   1) 安装 dist/ 下的 RustDesk AI Linux 主机包与手机 APK"
+echo "   2) 启动后台引擎：bash scripts/start.sh --bg（或直接打开桌面版 RustDesk AI 自动拉起）"
+echo "   3) 在电脑端 RustDesk 首页左侧点「AI 控屏 → 模型配置」（或手机连上后点 AI 抽屉顶栏调参图标）填入主大脑 URL/Key 并测试连通"
+echo "   4) （可选）若要启用独立本机 GPU 语音模型：bash scripts/start_qwen3_asr.sh 并在配置中填 http://127.0.0.1:8006/v1"

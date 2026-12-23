@@ -104,7 +104,7 @@ index 1e2daac..dc5ca7d 100644
    }
  }
 diff --git a/flutter/lib/desktop/pages/desktop_home_page.dart b/flutter/lib/desktop/pages/desktop_home_page.dart
-index 71e3ede..ad4dcdb 100644
+index 71e3ede..b792901 100644
 --- a/flutter/lib/desktop/pages/desktop_home_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_home_page.dart
 @@ -6,6 +6,8 @@ import 'package:auto_size_text/auto_size_text.dart';
@@ -124,67 +124,98 @@ index 71e3ede..ad4dcdb 100644
        FutureBuilder<Widget>(
          future: Future.value(
              Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
-@@ -386,6 +389,68 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -386,6 +389,99 @@ class _DesktopHomePageState extends State<DesktopHomePage>
      );
    }
  
 +  Widget buildAiControlCard(BuildContext context) {
++    final textColor = Theme.of(context).textTheme.titleLarge?.color;
++    final hover = false.obs;
 +    return Obx(() {
 +      final online = AiBridge.instance.localHubOnline.value;
 +      return Container(
-+        margin: const EdgeInsets.fromLTRB(16, 14, 14, 4),
-+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-+        decoration: BoxDecoration(
-+          color: const Color(0xFF131D31),
-+          borderRadius: BorderRadius.circular(12),
-+          border: Border.all(
-+            color: online ? const Color(0x6638BDF8) : const Color(0x4D94A3B8),
-+          ),
-+        ),
-+        child: InkWell(
-+          key: const Key('rdai_desktop_open_settings'),
-+          borderRadius: BorderRadius.circular(10),
-+          onTap: () => AiSettingsSheet.show(context, isRemoteClient: false),
-+          child: Row(
-+            children: [
-+              Container(
-+                width: 8,
-+                height: 8,
-+                decoration: BoxDecoration(
-+                  shape: BoxShape.circle,
-+                  color: online
-+                      ? const Color(0xFF22C55E)
-+                      : const Color(0xFFF59E0B),
++        margin: const EdgeInsets.only(left: 20.0, right: 16, top: 8, bottom: 8),
++        child: Row(
++          crossAxisAlignment: CrossAxisAlignment.center,
++          children: [
++            Container(
++              width: 2,
++              height: 44,
++              decoration: const BoxDecoration(color: MyTheme.accent),
++            ),
++            Expanded(
++              child: Padding(
++                padding: const EdgeInsets.only(left: 7),
++                child: InkWell(
++                  key: const Key('rdai_desktop_open_settings'),
++                  borderRadius: BorderRadius.circular(6),
++                  onHover: (v) => hover.value = v,
++                  onTap: () => AiSettingsSheet.show(context, isRemoteClient: false),
++                  child: Container(
++                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
++                    decoration: BoxDecoration(
++                      color: hover.value
++                          ? Theme.of(context).hoverColor
++                          : Colors.transparent,
++                      borderRadius: BorderRadius.circular(6),
++                    ),
++                    child: Row(
++                      children: [
++                        Expanded(
++                          child: Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            mainAxisSize: MainAxisSize.min,
++                            children: [
++                              Row(
++                                children: [
++                                  Text(
++                                    'AI 控屏',
++                                    style: TextStyle(
++                                      fontSize: 13,
++                                      color: textColor?.withOpacity(0.55),
++                                    ),
++                                  ),
++                                  const SizedBox(width: 6),
++                                  Container(
++                                    width: 7,
++                                    height: 7,
++                                    decoration: BoxDecoration(
++                                      shape: BoxShape.circle,
++                                      color: online
++                                          ? const Color(0xFF16A34A)
++                                          : const Color(0xFFF59E0B),
++                                    ),
++                                  ),
++                                ],
++                              ),
++                              const SizedBox(height: 3),
++                              Text(
++                                online ? '模型配置 · 在线' : '启动并配置 AI',
++                                maxLines: 1,
++                                overflow: TextOverflow.ellipsis,
++                                style: TextStyle(
++                                  fontSize: 14,
++                                  color: textColor,
++                                  fontWeight: FontWeight.w500,
++                                ),
++                              ),
++                            ],
++                          ),
++                        ),
++                        Icon(
++                          Icons.tune_rounded,
++                          size: 18,
++                          color: hover.value
++                              ? MyTheme.accent
++                              : textColor?.withOpacity(0.55),
++                        ),
++                      ],
++                    ),
++                  ),
 +                ),
 +              ),
-+              const SizedBox(width: 8),
-+              Expanded(
-+                child: Column(
-+                  crossAxisAlignment: CrossAxisAlignment.start,
-+                  mainAxisSize: MainAxisSize.min,
-+                  children: [
-+                    const Text(
-+                      'AI 模型配置',
-+                      style: TextStyle(
-+                        color: Colors.white,
-+                        fontSize: 12.5,
-+                        fontWeight: FontWeight.w600,
-+                      ),
-+                    ),
-+                    Text(
-+                      online ? '本机中枢在线 · 点击配置' : '启动并配置本机 AI',
-+                      style: const TextStyle(
-+                        color: Color(0xFF94A3B8),
-+                        fontSize: 10.5,
-+                      ),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+              const Icon(Icons.tune_rounded,
-+                  color: Color(0xFF7DD3FC), size: 17),
-+            ],
-+          ),
++            ),
++          ],
 +        ),
 +      );
 +    });
@@ -193,7 +224,7 @@ index 71e3ede..ad4dcdb 100644
    buildTip(BuildContext context) {
      final isOutgoingOnly = bind.isOutgoingOnly();
      return Padding(
-@@ -871,6 +936,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -871,6 +967,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
        });
      }
      WidgetsBinding.instance.addObserver(this);

@@ -118,18 +118,8 @@ def test_orchestrator_clarify_resume():
 
 
 def test_p0_p1_fixes_regression():
-    from app.model_manager import model_manager, read_gtt_memory_gb
-    from app.omni_front_brain import _omni_frame_diff, _omni_frame_sig, _resize_for_omni, omni_front_brain
+    from app.omni_front_brain import omni_front_brain
     from app.system_ctl import get_active_window_info, is_external_messaging_window
-
-    # P0-2: MAI-UI-8B command guarantees >= 1024 image tokens and 6144 context
-    cmd, _, _ = model_manager._build_mai_ui_cmd()
-    assert "--image-min-tokens" in cmd and "1024" in cmd
-    assert "-c" in cmd and "6144" in cmd
-
-    # P1-2: GTT sysfs headroom reader
-    tot, used, free = read_gtt_memory_gb()
-    assert tot > 10.0 and free >= 0.0
 
     # P1-3: Active window & external messaging confirmation guard
     win = get_active_window_info()
@@ -137,7 +127,7 @@ def test_p0_p1_fixes_regression():
     assert is_external_messaging_window("wechat", "微信") is True
     assert is_external_messaging_window("gnome-terminal", "bash") is False
 
-    # P0-6: Omni slow-brain memory feedback & 768px static-frame diff
+    # Slow-brain memory feedback ring buffer
     omni_front_brain.record_slow_brain_outcome("打开微信", "已打开微信窗口")
     assert len(omni_front_brain._pending_slow_notes) >= 1
     omni_front_brain._pending_slow_notes.clear()
@@ -185,27 +175,25 @@ def test_p0_p1_fixes_regression():
     asyncio.run(_test_emit_dedup())
 
 
-def test_v21_workspace_gpu_asr_and_no_tts():
+def test_v23_pure_external_api_and_workspace():
+    import os
+    from pathlib import Path
     from app.asr_service import asr_service
-    from app.config import config
-    from app.model_manager import find_llama_server_bin, model_manager
+    from app.config import ROOT_DIR, config
     from app.workspace_index import workspace_index
 
-    # 1. Defaults: TTS disabled, hands-free precision mode enabled, GPU Qwen3-ASR-1.7B enabled
+    # 1. Defaults: TTS disabled, legacy Web UI disabled, precision hands-free mode, ZERO model_manager!
     assert config.tts_enabled is False
+    assert config.enable_web_ui is False
     assert config.omni_front_mode == "precision"
-    assert config.asr_gpu_enabled is True
+    assert not (ROOT_DIR / "app" / "model_manager.py").exists()
 
-    # 2. Self-contained Vulkan llama-server + Qwen3-ASR-1.7B model spec ready
-    srv = find_llama_server_bin()
-    assert srv is not None and srv.exists()
-    cmd, _, _ = model_manager._build_qwen3_asr_cmd()
-    assert "--alias" in cmd and "Qwen3-ASR-1.7B" in cmd
-    asr_st = asr_service.status()
-    assert asr_st["gpu_asr_weights_ready"] is True
+    # 2. Standalone optional GPU service launcher scripts exist & are executable
+    for sname in ("start_qwen3_asr.sh", "start_mai_ui.sh"):
+        sp = ROOT_DIR / "scripts" / sname
+        assert sp.is_file() and os.access(sp, os.X_OK), sp
 
     # 3. Universal zero-hardcode workspace index discovers roots, IDE recent projects & resolves folders
-    from pathlib import Path
     repo_root = str(Path(__file__).resolve().parent.parent)
     workspace_index.refresh(force=True)
     ws = workspace_index.status()
@@ -222,6 +210,7 @@ def test_v21_workspace_gpu_asr_and_no_tts():
     # 4. Smart Turn v3.2 relaxed pause threshold (520ms) prevents mid-command breath cutoff
     tr = StreamingTurnTracker()
     assert tr.min_pause_ms >= 500
+    assert asr_service.status()["builtin_sensevoice_ready"] is True
 
 
 def test_v22_standalone_rapidocr_and_pluggable_tiers():
@@ -236,7 +225,7 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
     # 1. Built-in RapidOCR works with ZERO KllmQ dependency (force ocr_mode='builtin')
     img = Image.new("RGB", (800, 300), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
-    draw.text((80, 90), "Recommend v2.2 Settings", fill=(0, 0, 0))
+    draw.text((80, 90), "Recommend v2.3 Settings", fill=(0, 0, 0))
     draw.text((80, 180), "Open VSCode Workspace", fill=(0, 0, 0))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=92)
@@ -263,28 +252,27 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
     finally:
         config.local_llm_base_url = orig_llm_url
 
-    # 3. Pluggable ASR external override + built-in SenseVoice fallback status
+    # 3. Clean 2-tier ASR: external API vs built-in CPU SenseVoice (ZERO background GPU probing)
     orig_asr_url, orig_asr_model = config.asr_base_url, config.asr_model
     try:
         config.asr_base_url = "https://api.siliconflow.cn/v1"
         config.asr_model = "FunAudioLLM/SenseVoiceSmall"
         st_ext = asr_service.status()
-        assert st_ext["external_configured"] is True and "外部" in st_ext["engine"], st_ext
+        assert st_ext["external_configured"] is True and st_ext["mode"] == "external", st_ext
         config.asr_base_url = ""
         st_def = asr_service.status()
-        assert st_def["external_configured"] is False and st_def["builtin_sensevoice_ready"] is True, st_def
+        assert st_def["external_configured"] is False and st_def["mode"] == "builtin_cpu" and st_def["builtin_sensevoice_ready"] is True, st_def
     finally:
         config.asr_base_url, config.asr_model = orig_asr_url, orig_asr_model
 
-    # 4. Pluggable GUI Grounder: external override vs graceful main_brain_fallback when disabled
-    orig_gui_url, orig_mai = config.gui_base_url, config.mai_ui_enabled
+    # 4. Clean 2-tier GUI Grounder: external API vs main_brain_fallback (ZERO local auto-spawning)
+    orig_gui_url = config.gui_base_url
     try:
         config.gui_base_url = "http://127.0.0.1:8007/v1"
         st_g1 = gui_grounder.status()
         assert st_g1["mode"] == "external" and st_g1["available"] is True, st_g1
         config.gui_base_url = ""
-        config.mai_ui_enabled = False
         st_g2 = gui_grounder.status()
         assert st_g2["mode"] == "main_brain_fallback" and st_g2["available"] is False, st_g2
     finally:
-        config.gui_base_url, config.mai_ui_enabled = orig_gui_url, orig_mai
+        config.gui_base_url = orig_gui_url

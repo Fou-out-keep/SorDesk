@@ -19,15 +19,11 @@ import httpx
 import numpy as np
 
 from .config import MODELS_DIR, config
-from .model_manager import model_manager
 from .workspace_index import workspace_index
 
 logger = logging.getLogger("recommend.asr")
 
 SENSEVOICE_DIR = MODELS_DIR / "sensevoice" / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
-QWEN3_ASR_17B_DIR = MODELS_DIR / "qwen3-asr-1.7b"
-KLLMQ_ASR_MODEL = "qwen3-asr-0.6b"
-GPU_ASR_MODEL = "Qwen3-ASR-1.7B"
 
 
 def _is_local_host(url: str) -> bool:
@@ -93,7 +89,7 @@ def _ensure_wav_16k_bytes(audio_bytes: bytes, suffix: str = ".webm") -> bytes:
         return wav.read_bytes()
 
 
-def _clean_qwen3_asr_text(raw: str) -> str:
+def _clean_asr_text(raw: str) -> str:
     txt = (raw or "").strip()
     if "<asr_text>" in txt:
         txt = txt.split("<asr_text>", 1)[-1].strip()
@@ -103,13 +99,13 @@ def _clean_qwen3_asr_text(raw: str) -> str:
 
 class LocalASRService:
     """
-    Recommend v2.2 Universal Pluggable 4-Tier Local + Cloud ASR:
-      1. Optional Pluggable External ASR (`config.asr_base_url` + `asr_api_key` + `asr_model`):
-         Supports BOTH OpenAI `/audio/transcriptions` (Whisper / SiliconFlow / DashScope / KllmQ)
-         AND `/chat/completions` with `input_audio` (remote GPU Qwen3-ASR-1.7B / Qwen-Omni).
-      2. Local Vulkan GPU Qwen3-ASR-1.7B (`:8006`, ~350ms, workspace hotwords + conversation context).
-      3. Local KllmQ Sidecar Qwen3-ASR-0.6B (`:8731`, only probed if present on local host).
-      4. Built-in Zero-Dependency CPU SenseVoice-Small (~230MB int8 ONNX, ~100ms, works on ANY laptop!).
+    Recommend v2.3 Clean 2-Tier ASR (Zero Background GPU Process Spawning!):
+      1. Configured External ASR API (`config.asr_base_url` + `asr_api_key` + `asr_model`):
+         Supports BOTH OpenAI `/audio/transcriptions` (Whisper / SiliconFlow / DashScope)
+         AND `/chat/completions` with `input_audio` (self-hosted GPU Qwen3-ASR-1.7B / Qwen-Omni),
+         automatically injecting universal workspace hotwords + recent conversation context!
+      2. Built-in Zero-Dependency CPU SenseVoice-Small (~230MB int8 ONNX, 0.23B, ~100ms):
+         Used automatically whenever `asr_base_url` is left blank or the external endpoint is unreachable.
     """
 
     def __init__(self) -> None:
@@ -145,72 +141,31 @@ class LocalASRService:
         model_file = int8_path if int8_path.exists() else fp32_path
         return model_file, tokens_path
 
-    def _gpu_weights_ready(self) -> bool:
-        return (
-            (QWEN3_ASR_17B_DIR / "Qwen3-ASR-1.7B-Q8_0.gguf").is_file()
-            and (QWEN3_ASR_17B_DIR / "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf").is_file()
-        )
-
-    def _check_gpu_asr(self) -> bool:
-        if not config.asr_gpu_enabled:
-            return False
-        try:
-            r = self._http.get(f"http://127.0.0.1:{config.asr_gpu_port}/health", timeout=0.8)
-            return r.status_code == 200
-        except Exception:
-            return False
-
-    def _check_kllmq_asr(self) -> bool:
-        url = (config.local_ocr_url or "").strip().rstrip("/")
-        if not url:
-            return False
-        try:
-            r = self._http.get(f"{url}/health", timeout=0.8)
-            if r.status_code == 200:
-                return bool(r.json().get("asr_ready"))
-        except Exception:
-            pass
-        return False
-
     def status(self) -> dict[str, Any]:
         model_file, tokens_file = self._model_paths()
         builtin_ready = model_file.exists() and tokens_file.exists()
         ext_url = (config.asr_base_url or "").strip()
-        gpu_weights = self._gpu_weights_ready()
-        gpu_ready = self._check_gpu_asr()
-        kllmq_ready = self._check_kllmq_asr()
 
         if ext_url:
-            active_model = config.asr_model or "external-asr"
-            engine_label = f"{active_model} (外部高精度接口)"
-        elif gpu_ready:
-            engine_label = "qwen3-asr-1.7b (Vulkan GPU · 上下文热词)"
-            active_model = "qwen3-asr-1.7b"
-        elif config.asr_gpu_enabled and gpu_weights:
-            engine_label = "qwen3-asr-1.7b (Vulkan GPU · 按需秒启)"
-            active_model = "qwen3-asr-1.7b"
-        elif kllmq_ready:
-            engine_label = f"{KLLMQ_ASR_MODEL} (KllmQ 侧车 · 热词)"
-            active_model = KLLMQ_ASR_MODEL
+            active_model = (config.asr_model or "").strip() or "external-asr"
+            engine_label = f"{active_model} (外部语音 API)"
+            mode = "external"
         else:
-            engine_label = "SenseVoice-Small (内置纯CPU · 0.23B 保底)"
             active_model = "sensevoice-small-int8"
+            engine_label = "SenseVoice-Small (内置纯CPU · 0.23B)"
+            mode = "builtin_cpu"
 
         return {
-            "loaded": bool(ext_url) or gpu_ready or kllmq_ready or (self._recognizer is not None) or builtin_ready,
+            "loaded": bool(ext_url) or (self._recognizer is not None) or builtin_ready,
+            "mode": mode,
             "model": active_model,
             "engine": engine_label,
             "external_configured": bool(ext_url),
             "external_base_url": ext_url,
-            "gpu_asr_enabled": config.asr_gpu_enabled,
-            "gpu_asr_ready": gpu_ready,
-            "gpu_asr_weights_ready": gpu_weights,
-            "gpu_asr_port": config.asr_gpu_port,
-            "kllmq_asr_ready": kllmq_ready,
             "builtin_sensevoice_ready": builtin_ready,
-            "ready_on_disk": bool(ext_url) or gpu_weights or kllmq_ready or builtin_ready,
+            "ready_on_disk": bool(ext_url) or builtin_ready,
             "language": config.asr_language,
-            "models_dir": str(QWEN3_ASR_17B_DIR if gpu_weights else SENSEVOICE_DIR),
+            "models_dir": str(SENSEVOICE_DIR),
             "error": self._last_error,
         }
 
@@ -237,16 +192,9 @@ class LocalASRService:
 
     def preload(self) -> None:
         ext_url = (config.asr_base_url or "").strip()
-        gpu_weights = self._gpu_weights_ready()
-        kllmq_ok = self._check_kllmq_asr()
         workspace_index.refresh()
-        logger.info(
-            "ASR backend check: external=%s gpu_qwen3_1.7b_weights=%s kllmq_0.6b_ready=%s",
-            bool(ext_url),
-            gpu_weights,
-            kllmq_ok,
-        )
-        if not ext_url and not (config.asr_gpu_enabled and gpu_weights) and not kllmq_ok:
+        logger.info("ASR backend check: external_configured=%s url=%s", bool(ext_url), ext_url or "(none)")
+        if not ext_url:
             try:
                 self._ensure_recognizer()
             except Exception as exc:
@@ -303,7 +251,7 @@ class LocalASRService:
         r.raise_for_status()
         data = r.json()
         msg = data["choices"][0]["message"]
-        text = _clean_qwen3_asr_text(str(msg.get("content") or ""))
+        text = _clean_asr_text(str(msg.get("content") or ""))
         reasoning = str(msg.get("reasoning_content") or "").strip()
         lang = "zh/en"
         if reasoning.lower().startswith("language "):
@@ -317,7 +265,7 @@ class LocalASRService:
             "elapsed_ms": elapsed_ms,
             "latency_ms": elapsed_ms,
             "model": model_name,
-            "engine": engine_label or model_name,
+            "engine": engine_label or f"{model_name} (外部语音 API)",
         }
 
     def _post_openai_audio(
@@ -354,7 +302,7 @@ class LocalASRService:
         r = client.post(url, headers=headers, files=files, data=data, timeout=30.0)
         r.raise_for_status()
         res = r.json()
-        text = _clean_qwen3_asr_text(str(res.get("text") or ""))
+        text = _clean_asr_text(str(res.get("text") or ""))
         elapsed_ms = int((time.time() - t0) * 1000)
         return {
             "text": text,
@@ -364,7 +312,7 @@ class LocalASRService:
             "elapsed_ms": elapsed_ms,
             "latency_ms": elapsed_ms,
             "model": model_name,
-            "engine": engine_label or f"{model_name} (外部接口)",
+            "engine": engine_label or f"{model_name} (外部语音 API)",
         }
 
     def _transcribe_external(
@@ -382,12 +330,28 @@ class LocalASRService:
         prefer_chat = (
             proto == "chat_audio"
             or base.endswith("/chat/completions")
-            or (proto == "auto" and any(k in model.lower() for k in ("qwen3-asr-1.7b", "omni", "audio-preview")))
+            or (proto == "auto" and any(k in model.lower() for k in ("qwen3-asr", "omni", "audio-preview")))
         )
-        chat_url = base if base.endswith("/chat/completions") else (f"{base}/chat/completions" if re.search(r"/v\d+$", base) else f"{base}/v1/chat/completions")
+        chat_url = (
+            base
+            if base.endswith("/chat/completions")
+            else (f"{base}/chat/completions" if re.search(r"/v\d+$", base) else f"{base}/v1/chat/completions")
+        )
 
         if prefer_chat:
             wav_bytes = _ensure_wav_16k_bytes(audio_bytes, suffix=suffix)
+            samples, _ = self._read_wav_float32_bytes(wav_bytes)
+            if samples.size < 800:
+                return {
+                    "text": "",
+                    "intent": "",
+                    "ack": "",
+                    "language": "auto",
+                    "elapsed_ms": 0,
+                    "latency_ms": 0,
+                    "model": model,
+                    "engine": f"{model} (外部语音 API)",
+                }
             try:
                 return self._post_chat_audio(
                     chat_url,
@@ -396,7 +360,7 @@ class LocalASRService:
                     wav_bytes,
                     recent_context=recent_context,
                     screen_keywords=screen_keywords,
-                    engine_label=f"{model} (外部 Audio-LLM)",
+                    engine_label=f"{model} (外部语音 API)",
                 )
             except Exception as exc:
                 if proto == "chat_audio":
@@ -422,27 +386,8 @@ class LocalASRService:
                 wav_bytes,
                 recent_context=recent_context,
                 screen_keywords=screen_keywords,
-                engine_label=f"{model} (外部 Audio-LLM)",
+                engine_label=f"{model} (外部语音 API)",
             )
-
-    def _transcribe_gpu_qwen3_17b(
-        self,
-        wav_bytes: bytes,
-        recent_context: str = "",
-        screen_keywords: str = "",
-    ) -> dict[str, Any]:
-        res = self._post_chat_audio(
-            f"http://127.0.0.1:{config.asr_gpu_port}/v1/chat/completions",
-            "",
-            GPU_ASR_MODEL,
-            wav_bytes,
-            recent_context=recent_context,
-            screen_keywords=screen_keywords,
-            engine_label="qwen3-asr-1.7b (GPU)",
-        )
-        res["model"] = "qwen3-asr-1.7b"
-        model_manager.touch("qwen3_asr")
-        return res
 
     async def transcribe_bytes_async(
         self,
@@ -452,12 +397,6 @@ class LocalASRService:
         screen_keywords: str = "",
         use_gemma: bool = False,
     ) -> dict[str, Any]:
-        """Async entry point: prefers external ASR if configured, else auto-boots GPU Qwen3-ASR-1.7B on demand."""
-        if not (config.asr_base_url or "").strip() and config.asr_gpu_enabled and self._gpu_weights_ready():
-            try:
-                await model_manager.ensure_started("qwen3_asr")
-            except Exception as exc:
-                logger.warning("On-demand GPU Qwen3-ASR-1.7B start skipped (%s); falling back cleanly", exc)
         return await asyncio.to_thread(
             self.transcribe_bytes,
             audio_bytes,
@@ -477,9 +416,8 @@ class LocalASRService:
     ) -> dict[str, Any]:
         del use_gemma
         t0 = time.time()
-        wav_bytes: bytes | None = None
 
-        # 1) Optional External Pluggable ASR (user-configured URL + Key + Model)
+        # 1) Configured External High-Precision ASR API (URL + Key + Model)
         if (config.asr_base_url or "").strip():
             try:
                 return self._transcribe_external(
@@ -489,51 +427,10 @@ class LocalASRService:
                     screen_keywords=screen_keywords,
                 )
             except Exception as exc:
-                logger.warning("External ASR (%s) failed (%s); falling back to local ASR", config.asr_base_url, exc)
+                logger.warning("External ASR (%s) failed (%s); falling back to built-in SenseVoice", config.asr_base_url, exc)
 
-        # 2) Local GPU Vulkan Qwen3-ASR-1.7B (:8006) with full workspace + conversation + screen context
-        if config.asr_gpu_enabled and self._check_gpu_asr():
-            try:
-                wav_bytes = _ensure_wav_16k_bytes(audio_bytes, suffix=suffix)
-                samples, _ = self._read_wav_float32_bytes(wav_bytes)
-                if samples.size < 800:
-                    return {
-                        "text": "",
-                        "intent": "",
-                        "ack": "",
-                        "language": "auto",
-                        "elapsed_ms": int((time.time() - t0) * 1000),
-                        "latency_ms": int((time.time() - t0) * 1000),
-                        "model": "qwen3-asr-1.7b",
-                        "engine": "qwen3-asr-1.7b (GPU)",
-                    }
-                return self._transcribe_gpu_qwen3_17b(
-                    wav_bytes,
-                    recent_context=recent_context,
-                    screen_keywords=screen_keywords,
-                )
-            except Exception as exc:
-                logger.warning("GPU Qwen3-ASR-1.7B failed (%s), falling back", exc)
-
-        # 3) Local KllmQ Sidecar Qwen3-ASR-0.6B (only if local KllmQ sidecar actually reports asr_ready)
-        if self._check_kllmq_asr():
-            try:
-                return self._post_openai_audio(
-                    config.local_llm_base_url,
-                    config.local_llm_api_key,
-                    KLLMQ_ASR_MODEL,
-                    audio_bytes,
-                    suffix,
-                    recent_context=recent_context,
-                    screen_keywords=screen_keywords,
-                    engine_label=f"{KLLMQ_ASR_MODEL} (KllmQ)",
-                )
-            except Exception as exc:
-                logger.warning("KllmQ ASR failed (%s), falling back to built-in SenseVoice", exc)
-
-        # 4) Built-in Zero-Dependency CPU SenseVoice-Small ONNX (~230MB, works on any laptop!)
-        if wav_bytes is None:
-            wav_bytes = _ensure_wav_16k_bytes(audio_bytes, suffix=suffix)
+        # 2) Built-in Zero-Dependency CPU SenseVoice-Small ONNX (~230MB, 0.23B, works on any computer!)
+        wav_bytes = _ensure_wav_16k_bytes(audio_bytes, suffix=suffix)
         samples, sr = self._read_wav_float32_bytes(wav_bytes)
         if samples.size < 800:
             return {
@@ -544,7 +441,7 @@ class LocalASRService:
                 "elapsed_ms": int((time.time() - t0) * 1000),
                 "latency_ms": int((time.time() - t0) * 1000),
                 "model": "sensevoice-small-int8",
-                "engine": "SenseVoice-Small (内置CPU)",
+                "engine": "SenseVoice-Small (内置纯CPU)",
             }
 
         rec = self._ensure_recognizer()
@@ -568,7 +465,7 @@ class LocalASRService:
             "elapsed_ms": elapsed_ms,
             "latency_ms": elapsed_ms,
             "model": "sensevoice-small-int8",
-            "engine": "SenseVoice-Small (内置CPU)",
+            "engine": "SenseVoice-Small (内置纯CPU)",
         }
 
 
