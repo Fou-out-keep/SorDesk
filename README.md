@@ -110,8 +110,8 @@ curl -fLO http://<HOST_IP>:8770/dist/recommend-base-models-v2.2.0.tar.gz
 
 #### 本地 `dist/` 文件 SHA-256 校验码（`v2.2.0`）
 ```text
-248ee98dfef835f1dd023ecb9fc42d8aac94f81d21ce0e81b8a66bf1f0158773  rustdesk-ai-v2.2.0-android-arm64.apk
-befc52afa1ea9dbd41d56f6e95ca2f5eb19ee964bc5b1a831f38380c70e4ea49  rustdesk-ai-v2.2.0-linux-amd64.deb
+46bfaf5e4a3c51eac9dd0de434a38879d45be7ea34a7c1d577bd8cf8f69fe357  rustdesk-ai-v2.2.0-android-arm64.apk
+4040abad0cb2798554e8965f5660598f22d864041f860835015cb28631f62dcc  rustdesk-ai-v2.2.0-linux-amd64.deb
 91ab187069e6d77d5bc693f1a9ee27673f86e8b14a618d9a568e359f159a2bb9  recommend-base-models-v2.2.0.tar.gz
 ```
 
@@ -142,13 +142,14 @@ bash scripts/setup.sh
 > mkdir -p data/models && tar -xzf recommend-base-models-v2.2.0.tar.gz -C data/models/
 > ```
 
-### 第 2 步：启动中枢并配置主大脑（只需填 1 组 URL + Key + Model）
+### 第 2 步：启动中枢并在 RustDesk AI 客户端内直接配好主大脑（无需开浏览器）
 ```bash
 bash scripts/start.sh --bg
+sudo dpkg -i dist/rustdesk-ai-v2.2.0-linux-amd64.deb
 ```
-> 首次在 GNOME Wayland 启动时，桌面会弹出一次「屏幕共享授权」窗口，勾选「记住选择」并点共享，以后自动静默恢复。
+> 首次在 GNOME Wayland 启动时，桌面会弹出一次「屏幕共享授权」窗口，勾选「记住选择」并点共享，以后自动静默恢复。电脑端打开 RustDesk AI 时会自动检测并拉起本机 AI 中枢。
 
-随后在主机浏览器打开 **`http://127.0.0.1:8770`**（本机访问免密）→ 点右上角 **⚙ 设置**，在 **① 主大脑 VLM** 选择你手头的任意模型源并点 **「测试连通」**：
+现在 **无需打开任何网页**，直接在 **电脑端 RustDesk AI 左侧点击「AI 模型配置」**（或手机连上后点 AI 抽屉顶栏调参图标），在 **① 主大脑 VLM** 选择你手头的任意模型源并点 **「测试连通」**（所有配置统一保存于被控电脑，手机与电脑实时同步、零冲突）：
 
 | 使用场景 | Base URL 示例 | Model 示例 | API Key |
 | :--- | :--- | :--- | :--- |
@@ -241,5 +242,5 @@ flutter build apk --release --target-platform android-arm64 --build-name=2.2.0-a
 ## 开源协议与说明
 - `rustdesk-ai-overlay/` 基于上游 [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk)（commit `c8fcee5`）改造，遵循 **AGPL-3.0** 协议完整公开补丁与新增客户端源码。
 - 后续路线图：
-  1. 将模型配置与一键测速页直接内嵌进 RustDesk AI 客户端内部（告别浏览器 `127.0.0.1:8770` 配置入口）；
-  2. 补齐 Windows / macOS 被控主机端控屏驱动与一键安装器。
+  1. 补齐 Windows / macOS 被控主机端控屏驱动（DXGI/SendInput、ScreenCaptureKit）与单文件一键安装器；
+  2. 支持更多桌面应用快捷编排与多主机云端预设同步。

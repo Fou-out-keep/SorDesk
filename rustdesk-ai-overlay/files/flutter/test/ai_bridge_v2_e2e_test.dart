@@ -112,5 +112,40 @@ void main() {
       text: '${AiBridge.reqPrefix}${jsonEncode({"op": "stream_stop"})}',
       sendReply: fakeCmSendChat,
     );
+
+    // 7. Verify v2.2 native encrypted settings RPC (get_settings + test_settings) against live hub!
+    final settingsCompleter = Completer<Map<String, dynamic>>();
+    final testCompleter = Completer<Map<String, dynamic>>();
+    void rpcSink(String raw) {
+      final evt = jsonDecode(raw.substring(AiBridge.evtPrefix.length))
+          as Map<String, dynamic>;
+      if (evt['type'] == 'settings_data' && !settingsCompleter.isCompleted) {
+        settingsCompleter.complete(evt);
+      }
+      if (evt['type'] == 'settings_test_result' && !testCompleter.isCompleted) {
+        testCompleter.complete(evt);
+      }
+    }
+
+    await ai.handleIncoming(
+      id: 99,
+      isClientMode: false,
+      text: '${AiBridge.reqPrefix}${jsonEncode({"op": "get_settings", "req_id": "r1"})}',
+      sendReply: rpcSink,
+    );
+    final stData = await settingsCompleter.future.timeout(const Duration(seconds: 8));
+    expect(stData['ok'], isTrue);
+    expect((stData['local_ocr'] as Map)['online'], isTrue);
+
+    await ai.handleIncoming(
+      id: 99,
+      isClientMode: false,
+      text: '${AiBridge.reqPrefix}${jsonEncode({"op": "test_settings", "req_id": "r2", "target": "all"})}',
+      sendReply: rpcSink,
+    );
+    final tRes = await testCompleter.future.timeout(const Duration(seconds: 10));
+    expect(tRes['ok'], isTrue);
+    // ignore: avoid_print
+    print('DART HOST SETTINGS RPC v2.2 PASS: ocr=${(stData["local_ocr"] as Map)["engine"]} test_all_ok=${tRes["ok"]}');
   });
 }

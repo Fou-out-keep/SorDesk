@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../common/ai_bridge.dart';
+import '../../common/widgets/ai_settings_sheet.dart';
 
 /// Flagship frosted-glass AI Voice Orb & Control Drawer mounted over
 /// RustDesk's native 60fps remote desktop canvas.
@@ -843,6 +844,24 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       ),
                     ],
                     const Spacer(),
+                    if (!compactKb)
+                      IconButton(
+                        key: const Key('rdai_open_settings'),
+                        visualDensity: VisualDensity.compact,
+                        constraints:
+                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                        tooltip: '主机 AI 配置',
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          unawaited(AiSettingsSheet.show(
+                            context,
+                            isRemoteClient: true,
+                            onSoftKeyboardToggle: widget.onSoftKeyboardToggle,
+                          ));
+                        },
+                        icon: const Icon(Icons.tune_rounded,
+                            size: 18, color: Color(0xFF7DD3FC)),
+                      ),
                     if (!compactKb)
                       IconButton(
                         visualDensity: VisualDensity.compact,

@@ -236,6 +236,43 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     expect(ai.feed.length, equals(beforeLen + 1));
 
+    // 10. Test v2.2 native AI Settings Sheet via __RDAI__ encrypted RPC + soft-keyboard unlock/relock!
+    await tester.tap(find.byKey(const Key('rdai_open_settings')));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(kbStates.last, isTrue);
+    final getReqRaw = sent.lastWhere((m) => m.contains('"op":"get_settings"'));
+    final getReqId = RegExp(r'"req_id":"([^"]+)"').firstMatch(getReqRaw)!.group(1)!;
+    await ai.handleIncoming(
+      id: 1,
+      isClientMode: true,
+      text:
+          '__RDAI_EVT__:{"type":"settings_data","req_id":"$getReqId","ok":true,"config":{"local_llm_base_url":"http://127.0.0.1:8731/v1","local_llm_model":"kllmq-qwen4-35b-a3b","local_llm_configured":true},"local_llm":{"online":true},"local_ocr":{"online":true,"engine":"RapidOCR PP-OCRv4 (内置纯CPU)"},"asr":{"engine":"qwen3-asr-1.7b (GPU)"},"gui_grounder":{"engine":"MAI-UI-8B (按需)"},"workspace":{"total_indexed_folders":258,"recent_ide_folders":10}}',
+      sendReply: (_) {},
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('rdai_settings_sheet')), findsOneWidget);
+    expect(find.text('AI 模型配置 · 当前主机'), findsOneWidget);
+    expect(find.text('RapidOCR PP-OCRv4 (内置纯CPU)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('rdai_test_llm_btn')));
+    await tester.pump(const Duration(milliseconds: 80));
+    final testReqRaw = sent.lastWhere((m) => m.contains('"op":"test_settings"'));
+    final testReqId = RegExp(r'"req_id":"([^"]+)"').firstMatch(testReqRaw)!.group(1)!;
+    await ai.handleIncoming(
+      id: 1,
+      isClientMode: true,
+      text:
+          '__RDAI_EVT__:{"type":"settings_test_result","req_id":"$testReqId","ok":true,"detail":"连通正常 (12ms)"}',
+      sendReply: (_) {},
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.textContaining('连通正常 (12ms)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('rdai_settings_close')));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(kbStates.last, isFalse);
+
     // Drain any toast notice timer cleanly
     await tester.pump(const Duration(seconds: 4));
     expect(tester.takeException(), isNull);

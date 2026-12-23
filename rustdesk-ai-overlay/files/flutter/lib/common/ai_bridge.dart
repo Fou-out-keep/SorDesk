@@ -49,6 +49,9 @@ class AiBridge {
   final RxList<AiFeedItem> feed = <AiFeedItem>[].obs;
   final Rxn<Map<String, dynamic>> pendingConfirm = Rxn<Map<String, dynamic>>();
   final Rxn<Map<String, dynamic>> pendingClarify = Rxn<Map<String, dynamic>>();
+  final RxBool localHubOnline = false.obs;
+  final Map<String, Completer<Map<String, dynamic>>> _rpcPending = {};
+  int _rpcSeq = 0;
 
   void Function(String msg)? _clientSender;
   String? _activeSessionKey;
@@ -107,6 +110,158 @@ class AiBridge {
     final sender = _clientSender;
     if (sender == null) return;
     sender('$reqPrefix${jsonEncode(payload)}');
+  }
+
+  Future<Map<String, dynamic>> _sendRpc(
+    Map<String, dynamic> payload, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final sender = _clientSender;
+    if (sender == null) {
+      throw StateError('未连接到远程主机');
+    }
+    final reqId = 'rpc_${DateTime.now().millisecondsSinceEpoch}_${++_rpcSeq}';
+    final comp = Completer<Map<String, dynamic>>();
+    _rpcPending[reqId] = comp;
+    _sendReq({...payload, 'req_id': reqId});
+    try {
+      return await comp.future.timeout(timeout);
+    } on TimeoutException {
+      _rpcPending.remove(reqId);
+      throw TimeoutException('主机响应超时（请确认电脑端已升级至 v2.2.0-ai1 且 AI 中枢在线）');
+    }
+  }
+
+  /// Auto-ensure local Recommend AI Hub is running on Linux desktop (single-app experience!).
+  Future<bool> ensureLocalHubRunning() async {
+    try {
+      final resp = await http
+          .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
+          .timeout(const Duration(seconds: 2));
+      if (resp.statusCode == 200) {
+        localHubOnline.value = true;
+        return true;
+      }
+    } catch (_) {}
+
+    if (Platform.isLinux) {
+      try {
+        final r = await Process.run(
+          'systemctl',
+          ['--user', 'start', 'recommend-hub.service'],
+        ).timeout(const Duration(seconds: 4));
+        if (r.exitCode == 0) {
+          await Future.delayed(const Duration(milliseconds: 1200));
+        }
+      } catch (_) {}
+      try {
+        final resp = await http
+            .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
+            .timeout(const Duration(seconds: 2));
+        localHubOnline.value = resp.statusCode == 200;
+        return localHubOnline.value;
+      } catch (_) {}
+    }
+    localHubOnline.value = false;
+    return false;
+  }
+
+  /// Fetch unified host settings + built-in base status (Single Source of Truth = Controlled Host).
+  Future<Map<String, dynamic>> fetchHostSettings({
+    required bool isRemoteClient,
+  }) async {
+    if (isRemoteClient) {
+      return await _sendRpc({'op': 'get_settings'});
+    }
+    return await _fetchLocalHostSettingsDirect();
+  }
+
+  /// Save host settings patch directly on controlled host and refresh status.
+  Future<Map<String, dynamic>> saveHostSettings(
+    Map<String, dynamic> patch, {
+    required bool isRemoteClient,
+  }) async {
+    if (isRemoteClient) {
+      return await _sendRpc({'op': 'save_settings', 'patch': patch});
+    }
+    return await _saveLocalHostSettingsDirect(patch);
+  }
+
+  /// Run live connectivity test on controlled host (`llm` | `asr` | `gui` | `ocr` | `all`).
+  Future<Map<String, dynamic>> testHostSettings(
+    Map<String, dynamic> req, {
+    required bool isRemoteClient,
+  }) async {
+    if (isRemoteClient) {
+      return await _sendRpc(
+        {'op': 'test_settings', ...req},
+        timeout: const Duration(seconds: 12),
+      );
+    }
+    return await _testLocalHostSettingsDirect(req);
+  }
+
+  Future<Map<String, dynamic>> _fetchLocalHostSettingsDirect() async {
+    final stResp = await http
+        .get(Uri.parse('$_hubBaseUrl/api/status'), headers: _hubHeaders())
+        .timeout(const Duration(seconds: 4));
+    if (stResp.statusCode != 200) {
+      throw StateError('无法连接本机 AI 中枢 (${stResp.statusCode})');
+    }
+    final st = jsonDecode(stResp.body) as Map<String, dynamic>;
+    localHubOnline.value = true;
+    Map<String, dynamic> presets = {};
+    try {
+      final prResp = await http
+          .get(Uri.parse('$_hubBaseUrl/api/providers/presets'),
+              headers: _hubHeaders())
+          .timeout(const Duration(seconds: 3));
+      if (prResp.statusCode == 200) {
+        presets = jsonDecode(prResp.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return {
+      'ok': true,
+      'config': st['config'] ?? {},
+      'local_llm': st['local_llm'] ?? {},
+      'local_ocr': st['local_ocr'] ?? {},
+      'asr': st['asr'] ?? {},
+      'gui_grounder': st['gui_grounder'] ?? {},
+      'turn_detector': st['turn_detector'] ?? {},
+      'workspace': st['workspace'] ?? {},
+      'presets': presets,
+    };
+  }
+
+  Future<Map<String, dynamic>> _saveLocalHostSettingsDirect(
+      Map<String, dynamic> patch) async {
+    final resp = await http
+        .post(
+          Uri.parse('$_hubBaseUrl/api/settings'),
+          headers: _hubHeaders(jsonContent: true),
+          body: jsonEncode(patch),
+        )
+        .timeout(const Duration(seconds: 6));
+    if (resp.statusCode != 200) {
+      return {'ok': false, 'error': '保存失败 (${resp.statusCode}): ${resp.body}'};
+    }
+    final fresh = await _fetchLocalHostSettingsDirect();
+    return {...fresh, 'saved': true};
+  }
+
+  Future<Map<String, dynamic>> _testLocalHostSettingsDirect(
+      Map<String, dynamic> req) async {
+    final resp = await http
+        .post(
+          Uri.parse('$_hubBaseUrl/api/settings/test'),
+          headers: _hubHeaders(jsonContent: true),
+          body: jsonEncode(req),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      return {'ok': false, 'detail': '测速接口异常 (${resp.statusCode})'};
+    }
+    return jsonDecode(resp.body) as Map<String, dynamic>;
   }
 
   void sendPing() {
@@ -479,6 +634,16 @@ class AiBridge {
   void _handleClientEvent(Map<String, dynamic> evt) {
     if (_isDuplicateEvent(evt)) return;
     final type = (evt['type'] ?? '').toString();
+    if (type == 'settings_data' ||
+        type == 'settings_saved' ||
+        type == 'settings_test_result') {
+      final rid = (evt['req_id'] ?? '').toString();
+      final comp = _rpcPending.remove(rid);
+      if (comp != null && !comp.isCompleted) {
+        comp.complete(evt);
+      }
+      return;
+    }
     if (type == 'pong') {
       hostReady.value = evt['hub_ok'] == true;
       final asr = (evt['asr'] ?? '').toString();
@@ -1075,6 +1240,67 @@ class AiBridge {
             )
             .timeout(const Duration(seconds: 5));
       } catch (_) {}
+      return;
+    }
+
+    if (op == 'get_settings') {
+      final reqId = (req['req_id'] ?? '').toString();
+      try {
+        final data = await _fetchLocalHostSettingsDirect();
+        _sendHostEvt(connId, {'type': 'settings_data', 'req_id': reqId, ...data});
+      } catch (e) {
+        _sendHostEvt(connId, {
+          'type': 'settings_data',
+          'req_id': reqId,
+          'ok': false,
+          'error': '$e',
+        });
+      }
+      return;
+    }
+
+    if (op == 'save_settings') {
+      final reqId = (req['req_id'] ?? '').toString();
+      final patch = req['patch'] is Map
+          ? Map<String, dynamic>.from(req['patch'] as Map)
+          : <String, dynamic>{};
+      try {
+        final data = await _saveLocalHostSettingsDirect(patch);
+        _sendHostEvt(connId, {'type': 'settings_saved', 'req_id': reqId, ...data});
+      } catch (e) {
+        _sendHostEvt(connId, {
+          'type': 'settings_saved',
+          'req_id': reqId,
+          'ok': false,
+          'error': '$e',
+        });
+      }
+      return;
+    }
+
+    if (op == 'test_settings') {
+      final reqId = (req['req_id'] ?? '').toString();
+      final testPayload = <String, dynamic>{
+        'target': (req['target'] ?? 'llm').toString(),
+        if (req['base_url'] != null) 'base_url': req['base_url'],
+        if (req['api_key'] != null) 'api_key': req['api_key'],
+        if (req['model'] != null) 'model': req['model'],
+      };
+      try {
+        final data = await _testLocalHostSettingsDirect(testPayload);
+        _sendHostEvt(connId, {
+          'type': 'settings_test_result',
+          'req_id': reqId,
+          ...data,
+        });
+      } catch (e) {
+        _sendHostEvt(connId, {
+          'type': 'settings_test_result',
+          'req_id': reqId,
+          'ok': false,
+          'detail': '$e',
+        });
+      }
       return;
     }
 
