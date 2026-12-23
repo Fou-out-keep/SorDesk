@@ -1294,7 +1294,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 child: Container(
                   key: const Key('rdai_duplex_active_bar'),
                   height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
                     gradient: const LinearGradient(
                       colors: [Color(0xFF064E3B), Color(0xFF0F766E)],
@@ -1305,16 +1305,16 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   child: Row(
                     children: [
                       const Icon(Icons.graphic_eq_rounded,
-                          color: Color(0xFF6EE7B7), size: 20),
-                      const SizedBox(width: 8),
+                          color: Color(0xFF6EE7B7), size: 18),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          run ? '执行中 · 开口可打断' : '免提连麦中 · 直接说话',
+                          run ? '执行中 · 开口打断' : '免提中 · 直接说话',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 13.5,
+                              fontSize: 13,
                               fontWeight: FontWeight.w600),
                         ),
                       ),

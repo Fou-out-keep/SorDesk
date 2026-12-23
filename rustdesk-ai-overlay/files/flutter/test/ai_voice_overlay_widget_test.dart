@@ -207,7 +207,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const Key('rdai_duplex_active_bar')), findsOneWidget);
     expect(find.text('35B直连'), findsOneWidget);
-    expect(find.text('免提连麦中 · 直接说话'), findsOneWidget);
+    expect(find.text('免提中 · 直接说话'), findsOneWidget);
     expect(sent.any((m) => m.contains('"op":"stream_start"') && m.contains('"mode":"precision"')), isTrue);
     await tester.tap(find.byKey(const Key('rdai_duplex_mode_chip')));
     await tester.pump(const Duration(milliseconds: 80));
