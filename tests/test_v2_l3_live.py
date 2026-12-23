@@ -2,7 +2,7 @@
 Recommend v2.1 — Level 3 Live End-to-End Integration Test Suite.
 
 Exercises the running `recommend-hub` (:8770) end-to-end:
-  1. GET /api/v2/status feature, GPU Qwen3-ASR-1.7B (:8006), universal workspace index & TTS=off check.
+  1. GET /api/v2/status feature, Primary Gateway / external ASR, universal workspace index & TTS=off check.
   2. POST /api/tts/synthesize -> generates test Chinese 16kHz PCM16 speech fixture (dev-only test input).
   3. WebSocket /ws/voice_stream v2.1 default hands-free precision direct loop:
        - stream_start (mode=precision -> Smart Turn v3.2 + GPU Qwen3-ASR-1.7B + Qwen4-35B)
@@ -65,8 +65,8 @@ async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
     assert data["ocr"]["online"] is True and data["ocr"]["builtin_ready"] is True, data["ocr"]
     assert "PP-OCRv6" in data["ocr"]["engine"], data["ocr"]
     assert "atspi" in data and "available" in data["atspi"], data
-    assert data["asr"]["mode"] == "external" and data["asr"]["external_configured"] is True, data["asr"]
-    assert data["gui_grounder"]["mode"] in ("external", "main_brain_fallback"), data["gui_grounder"]
+    assert data["asr"]["mode"] in ("external", "primary_gateway") and data["asr"]["external_configured"] is True, data["asr"]
+    assert data["gui_grounder"]["mode"] in ("external", "primary_gateway", "main_brain_fallback"), data["gui_grounder"]
     assert data["workspace"]["total_indexed_folders"] >= 5, data["workspace"]
     assert data["turn_detector"]["smart_turn_ready"] is True
     assert data["turn_detector"]["silero_vad_ready"] is True
@@ -213,6 +213,9 @@ async def test_6_presets_and_connectivity_api(client: httpx.AsyncClient):
     rp = await client.get(f"{BASE}/api/providers/presets")
     assert rp.status_code == 200, rp.text
     presets = rp.json()
+    presets_raw = json.dumps(presets, ensure_ascii=False).lower()
+    for banned in (":8006", ":8007", ":8731", "kllmq"):
+        assert banned not in presets_raw, f"Non-universal preset leaked: {banned}"
     assert len(presets.get("llm", [])) >= 4 and len(presets.get("asr", [])) >= 3, presets
 
     rt = await client.post(f"{BASE}/api/settings/test", json={"target": "all"})

@@ -170,23 +170,26 @@ class GuiGrounder:
         return self._http_cloud
 
     def is_available(self) -> bool:
-        return bool((config.gui_base_url or "").strip())
+        eff_url, _, _, _ = config.resolved_gui_endpoint()
+        return bool(eff_url)
 
     def status(self) -> dict[str, Any]:
-        ext_url = (config.gui_base_url or "").strip()
-        if ext_url:
-            mode = "external"
-            engine = f"{config.gui_model or 'MAI-UI-8B'} (外部定位 API)"
+        eff_url, _, eff_model, reused_primary = config.resolved_gui_endpoint()
+        if eff_url:
+            mode = "primary_gateway" if reused_primary else "external"
+            suffix = "复用主大脑网关" if reused_primary else "外部定位 API"
+            engine = f"{eff_model or 'MAI-UI-8B'} ({suffix})"
         else:
             mode = "main_brain_fallback"
-            engine = "未配置外部接口（自动由主大脑看图定位）"
+            engine = "未配置专用定位（自动由主大脑看图定位）"
         return {
-            "available": bool(ext_url),
+            "available": bool(eff_url),
             "mode": mode,
             "engine": engine,
-            "external_configured": bool(ext_url),
-            "external_base_url": ext_url,
-            "model": config.gui_model or "MAI-UI-8B",
+            "external_configured": bool(eff_url),
+            "reused_primary_gateway": reused_primary,
+            "external_base_url": eff_url,
+            "model": eff_model,
         }
 
     async def _query_endpoint(
@@ -237,13 +240,12 @@ class GuiGrounder:
     ) -> dict[str, Any]:
         """Locate `target_desc` on `screenshot_jpeg` via configured external GUI grounding API."""
         t0 = time.time()
-        ext_url = (config.gui_base_url or "").strip()
+        ext_url, api_key, model_name, _ = config.resolved_gui_endpoint()
         if not ext_url:
             raise RuntimeError("未配置外部图标定位 API，请改用主大脑视觉坐标")
 
         endpoint_url = _chat_completions_url(ext_url)
-        api_key = config.gui_api_key
-        model_name = config.gui_model or "MAI-UI-8B"
+        model_name = model_name or "MAI-UI-8B"
 
         with Image.open(io.BytesIO(screenshot_jpeg)) as full_img:
             orig_w, orig_h = full_img.size

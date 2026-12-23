@@ -46,26 +46,31 @@ class AppConfig:
         self.port: int = int(get("PORT", "8770"))
 
         # 1. Primary Vision-Language Brain (OpenAI-compatible URL + Key + Model)
-        self.local_llm_base_url: str = get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8731/v1").rstrip("/")
+        # Universal default points to standard Ollama local endpoint; overridden by config.env or data/settings.json
+        self.local_llm_base_url: str = get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
         self.local_llm_api_key: str = get("LOCAL_LLM_API_KEY", "")
-        self.local_llm_model: str = get("LOCAL_LLM_MODEL", "kllmq-qwen4-35b-a3b")
+        self.local_llm_model: str = get("LOCAL_LLM_MODEL", "qwen2.5vl:7b")
 
-        # 2. Optional External High-Precision ASR API (blank = built-in CPU SenseVoice-Small 0.23B)
+        # 2. Optional High-Precision ASR API
+        #    - URL & Model both blank -> built-in pure CPU SenseVoice-Small (0.23B)
+        #    - URL blank & Model filled -> automatically reuses Primary Brain URL + API Key!
         self.asr_base_url: str = get("ASR_BASE_URL", "").rstrip("/")
         self.asr_api_key: str = get("ASR_API_KEY", "")
         self.asr_model: str = get("ASR_MODEL", "")
         self.asr_protocol: str = get("ASR_PROTOCOL", "auto")  # auto | openai_audio | chat_audio
         self.asr_language: str = get("ASR_LANGUAGE", "zh")
 
-        # 3. Optional External GUI Icon Grounding API (blank = Main Brain VLM coordinates directly)
+        # 3. Optional GUI Icon Grounding API
+        #    - URL & Model both blank -> Primary VLM Brain direct coordinates
+        #    - URL blank & Model filled -> automatically reuses Primary Brain URL + API Key!
         self.gui_base_url: str = get("GUI_BASE_URL", "").rstrip("/")
         self.gui_api_key: str = get("GUI_API_KEY", "")
-        self.gui_model: str = get("GUI_MODEL", "MAI-UI-8B")
+        self.gui_model: str = get("GUI_MODEL", "")
 
-        # Built-in PP-OCRv6 Small/Tiny (pure CPU, parallel Rec + incremental box cache, 0 KllmQ dependency)
+        # Built-in PP-OCRv6 Small/Tiny (pure CPU, parallel Rec + incremental box cache, 0 external dependency)
         self.ocr_mode: str = get("OCR_MODE", "builtin")  # builtin | auto | external
         self.ocr_profile: str = get("OCR_PROFILE", "small")  # small (29.7MB, 100% acc) | tiny (6MB, ~169ms)
-        self.local_ocr_url: str = get("LOCAL_OCR_URL", "http://127.0.0.1:8002").rstrip("/")
+        self.local_ocr_url: str = get("LOCAL_OCR_URL", "").rstrip("/")
 
         # Secondary Cloud Brain (OpenAI official or relay endpoint)
         self.openai_base_url: str = get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -96,6 +101,46 @@ class AppConfig:
         self.access_token: str = token
 
         self._load_runtime_overrides()
+
+    def resolved_asr_endpoint(self) -> tuple[str, str, str, bool]:
+        """
+        Resolve effective external ASR endpoint (base_url, api_key, model, reused_primary):
+          - Explicit `asr_base_url` -> use it (inheriting primary key when same gateway and `asr_api_key` blank).
+          - Blank `asr_base_url` + non-empty `asr_model` -> reuse Primary Brain URL & API Key automatically!
+          - Both blank -> ('', '', '', False) meaning built-in pure CPU SenseVoice-Small.
+        """
+        raw_url = (self.asr_base_url or "").strip().rstrip("/")
+        raw_key = (self.asr_api_key or "").strip()
+        raw_model = (self.asr_model or "").strip()
+        primary_url = (self.local_llm_base_url or "").strip().rstrip("/")
+        primary_key = (self.local_llm_api_key or "").strip()
+
+        if raw_url:
+            eff_key = raw_key or (primary_key if raw_url == primary_url else "")
+            return raw_url, eff_key, raw_model or "whisper-1", False
+        if raw_model and primary_url:
+            return primary_url, raw_key or primary_key, raw_model, True
+        return "", "", "", False
+
+    def resolved_gui_endpoint(self) -> tuple[str, str, str, bool]:
+        """
+        Resolve effective external GUI Grounding endpoint (base_url, api_key, model, reused_primary):
+          - Explicit `gui_base_url` -> use it (inheriting primary key when same gateway and `gui_api_key` blank).
+          - Blank `gui_base_url` + non-empty `gui_model` -> reuse Primary Brain URL & API Key automatically!
+          - Both blank -> ('', '', '', False) meaning Primary VLM Brain direct vision coordinates.
+        """
+        raw_url = (self.gui_base_url or "").strip().rstrip("/")
+        raw_key = (self.gui_api_key or "").strip()
+        raw_model = (self.gui_model or "").strip()
+        primary_url = (self.local_llm_base_url or "").strip().rstrip("/")
+        primary_key = (self.local_llm_api_key or "").strip()
+
+        if raw_url:
+            eff_key = raw_key or (primary_key if raw_url == primary_url else "")
+            return raw_url, eff_key, raw_model or "MAI-UI-8B", False
+        if raw_model and primary_url:
+            return primary_url, raw_key or primary_key, raw_model, True
+        return "", "", "", False
 
     def _load_runtime_overrides(self) -> None:
         if not SETTINGS_JSON_PATH.exists():

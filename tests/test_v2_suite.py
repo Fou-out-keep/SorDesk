@@ -200,10 +200,9 @@ def test_v23_pure_external_api_and_workspace():
 
     asyncio.run(_test_kw_cache())
 
-    # 2. Standalone optional GPU service launcher scripts exist & are executable
-    for sname in ("start_qwen3_asr.sh", "start_mai_ui.sh"):
-        sp = ROOT_DIR / "scripts" / sname
-        assert sp.is_file() and os.access(sp, os.X_OK), sp
+    # 2. Obsolete hardcoded-port standalone scripts removed (pure universal OpenAI-compatible APIs only!)
+    for removed_script in ("scripts/start_qwen3_asr.sh", "scripts/start_mai_ui.sh"):
+        assert not (ROOT_DIR / removed_script).exists(), f"Obsolete hardcoded-port script still present: {removed_script}"
 
     # 3. Universal zero-hardcode workspace index discovers roots, IDE recent projects & resolves folders
     repo_root = str(Path(__file__).resolve().parent.parent)
@@ -278,30 +277,60 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
     finally:
         config.local_llm_base_url = orig_llm_url
 
-    # 3. Clean 2-tier ASR: external API vs built-in CPU SenseVoice (ZERO background GPU probing)
-    orig_asr_url, orig_asr_model = config.asr_base_url, config.asr_model
+    # 3. Universal 3-mode ASR: explicit external URL | reuse Primary Gateway (blank URL + model) | built-in CPU SenseVoice
+    orig_asr_url, orig_asr_model, orig_asr_key = config.asr_base_url, config.asr_model, config.asr_api_key
+    orig_prim_url, orig_prim_key = config.local_llm_base_url, config.local_llm_api_key
     try:
+        config.local_llm_base_url = "https://gateway.example.com/v1"
+        config.local_llm_api_key = "sk-primary-test"
+        # 3a) Explicit external ASR API
         config.asr_base_url = "https://api.siliconflow.cn/v1"
         config.asr_model = "FunAudioLLM/SenseVoiceSmall"
+        config.asr_api_key = ""
         st_ext = asr_service.status()
         assert st_ext["external_configured"] is True and st_ext["mode"] == "external", st_ext
+        # 3b) Blank URL + filled model -> automatically reuses Primary Brain URL & API Key!
         config.asr_base_url = ""
+        config.asr_model = "Qwen3-ASR-1.7B"
+        eff_u, eff_k, eff_m, reused = config.resolved_asr_endpoint()
+        assert reused is True and eff_u == "https://gateway.example.com/v1" and eff_k == "sk-primary-test" and eff_m == "Qwen3-ASR-1.7B"
+        st_reuse = asr_service.status()
+        assert st_reuse["mode"] == "primary_gateway" and "复用主大脑网关" in st_reuse["engine"], st_reuse
+        # 3c) Both blank -> built-in pure CPU SenseVoice-Small
+        config.asr_base_url = ""
+        config.asr_model = ""
         st_def = asr_service.status()
         assert st_def["external_configured"] is False and st_def["mode"] == "builtin_cpu" and st_def["builtin_sensevoice_ready"] is True, st_def
     finally:
-        config.asr_base_url, config.asr_model = orig_asr_url, orig_asr_model
+        config.asr_base_url, config.asr_model, config.asr_api_key = orig_asr_url, orig_asr_model, orig_asr_key
+        config.local_llm_base_url, config.local_llm_api_key = orig_prim_url, orig_prim_key
 
-    # 4. Clean 2-tier GUI Grounder: external API vs main_brain_fallback (ZERO local auto-spawning)
-    orig_gui_url = config.gui_base_url
+    # 4. Universal 3-mode GUI Grounder: explicit URL | reuse Primary Gateway | Main Brain direct vision
+    orig_gui_url, orig_gui_model, orig_gui_key = config.gui_base_url, config.gui_model, config.gui_api_key
+    orig_prim_url2, orig_prim_key2 = config.local_llm_base_url, config.local_llm_api_key
     try:
-        config.gui_base_url = "http://127.0.0.1:8007/v1"
+        config.local_llm_base_url = "https://gateway.example.com/v1"
+        config.local_llm_api_key = "sk-primary-test"
+        config.gui_base_url = "http://127.0.0.1:8000/v1"
+        config.gui_model = "MAI-UI-8B"
         st_g1 = gui_grounder.status()
         assert st_g1["mode"] == "external" and st_g1["available"] is True, st_g1
+        # Blank URL + model -> automatically reuses Primary Brain URL & Key!
         config.gui_base_url = ""
+        config.gui_model = "MAI-UI-8B"
+        config.gui_api_key = ""
+        gu, gk, gm, greused = config.resolved_gui_endpoint()
+        assert greused is True and gu == "https://gateway.example.com/v1" and gk == "sk-primary-test" and gm == "MAI-UI-8B"
+        st_gr = gui_grounder.status()
+        assert st_gr["mode"] == "primary_gateway" and st_gr["available"] is True and "复用主大脑网关" in st_gr["engine"], st_gr
+        # Both blank -> Main Brain direct vision fallback
+        config.gui_base_url = ""
+        config.gui_model = ""
         st_g2 = gui_grounder.status()
         assert st_g2["mode"] == "main_brain_fallback" and st_g2["available"] is False, st_g2
     finally:
-        config.gui_base_url = orig_gui_url
+        config.gui_base_url, config.gui_model, config.gui_api_key = orig_gui_url, orig_gui_model, orig_gui_key
+        config.local_llm_base_url, config.local_llm_api_key = orig_prim_url2, orig_prim_key2
 
 
 def test_v25_pipeline_speed_and_accuracy():

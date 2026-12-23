@@ -715,21 +715,22 @@ async def get_provider_presets(request: Request):
     _check_http_auth(request)
     return {
         "llm": [
-            {"id": "kllmq", "label": "本机 KllmQ", "base_url": "http://127.0.0.1:8731/v1", "model": "kllmq-qwen4-35b-a3b", "need_key": False},
             {"id": "ollama", "label": "Ollama (本地)", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl:7b", "need_key": False},
             {"id": "lmstudio", "label": "LM Studio", "base_url": "http://127.0.0.1:1234/v1", "model": "qwen2.5-vl-7b-instruct", "need_key": False},
             {"id": "dashscope", "label": "阿里云百炼 (Qwen-VL)", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-vl-max-latest", "need_key": True},
-            {"id": "openai", "label": "OpenAI / 中转", "base_url": "https://api.openai.com/v1", "model": "gpt-4o", "need_key": True},
+            {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4o", "need_key": True},
+            {"id": "custom_gateway", "label": "自定义 / 聚合网关", "base_url": "http://127.0.0.1:8000/v1", "model": "", "need_key": False},
         ],
         "asr": [
             {"id": "builtin", "label": "内置 CPU SenseVoice (留空)", "base_url": "", "model": "", "protocol": "auto"},
-            {"id": "local_qwen3", "label": "独立 GPU Qwen3-ASR-1.7B", "base_url": "http://127.0.0.1:8006/v1", "model": "Qwen3-ASR-1.7B", "protocol": "chat_audio"},
+            {"id": "reuse_primary", "label": "复用主大脑网关", "base_url": "", "model": "Qwen3-ASR-1.7B", "protocol": "auto"},
             {"id": "siliconflow", "label": "硅基流动 (SenseVoice)", "base_url": "https://api.siliconflow.cn/v1", "model": "FunAudioLLM/SenseVoiceSmall", "protocol": "openai_audio"},
             {"id": "openai_whisper", "label": "OpenAI Whisper", "base_url": "https://api.openai.com/v1", "model": "whisper-1", "protocol": "openai_audio"},
         ],
         "gui": [
-            {"id": "builtin", "label": "主大脑直接看图定位 (留空)", "base_url": "", "model": "MAI-UI-8B"},
-            {"id": "remote_mai", "label": "独立 MAI-UI-8B (:8007)", "base_url": "http://127.0.0.1:8007/v1", "model": "MAI-UI-8B"},
+            {"id": "builtin", "label": "主大脑直连 (留空)", "base_url": "", "model": ""},
+            {"id": "reuse_primary", "label": "复用主大脑网关", "base_url": "", "model": "MAI-UI-8B"},
+            {"id": "custom_gui", "label": "独立视觉接口", "base_url": "http://127.0.0.1:8000/v1", "model": "MAI-UI-8B"},
         ],
     }
 
@@ -739,6 +740,8 @@ class TestConnReq(BaseModel):
     base_url: str | None = None
     api_key: str | None = None
     model: str | None = None
+    primary_base_url: str | None = None
+    primary_api_key: str | None = None
 
 
 async def _probe_openai_endpoint(base_url: str, api_key: str, model: str, allow_chat_fallback: bool = True) -> dict[str, Any]:
@@ -808,11 +811,26 @@ async def test_settings_connectivity(request: Request, body: TestConnReq):
         return {"target": "llm", **res}
 
     if target == "asr":
-        base = (body.base_url if body.base_url is not None else config.asr_base_url).strip()
-        key = body.api_key if (body.api_key is not None and body.api_key != "") else config.asr_api_key
-        model = (body.model if body.model is not None else config.asr_model).strip()
-        if base:
-            res = await _probe_openai_endpoint(base, key, model, allow_chat_fallback=False)
+        raw_base = (body.base_url if body.base_url is not None else config.asr_base_url).strip().rstrip("/")
+        raw_model = (body.model if body.model is not None else config.asr_model).strip()
+        raw_key = body.api_key if (body.api_key is not None and body.api_key != "") else config.asr_api_key
+        primary_url = (body.primary_base_url if body.primary_base_url is not None else config.local_llm_base_url).strip().rstrip("/")
+        primary_key = (body.primary_api_key if (body.primary_api_key is not None and body.primary_api_key != "") else config.local_llm_api_key).strip()
+
+        reused = False
+        eff_base = raw_base
+        eff_key = raw_key
+        if not eff_base and raw_model and primary_url:
+            eff_base = primary_url
+            eff_key = raw_key or primary_key
+            reused = True
+        elif eff_base and not eff_key and eff_base == primary_url:
+            eff_key = primary_key
+
+        if eff_base:
+            res = await _probe_openai_endpoint(eff_base, eff_key, raw_model, allow_chat_fallback=False)
+            if reused and res.get("ok"):
+                res["detail"] = f"复用主大脑网关 · {res['detail']}"
             return {"target": "asr", **res}
         st = asr_service.status()
         return {
@@ -824,11 +842,26 @@ async def test_settings_connectivity(request: Request, body: TestConnReq):
         }
 
     if target == "gui":
-        base = (body.base_url if body.base_url is not None else config.gui_base_url).strip()
-        key = body.api_key if (body.api_key is not None and body.api_key != "") else config.gui_api_key
-        model = (body.model if body.model is not None else config.gui_model).strip()
-        if base:
-            res = await _probe_openai_endpoint(base, key, model, allow_chat_fallback=False)
+        raw_base = (body.base_url if body.base_url is not None else config.gui_base_url).strip().rstrip("/")
+        raw_model = (body.model if body.model is not None else config.gui_model).strip()
+        raw_key = body.api_key if (body.api_key is not None and body.api_key != "") else config.gui_api_key
+        primary_url = (body.primary_base_url if body.primary_base_url is not None else config.local_llm_base_url).strip().rstrip("/")
+        primary_key = (body.primary_api_key if (body.primary_api_key is not None and body.primary_api_key != "") else config.local_llm_api_key).strip()
+
+        reused = False
+        eff_base = raw_base
+        eff_key = raw_key
+        if not eff_base and raw_model and primary_url:
+            eff_base = primary_url
+            eff_key = raw_key or primary_key
+            reused = True
+        elif eff_base and not eff_key and eff_base == primary_url:
+            eff_key = primary_key
+
+        if eff_base:
+            res = await _probe_openai_endpoint(eff_base, eff_key, raw_model, allow_chat_fallback=False)
+            if reused and res.get("ok"):
+                res["detail"] = f"复用主大脑网关 · {res['detail']}"
             return {"target": "gui", **res}
         st = gui_grounder.status()
         return {

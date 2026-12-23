@@ -475,25 +475,6 @@ async def _call_openai_compat(
     return content, label
 
 
-async def _call_local_gemma4(
-    messages: list[dict[str, Any]],
-    screenshot_jpeg: bytes | None = None,
-    pre_resized_jpeg: bytes | None = None,
-) -> tuple[str, str]:
-    """Always-on local Gemma-4-E2B (:8003) multimodal backup when Qwen4-35B (:8730) is offline."""
-    return await _call_openai_compat(
-        base_url="http://127.0.0.1:8003/v1",
-        api_key="",
-        model="gemma-4-e2b",
-        messages=messages,
-        screenshot_jpeg=screenshot_jpeg,
-        use_proxy=False,
-        label="本地 Gemma4-E2B (Qwen4离线接管)",
-        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
-        pre_resized_jpeg=pre_resized_jpeg,
-    )
-
-
 async def _call_local_llm(
     messages: list[dict[str, Any]],
     screenshot_jpeg: bytes | None = None,
@@ -511,12 +492,10 @@ async def _call_local_llm(
             "chat_template_kwargs": {"enable_thinking": think_on},
         }
         if think_on:
-            # P0-1: Native KllmQ hard thinking cap -> guarantees </think> closes cleanly within adaptive budget
+            # Native hard thinking cap -> guarantees </think> closes cleanly within adaptive budget
             extra["max_thinking_tokens"] = budget
 
-    label = (f"本地 {config.local_llm_model}" if not use_proxy else f"主大脑 {config.local_llm_model}") + (
-        " (短思考)" if think_on else ""
-    )
+    label = (f"主大脑 {config.local_llm_model}") + (" (短思考)" if think_on else "")
     try:
         return await _call_openai_compat(
             base_url=config.local_llm_base_url,
@@ -545,7 +524,7 @@ async def _call_local_llm(
                 extra_body=None,
                 pre_resized_jpeg=pre_resized_jpeg,
             )
-        # Auto-discover renamed primary model ID on HTTP 404 (e.g. KllmQ / Ollama / LM Studio)
+        # Auto-discover renamed primary model ID on HTTP 404 (Ollama / LM Studio / vLLM / gateways)
         if isinstance(exc, httpx.HTTPStatusError) and status_code == 404:
             try:
                 hdrs = {"Authorization": f"Bearer {config.local_llm_api_key}"} if config.local_llm_api_key else {}
@@ -557,7 +536,7 @@ async def _call_local_llm(
                         (
                             mid
                             for mid in ids
-                            if mid and not any(k in mid.lower() for k in ("ocr", "asr", "whisper", "tts", "gemma-4-e2b", "embedding"))
+                            if mid and not any(k in mid.lower() for k in ("ocr", "asr", "whisper", "tts", "mai-ui", "embedding"))
                         ),
                         ids[0] if ids else "",
                     )
@@ -584,20 +563,15 @@ async def _call_local_llm(
             config.local_llm_base_url,
             status_code or type(exc).__name__,
         )
-        # 1) Prefer secondary OpenAI endpoint if configured
+        # Failover to configured secondary OpenAI-compatible cloud brain if available
         if config.openai_api_key:
             try:
                 content, _ = await _call_openai_relay(
                     messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
                 )
-                return content, f"OpenAI {config.openai_model} (主大脑离线自动接管)"
+                return content, f"备用云端 {config.openai_model} (主大脑离线接管)"
             except Exception as cloud_exc:
-                logger.warning("OpenAI failover also failed: %s", cloud_exc)
-        # 2) On local KllmQ host only, try always-on Gemma4-E2B (:8003) backup
-        if is_kllmq:
-            return await _call_local_gemma4(
-                messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
-            )
+                logger.warning("Secondary cloud failover also failed: %s", cloud_exc)
         raise
 
 
@@ -622,7 +596,7 @@ async def _call_openai_relay(
 
 async def _call_gemini(messages: list[dict[str, Any]], screenshot_jpeg: bytes | None = None) -> tuple[str, str]:
     if not config.gemini_api_key:
-        raise RuntimeError("未配置 Gemini API Key，请先在设置中填入，或切回「Qwen4 本地 / GPT」")
+        raise RuntimeError("未配置 Gemini API Key，请先在设置中填入，或切回「主大脑 / 备用云端」")
 
     vlm_jpeg = _resize_for_vlm(screenshot_jpeg, max_width=1280, quality=78)
     system_text = ""
@@ -659,7 +633,7 @@ async def _call_gemini(messages: list[dict[str, Any]], screenshot_jpeg: bytes | 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.gemini_model}:generateContent"
     r = await _get_cloud_http().post(url, params={"key": config.gemini_api_key}, json=body)
     if r.status_code == 429:
-        raise RuntimeError("Gemini API 触发限流 (429)，建议切回本地 Qwen4 或 GPT 档位")
+        raise RuntimeError("Gemini API 触发限流 (429)，建议切回「主大脑」或「备用云端」档位")
     r.raise_for_status()
     data = r.json()
     parts_out = data["candidates"][0]["content"]["parts"]
@@ -1144,9 +1118,9 @@ class AgentOrchestrator:
                     busy, active_s, max_s = step_sat
                     if busy:
                         hint_msg = (
-                            "本地 Qwen4 未启动，自动切换备用大脑..."
+                            "主大脑服务离线，自动切换备用大脑..."
                             if max_s == 0
-                            else f"本地 Qwen4 满载 ({active_s}/{max_s}路)，排队中..."
+                            else f"主大脑模型满载 ({active_s}/{max_s}路)，排队中..."
                         )
                         await emit({
                             "type": "step",

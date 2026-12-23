@@ -104,8 +104,8 @@ void main() {
     await tester.tap(orbFinder);
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const Key('rdai_control_drawer')), findsOneWidget);
-    expect(find.text('Qwen4 本地'), findsOneWidget);
-    expect(find.text('GPT 云端'), findsOneWidget);
+    expect(find.text('主大脑'), findsOneWidget);
+    expect(find.text('备用云端'), findsOneWidget);
     expect(find.text('智能混合'), findsOneWidget);
     expect(find.text('按住 说话'), findsOneWidget);
     expect(find.byIcon(Icons.volume_up_rounded), findsNothing);
@@ -240,7 +240,7 @@ void main() {
       id: 1,
       isClientMode: true,
       text:
-          '__RDAI_EVT__:{"type":"settings_data","req_id":"$getReqId","ok":true,"config":{"local_llm_base_url":"http://127.0.0.1:8731/v1","local_llm_model":"kllmq-qwen4-35b-a3b","local_llm_configured":true,"asr_base_url":"http://127.0.0.1:8006/v1","asr_model":"Qwen3-ASR-1.7B"},"local_llm":{"online":true},"local_ocr":{"online":true,"engine":"RapidOCR PP-OCRv4 (内置纯CPU)"},"asr":{"engine":"Qwen3-ASR-1.7B (外部语音 API)"},"gui_grounder":{"engine":"未配置外部接口（自动由主大脑看图定位）"},"workspace":{"total_indexed_folders":258,"recent_ide_folders":10}}',
+          '__RDAI_EVT__:{"type":"settings_data","req_id":"$getReqId","ok":true,"config":{"local_llm_base_url":"http://127.0.0.1:11434/v1","local_llm_model":"qwen2.5vl:7b","local_llm_configured":true,"asr_base_url":"","asr_model":"Qwen3-ASR-1.7B","gui_base_url":"","gui_model":"MAI-UI-8B"},"local_llm":{"online":true},"local_ocr":{"online":true,"engine":"PP-OCRv6 Small (内置纯CPU)"},"asr":{"engine":"Qwen3-ASR-1.7B (复用主大脑网关)"},"gui_grounder":{"engine":"MAI-UI-8B (复用主大脑网关)"},"workspace":{"total_indexed_folders":258,"recent_ide_folders":10}}',
       sendReply: (_) {},
     );
     await tester.pump(const Duration(milliseconds: 250));
@@ -248,6 +248,10 @@ void main() {
     expect(find.text('AI 模型配置 · 当前主机'), findsOneWidget);
     expect(find.text('主大脑 VLM（必填 · OpenAI 兼容）'), findsOneWidget);
     expect(find.text('外部语音与图标定位 API（可选 · 留空使用内置保底）'), findsOneWidget);
+    expect(find.text('复用主大脑网关'), findsNWidgets(2));
+    expect(find.textContaining(':8006'), findsNothing);
+    expect(find.textContaining(':8007'), findsNothing);
+    expect(find.textContaining('KllmQ'), findsNothing);
     expect(find.textContaining('允许按需启停'), findsNothing);
     expect(find.textContaining('优先使用本机 GPU'), findsNothing);
 

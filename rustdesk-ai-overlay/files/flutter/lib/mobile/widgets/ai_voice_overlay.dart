@@ -757,11 +757,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
   String _brainShortLabel(String mode) {
     switch (mode) {
       case 'openai':
-        return 'GPT 云端';
+        return '备用云端';
       case 'hybrid':
         return '智能混合';
       default:
-        return 'Qwen4 本地';
+        return '主大脑';
     }
   }
 
@@ -928,8 +928,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
           ),
           child: Row(
             children: [
-              _segmentItem('local', 'Qwen4 本地', mode == 'local', isDark),
-              _segmentItem('openai', 'GPT 云端', mode == 'openai', isDark),
+              _segmentItem('local', '主大脑', mode == 'local', isDark),
+              _segmentItem('openai', '备用云端', mode == 'openai', isDark),
               _segmentItem('hybrid', '智能混合', mode == 'hybrid', isDark),
             ],
           ),

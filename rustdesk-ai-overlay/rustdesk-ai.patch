@@ -296,7 +296,7 @@ index ff5dc82..6f775c1 100644
 +                          ),
 +                          const SizedBox(height: 2),
 +                          Text(
-+                            'Qwen3-ASR 语音 · Qwen4 / GPT / 智能混合',
++                            '智能语音控屏 · 多模态视觉与精准定位',
 +                            style: TextStyle(
 +                              color: isDark
 +                                  ? const Color(0xFF94A3B8)

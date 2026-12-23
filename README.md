@@ -1,7 +1,7 @@
 # Recommend v2.3 — 一体化远程控屏与 AI 语音操控框架
 
 > **一台手机，一个 App，同时搞定 60fps 低延迟远控 + 免提自然语音控全机 + 人工随时接管。**  
-> 将开源 **RustDesk 1.5.5** 端到端加密远控与「**内置零配置纯 CPU 底座 + 统一外部 OpenAI 兼容 API（主大脑 / 语音 / 图标定位）**」深度融合成单一原生软件：默认关闭旧版网页调试台、绝不私自拉起或强杀本机 GPU 进程，界面与交互完全贴合原版 RustDesk 浅色/深色主题，既支持 100% 离线本地模型（Ollama / LM Studio / llama.cpp / KllmQ），也支持任意云端 API（阿里云百炼 / OpenAI / 硅基流动 / Gemini）。
+> 将开源 **RustDesk 1.5.5** 端到端加密远控与「**内置零配置纯 CPU 底座 + 统一外部 OpenAI 兼容 API（主大脑 / 语音 / 图标定位）**」深度融合成单一原生软件：默认关闭旧版网页调试台、绝不私自拉起或强杀本机 GPU 进程，界面与交互完全贴合原版 RustDesk 浅色/深色主题，既支持 100% 离线本地模型（Ollama / LM Studio / vLLM / llama.cpp / 本地聚合网关），也支持任意云端 API（阿里云百炼 / OpenAI / 硅基流动 / Gemini）。
 
 ---
 
@@ -38,10 +38,10 @@ flowchart LR
             WS["UniversalWorkspaceIndex\n(零硬编码扫描 $HOME 与 IDE 最近项目)"]
         end
 
-        subgraph Pluggable["第 2 层：统一外部 OpenAI 兼容 API (URL + Key + Model)"]
-            LLM["① 主大脑 VLM [唯一必填]\nOllama / LM Studio / KllmQ / 阿里云百炼 / OpenAI"]
-            ASR["② 高精度 ASR [可选外部 API]\n留空用内置 CPU SenseVoice；可接独立 Qwen3-ASR / Whisper / 硅基流动"]
-            GUI["③ 无文字图标定位 [可选外部 API]\n留空用主大脑看图定位；可接独立 MAI-UI-8B / UI-TARS"]
+        subgraph Pluggable["第 2 层：统一外部 OpenAI 兼容 API (URL + Key + Model，支持同网关复用)"]
+            LLM["① 主大脑 VLM [唯一必填]\nOllama / LM Studio / vLLM / 阿里云百炼 / OpenAI / 聚合网关"]
+            ASR["② 高精度 ASR [可选]\n全留空用内置 CPU SenseVoice；只填模型名自动复用主大脑网关；也可独立接硅基流动 / Whisper"]
+            GUI["③ 无文字图标定位 [可选]\n全留空用主大脑看图定位；只填模型名自动复用主大脑网关；也可接独立 MAI-UI / UI-TARS"]
         end
 
         subgraph Exec["4 级精准控屏执行层"]
@@ -156,18 +156,13 @@ sudo dpkg -i dist/rustdesk-ai-v2.3.0-linux-amd64.deb
 | **本地 LM Studio（免费离线）** | `http://127.0.0.1:1234/v1` | 已加载的视觉模型 ID | 留空 |
 | **阿里云百炼（云端免显卡）** | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-vl-max-latest` | 填百炼 `sk-...` |
 | **OpenAI / 第三方中转站** | `https://api.openai.com/v1`（或中转 `/v1`） | `gpt-4o` | 填 `sk-...` |
-| **本机 KllmQ / 远端自托管算力** | `http://127.0.0.1:8731/v1`（或远端地址） | `kllmq-qwen4-35b-a3b` | 填对应 Key |
+| **自托管 vLLM / llama.cpp / 聚合网关** | `http://127.0.0.1:<端口>/v1`（或远端地址） | 已部署的视觉模型 ID | 按需填写 Key |
 
-### （可选）独立自托管高精度 GPU 语音 / 图标定位服务
-`recommend-hub` 自身 **绝不私自启停 GPU 模型进程**；如果你有本地独显或大内存主机，可以像启动 Ollama/KllmQ 一样独立运行本地语音或图标定位服务，再把地址填进 App 设置页即可：
-```bash
-# 独立启动 Vulkan GPU 版 Qwen3-ASR-1.7B (:8006) —— 在 App 设置页 ASR URL 填 http://127.0.0.1:8006/v1
-bash scripts/start_qwen3_asr.sh
-
-# 独立启动 Vulkan GPU 版 MAI-UI-8B (:8007) —— 在 App 设置页 GUI URL 填 http://127.0.0.1:8007/v1
-bash scripts/start_mai_ui.sh
-```
-若不部署、直接留空，系统自动使用内置纯 CPU `SenseVoice-Small (0.23B)` 识别语音，并由主大脑 VLM 直接看图定位坐标。
+### （可选）接入高精度语音 ASR 与无文字图标定位 GUI
+`recommend-hub` 自身 **绝不私自启停任何 GPU 模型进程**，支持三种灵活配置方式：
+1. **零配置保底（默认）**：ASR 与 GUI 的 URL 和模型名全部留空 → 自动使用内置纯 CPU `SenseVoice-Small (0.23B)` 识别语音，并由主大脑 VLM 直接看图定位坐标。
+2. **复用主大脑统一网关（最省事）**：如果你的 OpenAI / 聚合网关 / 本地推理服务同时提供语音模型（如 `Qwen3-ASR-1.7B`、`whisper-1`）或图标定位模型（如 `MAI-UI-8B`、`UI-TARS`），在设置页点 **「复用主大脑网关」**（URL 与 Key 留空、只填模型名）即可自动沿用主大脑地址与 Key。
+3. **独立外部 API**：分别填入硅基流动、OpenAI Whisper 或自托管服务的独立 `Base URL + API Key + Model`。
 
 ### 第 3 步：手机端安装并连接
 1. 安装 `rustdesk-ai-v2.3.0-android-arm64.apk`（USB 调试可一键 `adb install -r dist/rustdesk-ai-v2.3.0-android-arm64.apk`）；
@@ -186,22 +181,20 @@ recommend/
 ├── app/                         # 主机端 FastAPI + Wayland Portal + v2.3 后台 IPC 引擎
 │   ├── main.py                  # 内部 IPC 路由 (/api/task, /api/voice, /api/settings, /ws/*)、默认关闭 Web UI
 │   ├── atspi_ctl.py             # Linux AT-SPI 原生控件树扫描直点 (8–35ms · 65ms 硬超时 · 慢应用黑名单)
-│   ├── ocr_service.py           # 内置 PP-OCRv6 Small (CPU 4并发+增量框缓存，热帧 ~222ms，零 KllmQ 依赖)
+│   ├── ocr_service.py           # 内置 PP-OCRv6 Small (CPU 4并发+全帧指纹/增量框缓存，静屏 8.8ms，零外部依赖)
 │   ├── workspace_index.py       # 零硬编码跨机工作区热词、IDE 最近项目发现与模糊路径解析
-│   ├── asr_service.py           # 纯两级 ASR：外部 OpenAI/Audio-LLM API -> 内置 CPU SenseVoice-Small
-│   ├── gui_grounder.py          # 纯两级图标定位：外部 Vision API (2 阶段 Zoom-In) -> 主大脑视觉兜底
+│   ├── asr_service.py           # 通用语音引擎：独立外部 API / 复用主大脑网关 -> 内置 CPU SenseVoice-Small
+│   ├── gui_grounder.py          # 通用图标定位：独立外部 API / 复用主大脑网关 (窗口 ROI + Zoom-In) -> 主大脑视觉兜底
 │   ├── omni_front_brain.py      # 免提精准语音直连路由与实时口令打断检测
-│   ├── turn_detector.py         # Silero VAD v5 + Pipecat Smart Turn v3.2 (0% GPU 语调判停)
-│   ├── llm_router.py            # 通用 OpenAI 兼容主大脑调度、路径注入、ask_user 反问与自动降级
+│   ├── turn_detector.py         # Silero VAD v5 + Pipecat Smart Turn v3.2 (两级早退语调判停，0% GPU)
+│   ├── llm_router.py            # 通用 OpenAI 兼容主大脑调度（智能免图、单步闭环、动态思考、OCR 加权拼接）
 │   ├── portal_desktop.py        # GNOME Wayland RemoteDesktop Portal 截图与键鼠注入
 │   ├── system_ctl.py            # 应用启动、模糊目录解析、AT-SPI 焦点窗口感知与高危命令拦截
 │   ├── browser_ctl.py           # Chrome CDP 标签页与对话接管
-│   └── config.py                # 配置加载（data/settings.json > 环境变量 > config.env；ENABLE_WEB_UI=false）
+│   └── config.py                # 配置加载（data/settings.json > 环境变量 > config.env；支持主大脑网关自动复用）
 ├── scripts/
 │   ├── setup.sh                 # 一键创建 venv、装依赖并下载内置纯 CPU 底座模型
 │   ├── start.sh / stop.sh       # 后台常驻启停（自动适配 systemd 用户服务）
-│   ├── start_qwen3_asr.sh       # （可选）独立启动本地 GPU Qwen3-ASR-1.7B API 服务 (:8006)
-│   ├── start_mai_ui.sh          # （可选）独立启动本地 GPU MAI-UI-8B API 服务 (:8007)
 │   └── start_chrome_cdp.sh      # 启动带 CDP 接管的 Chrome
 ├── tests/                       # L1 单元 & 零依赖测试 / L3 实时全链路集成 / L5 稳定性与隔离压测
 ├── rustdesk-ai-overlay/         # RustDesk 1.5.5 -> AI 定制增量补丁与新增源码（AGPL-3.0 合规）

@@ -144,26 +144,28 @@ class LocalASRService:
     def status(self) -> dict[str, Any]:
         model_file, tokens_file = self._model_paths()
         builtin_ready = model_file.exists() and tokens_file.exists()
-        ext_url = (config.asr_base_url or "").strip()
+        eff_url, _, eff_model, reused_primary = config.resolved_asr_endpoint()
 
-        if ext_url:
-            active_model = (config.asr_model or "").strip() or "external-asr"
-            engine_label = f"{active_model} (外部语音 API)"
-            mode = "external"
+        if eff_url:
+            active_model = eff_model or "external-asr"
+            suffix = "复用主大脑网关" if reused_primary else "外部语音 API"
+            engine_label = f"{active_model} ({suffix})"
+            mode = "primary_gateway" if reused_primary else "external"
         else:
             active_model = "sensevoice-small-int8"
             engine_label = "SenseVoice-Small (内置纯CPU · 0.23B)"
             mode = "builtin_cpu"
 
         return {
-            "loaded": bool(ext_url) or (self._recognizer is not None) or builtin_ready,
+            "loaded": bool(eff_url) or (self._recognizer is not None) or builtin_ready,
             "mode": mode,
             "model": active_model,
             "engine": engine_label,
-            "external_configured": bool(ext_url),
-            "external_base_url": ext_url,
+            "external_configured": bool(eff_url),
+            "reused_primary_gateway": reused_primary,
+            "external_base_url": eff_url,
             "builtin_sensevoice_ready": builtin_ready,
-            "ready_on_disk": bool(ext_url) or builtin_ready,
+            "ready_on_disk": bool(eff_url) or builtin_ready,
             "language": config.asr_language,
             "models_dir": str(SENSEVOICE_DIR),
             "error": self._last_error,
@@ -191,10 +193,10 @@ class LocalASRService:
             return self._recognizer
 
     def preload(self) -> None:
-        ext_url = (config.asr_base_url or "").strip()
+        eff_url, _, _, reused = config.resolved_asr_endpoint()
         workspace_index.refresh()
-        logger.info("ASR backend check: external_configured=%s url=%s", bool(ext_url), ext_url or "(none)")
-        if not ext_url:
+        logger.info("ASR backend check: external=%s reused_primary=%s url=%s", bool(eff_url), reused, eff_url or "(none)")
+        if not eff_url:
             try:
                 self._ensure_recognizer()
             except Exception as exc:
@@ -322,10 +324,9 @@ class LocalASRService:
         recent_context: str = "",
         screen_keywords: str = "",
     ) -> dict[str, Any]:
-        base = config.asr_base_url.strip().rstrip("/")
-        key = config.asr_api_key
-        model = config.asr_model.strip() or "whisper-1"
+        base, key, model, reused_primary = config.resolved_asr_endpoint()
         proto = (config.asr_protocol or "auto").strip().lower()
+        engine_tag = f"{model} ({'复用主大脑网关' if reused_primary else '外部语音 API'})"
 
         prefer_chat = (
             proto == "chat_audio"
@@ -350,7 +351,7 @@ class LocalASRService:
                     "elapsed_ms": 0,
                     "latency_ms": 0,
                     "model": model,
-                    "engine": f"{model} (外部语音 API)",
+                    "engine": engine_tag,
                 }
             try:
                 return self._post_chat_audio(
@@ -360,19 +361,19 @@ class LocalASRService:
                     wav_bytes,
                     recent_context=recent_context,
                     screen_keywords=screen_keywords,
-                    engine_label=f"{model} (外部语音 API)",
+                    engine_label=engine_tag,
                 )
             except Exception as exc:
                 if proto == "chat_audio":
                     raise
                 logger.warning("External ASR chat_audio failed (%s), trying /audio/transcriptions", exc)
                 return self._post_openai_audio(
-                    base, key, model, audio_bytes, suffix, recent_context, screen_keywords
+                    base, key, model, audio_bytes, suffix, recent_context, screen_keywords, engine_label=engine_tag
                 )
 
         try:
             return self._post_openai_audio(
-                base, key, model, audio_bytes, suffix, recent_context, screen_keywords
+                base, key, model, audio_bytes, suffix, recent_context, screen_keywords, engine_label=engine_tag
             )
         except Exception as exc:
             if proto == "openai_audio":
@@ -386,7 +387,7 @@ class LocalASRService:
                 wav_bytes,
                 recent_context=recent_context,
                 screen_keywords=screen_keywords,
-                engine_label=f"{model} (外部语音 API)",
+                engine_label=engine_tag,
             )
 
     async def transcribe_bytes_async(
@@ -417,8 +418,9 @@ class LocalASRService:
         del use_gemma
         t0 = time.time()
 
-        # 1) Configured External High-Precision ASR API (URL + Key + Model)
-        if (config.asr_base_url or "").strip():
+        # 1) Configured External High-Precision ASR API (explicit URL or auto-reused Primary Gateway)
+        eff_url, _, _, _ = config.resolved_asr_endpoint()
+        if eff_url:
             try:
                 return self._transcribe_external(
                     audio_bytes,
@@ -427,7 +429,7 @@ class LocalASRService:
                     screen_keywords=screen_keywords,
                 )
             except Exception as exc:
-                logger.warning("External ASR (%s) failed (%s); falling back to built-in SenseVoice", config.asr_base_url, exc)
+                logger.warning("External ASR (%s) failed (%s); falling back to built-in SenseVoice", eff_url, exc)
 
         # 2) Built-in Zero-Dependency CPU SenseVoice-Small ONNX (~230MB, 0.23B, works on any computer!)
         wav_bytes = _ensure_wav_16k_bytes(audio_bytes, suffix=suffix)

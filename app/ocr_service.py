@@ -40,7 +40,7 @@ def _is_low_value_icon_noise(txt: str, score: float, box_w: float, box_h: float)
 class UniversalOCRService:
     """
     Recommend v2.4 High-Speed Built-in CPU OCR Engine (PP-OCRv6 Small/Tiny + Parallel Rec + Box-Diff Cache):
-      - Default `ocr_mode == "builtin"` (100% self-contained, ZERO KllmQ :8002 dependency!):
+      - Default `ocr_mode == "builtin"` (100% self-contained, ZERO external OCR server dependency!):
           * Uses `RapidOCR` v3 ONNX Runtime with `PP-OCRv6 Small` (29.7 MB, 100% dark-code accuracy)
             or `PP-OCRv6 Tiny` (6.0 MB, ~169ms ultra-fast mode via `OCR_PROFILE=tiny`).
           * Multi-worker parallel `Rec` (auto-sized 2–4 ONNX workers with width-sorted round-robin

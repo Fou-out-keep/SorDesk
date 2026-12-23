@@ -124,23 +124,24 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   bool _llmOnline = false;
 
   static const List<Map<String, String>> _llmPresets = [
-    {'label': '本机 KllmQ', 'url': 'http://127.0.0.1:8731/v1', 'model': 'kllmq-qwen4-35b-a3b'},
     {'label': 'Ollama', 'url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5vl:7b'},
     {'label': 'LM Studio', 'url': 'http://127.0.0.1:1234/v1', 'model': 'qwen2.5-vl-7b-instruct'},
     {'label': '阿里云百炼', 'url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model': 'qwen-vl-max-latest'},
-    {'label': 'OpenAI / 中转', 'url': 'https://api.openai.com/v1', 'model': 'gpt-4o'},
+    {'label': 'OpenAI', 'url': 'https://api.openai.com/v1', 'model': 'gpt-4o'},
+    {'label': '自定义网关', 'url': 'http://127.0.0.1:8000/v1', 'model': ''},
   ];
 
   static const List<Map<String, String>> _asrPresets = [
-    {'label': '内置纯CPU (留空)', 'url': '', 'model': ''},
-    {'label': '独立 Qwen3-ASR (:8006)', 'url': 'http://127.0.0.1:8006/v1', 'model': 'Qwen3-ASR-1.7B'},
+    {'label': '内置纯CPU (留空)', 'url': '', 'model': '', 'mode': 'builtin'},
+    {'label': '复用主大脑网关', 'url': '', 'model': 'Qwen3-ASR-1.7B', 'mode': 'reuse'},
     {'label': '硅基流动', 'url': 'https://api.siliconflow.cn/v1', 'model': 'FunAudioLLM/SenseVoiceSmall'},
     {'label': 'OpenAI Whisper', 'url': 'https://api.openai.com/v1', 'model': 'whisper-1'},
   ];
 
   static const List<Map<String, String>> _guiPresets = [
-    {'label': '主大脑直连 (留空)', 'url': '', 'model': 'MAI-UI-8B'},
-    {'label': '独立 MAI-UI (:8007)', 'url': 'http://127.0.0.1:8007/v1', 'model': 'MAI-UI-8B'},
+    {'label': '主大脑直连 (留空)', 'url': '', 'model': '', 'mode': 'builtin'},
+    {'label': '复用主大脑网关', 'url': '', 'model': 'MAI-UI-8B', 'mode': 'reuse'},
+    {'label': '独立视觉接口', 'url': 'http://127.0.0.1:8000/v1', 'model': 'MAI-UI-8B'},
   ];
 
   @override
@@ -225,7 +226,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     _asrKeyConfigured = cfg['asr_configured'] == true;
 
     _guiUrlCtrl.text = (cfg['gui_base_url'] ?? '').toString();
-    _guiModelCtrl.text = (cfg['gui_model'] ?? 'MAI-UI-8B').toString();
+    _guiModelCtrl.text = (cfg['gui_model'] ?? '').toString();
     _guiKeyConfigured = cfg['gui_configured'] == true;
 
     _wsRootsCtrl.text = (cfg['workspace_roots'] ?? '').toString();
@@ -268,10 +269,14 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       req['base_url'] = _asrUrlCtrl.text.trim();
       req['model'] = _asrModelCtrl.text.trim();
       if (_asrKeyCtrl.text.trim().isNotEmpty) req['api_key'] = _asrKeyCtrl.text.trim();
+      req['primary_base_url'] = _llmUrlCtrl.text.trim();
+      if (_llmKeyCtrl.text.trim().isNotEmpty) req['primary_api_key'] = _llmKeyCtrl.text.trim();
     } else if (target == 'gui') {
       req['base_url'] = _guiUrlCtrl.text.trim();
       req['model'] = _guiModelCtrl.text.trim();
       if (_guiKeyCtrl.text.trim().isNotEmpty) req['api_key'] = _guiKeyCtrl.text.trim();
+      req['primary_base_url'] = _llmUrlCtrl.text.trim();
+      if (_llmKeyCtrl.text.trim().isNotEmpty) req['primary_api_key'] = _llmKeyCtrl.text.trim();
     }
     try {
       final res = await _ai.testHostSettings(
@@ -658,7 +663,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 // 1) Optional External High-Precision ASR API
                 _buildSubHeader(
                   title: '高精度语音识别 ASR',
-                  subtitle: '留空使用内置纯 CPU SenseVoice-Small (0.23B)',
+                  subtitle: 'URL 与模型名都留空用内置 CPU；只填模型名自动复用主大脑网关与 Key',
                   titleColor: titleColor,
                   subColor: subColor,
                   trailing: _buildTestButton(
@@ -671,15 +676,23 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildPresetRow(
                   presets: _asrPresets,
                   currentUrl: _asrUrlCtrl.text.trim(),
+                  currentModel: _asrModelCtrl.text.trim(),
                   isDark: isDark,
                   onPick: (p) {
                     setState(() {
                       _asrUrlCtrl.text = p['url']!;
-                      _asrModelCtrl.text = p['model']!;
+                      if (p['mode'] == 'reuse') {
+                        if (_asrModelCtrl.text.trim().isEmpty) {
+                          _asrModelCtrl.text = p['model']!;
+                        }
+                        _asrTestMsg = '已切换为复用主大脑地址与 Key，只需填写语音模型名';
+                      } else {
+                        _asrModelCtrl.text = p['model']!;
+                        _asrTestMsg = p['url']!.isEmpty
+                            ? '已切换为内置纯 CPU SenseVoice-Small'
+                            : '已填入「${p['label']}」模板';
+                      }
                       _asrTestOk = null;
-                      _asrTestMsg = p['url']!.isEmpty
-                          ? '已切换为内置纯 CPU SenseVoice-Small'
-                          : '已填入「${p['label']}」模板';
                     });
                   },
                 ),
@@ -687,7 +700,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildField(
                   label: 'ASR Base URL（可选）',
                   ctrl: _asrUrlCtrl,
-                  hint: '留空用内置 CPU；或填 http://127.0.0.1:8006/v1',
+                  hint: '留空（无模型名=内置CPU；填模型名=复用主大脑网关）',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -698,7 +711,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                   label: 'ASR API Key',
                   ctrl: _asrKeyCtrl,
                   obscure: true,
-                  hint: _asrKeyConfigured ? '已配置（留空保持不变）' : '本地服务留空或填 sk-...',
+                  hint: _asrKeyConfigured ? '已配置（留空保持不变）' : '留空自动复用主大脑 Key，或独立填入 sk-...',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -708,7 +721,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildField(
                   label: 'ASR 模型名',
                   ctrl: _asrModelCtrl,
-                  hint: 'Qwen3-ASR-1.7B / FunAudioLLM/SenseVoiceSmall',
+                  hint: '如 Qwen3-ASR-1.7B / whisper-1 / FunAudioLLM/SenseVoiceSmall',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -727,7 +740,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 // 2) Optional External GUI Icon Grounding API
                 _buildSubHeader(
                   title: '无文字图标定位 GUI',
-                  subtitle: '留空自动由主大脑看图定位，不额外拉起本地进程',
+                  subtitle: '都留空由主大脑直接定位；只填模型名自动复用主大脑网关与 Key',
                   titleColor: titleColor,
                   subColor: subColor,
                   trailing: _buildTestButton(
@@ -740,15 +753,23 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildPresetRow(
                   presets: _guiPresets,
                   currentUrl: _guiUrlCtrl.text.trim(),
+                  currentModel: _guiModelCtrl.text.trim(),
                   isDark: isDark,
                   onPick: (p) {
                     setState(() {
                       _guiUrlCtrl.text = p['url']!;
-                      _guiModelCtrl.text = p['model']!;
+                      if (p['mode'] == 'reuse') {
+                        if (_guiModelCtrl.text.trim().isEmpty) {
+                          _guiModelCtrl.text = p['model']!;
+                        }
+                        _guiTestMsg = '已切换为复用主大脑地址与 Key，只需填写图标定位模型名';
+                      } else {
+                        _guiModelCtrl.text = p['model']!;
+                        _guiTestMsg = p['url']!.isEmpty
+                            ? '已设为留空（由主大脑看图定位）'
+                            : '已填入「${p['label']}」模板';
+                      }
                       _guiTestOk = null;
-                      _guiTestMsg = p['url']!.isEmpty
-                          ? '已设为留空（由主大脑看图定位）'
-                          : '已填入「${p['label']}」模板';
                     });
                   },
                 ),
@@ -756,7 +777,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildField(
                   label: 'GUI Base URL（可选）',
                   ctrl: _guiUrlCtrl,
-                  hint: '留空用主大脑定位；或填 http://127.0.0.1:8007/v1',
+                  hint: '留空（无模型名=主大脑直连；填模型名=复用主大脑网关）',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -767,7 +788,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                   label: 'GUI API Key',
                   ctrl: _guiKeyCtrl,
                   obscure: true,
-                  hint: _guiKeyConfigured ? '已配置（留空保持不变）' : '本地服务留空或填 sk-...',
+                  hint: _guiKeyConfigured ? '已配置（留空保持不变）' : '留空自动复用主大脑 Key，或独立填入 sk-...',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -777,7 +798,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _buildField(
                   label: 'GUI 模型名',
                   ctrl: _guiModelCtrl,
-                  hint: 'MAI-UI-8B',
+                  hint: '留空关闭专用定位；同网关可填如 MAI-UI-8B / UI-TARS',
                   isDark: isDark,
                   titleColor: titleColor,
                   subColor: subColor,
@@ -1001,6 +1022,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   Widget _buildPresetRow({
     required List<Map<String, String>> presets,
     required String currentUrl,
+    String currentModel = '',
     required bool isDark,
     required void Function(Map<String, String>) onPick,
   }) {
@@ -1008,7 +1030,16 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       spacing: 6,
       runSpacing: 6,
       children: presets.map((p) {
-        final selected = currentUrl == p['url'];
+        final pUrl = p['url'] ?? '';
+        final pMode = p['mode'] ?? '';
+        final bool selected;
+        if (pMode == 'reuse') {
+          selected = currentUrl.isEmpty && currentModel.isNotEmpty;
+        } else if (pMode == 'builtin') {
+          selected = currentUrl.isEmpty && currentModel.isEmpty;
+        } else {
+          selected = pUrl.isNotEmpty && currentUrl == pUrl;
+        }
         return InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () {

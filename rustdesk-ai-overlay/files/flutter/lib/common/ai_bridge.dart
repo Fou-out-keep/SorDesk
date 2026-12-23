@@ -753,12 +753,11 @@ class AiBridge {
 
   static String _shortBrainTag(String raw) {
     final s = raw.toLowerCase();
-    if (s.contains('minicpm')) return 'MiniCPM-o';
-    if (s.contains('gpt') || s.contains('openai')) return 'GPT';
+    if (s.contains('gpt') || s.contains('openai')) return '云端';
     if (s.contains('gemini')) return 'Gemini';
     if (s.contains('hybrid')) return '智能混合';
     if (s.contains('极速')) return '极速';
-    return 'Qwen4';
+    return '主大脑';
   }
 
   static String _friendlyActionLabel(String action) {
@@ -802,14 +801,14 @@ class AiBridge {
   static String _brainLabel(String mode) {
     switch (mode) {
       case 'openai':
-        return 'GPT';
+        return '备用云端';
       case 'hybrid':
         return '智能混合';
       case 'gemini':
         return 'Gemini';
       case 'local':
       default:
-        return 'Qwen4';
+        return '主大脑';
     }
   }
 
