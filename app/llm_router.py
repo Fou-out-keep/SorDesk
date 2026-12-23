@@ -356,6 +356,37 @@ async def _call_local_llm(
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+        # Auto-discover renamed KllmQ primary model ID on HTTP 404 (e.g. halogen-* -> kllmq-*)
+        if isinstance(exc, httpx.HTTPStatusError) and status_code == 404:
+            try:
+                hdrs = {"Authorization": f"Bearer {config.local_llm_api_key}"} if config.local_llm_api_key else {}
+                rm = await _get_local_http().get(f"{config.local_llm_base_url}/models", headers=hdrs, timeout=2.0)
+                if rm.status_code == 200:
+                    ids = [str(m.get("id") or "") for m in rm.json().get("data", [])]
+                    picked = next(
+                        (
+                            mid
+                            for mid in ids
+                            if mid and not any(k in mid.lower() for k in ("ocr", "asr", "whisper", "tts", "gemma-4-e2b"))
+                        ),
+                        ids[0] if ids else "",
+                    )
+                    if picked and picked != config.local_llm_model:
+                        logger.warning("Local model '%s' returned 404; auto-switched to '%s'", config.local_llm_model, picked)
+                        config.local_llm_model = picked
+                        return await _call_openai_compat(
+                            base_url=config.local_llm_base_url,
+                            api_key=config.local_llm_api_key,
+                            model=picked,
+                            messages=messages,
+                            screenshot_jpeg=screenshot_jpeg,
+                            use_proxy=False,
+                            label=f"本地 {picked}" + (" (短思考)" if think_on else ""),
+                            extra_body=extra,
+                            pre_resized_jpeg=pre_resized_jpeg,
+                        )
+            except Exception:
+                pass
         if isinstance(exc, httpx.HTTPStatusError) and status_code not in (500, 502, 503, 504):
             raise
         logger.warning(

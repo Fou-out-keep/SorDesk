@@ -47,7 +47,7 @@ class AppConfig:
 
         self.local_llm_base_url: str = get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8731/v1").rstrip("/")
         self.local_llm_api_key: str = get("LOCAL_LLM_API_KEY", "")
-        self.local_llm_model: str = get("LOCAL_LLM_MODEL", "halogen-qwen4-35b-a3b")
+        self.local_llm_model: str = get("LOCAL_LLM_MODEL", "kllmq-qwen4-35b-a3b")
         self.local_ocr_url: str = get("LOCAL_OCR_URL", "http://127.0.0.1:8002").rstrip("/")
 
         # OpenAI official or relay endpoint
