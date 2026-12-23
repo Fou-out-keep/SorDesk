@@ -67,6 +67,7 @@ class UniversalOCRService:
         )
         self._cache_seq: int = -1
         self._cache_items: list[tuple[int, int, str]] = []
+        self._last_frame_sig: np.ndarray | None = None
         self._box_crop_cache: dict[tuple[tuple[int, int, int, int], bytes], tuple[str, float]] = {}
         self._ext_down_until: float = 0.0
         self._last_engine: str = "pp-ocrv6-small-cpu"
@@ -162,6 +163,18 @@ class UniversalOCRService:
         t0 = time.perf_counter()
         with Image.open(io.BytesIO(jpeg_bytes)) as img:
             rgb = img.convert("RGB")
+            # 0.5ms perceptual full-frame fingerprint gate: if screen did not visually change
+            # (e.g. cursor blink or repeated frame_seq=None scan), skip Det + Rec completely!
+            frame_sig = np.asarray(
+                rgb.convert("L").resize((24, 14), Image.Resampling.BILINEAR),
+                dtype=np.int16,
+            )
+            if self._last_frame_sig is not None and self._cache_items:
+                diff = np.abs(frame_sig - self._last_frame_sig)
+                if float(diff.mean()) < 0.30 and int(diff.max()) < 6:
+                    self._last_cache_hit_ratio = 1.0
+                    self._last_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    return list(self._cache_items)
             orig_w, orig_h = rgb.size
             if orig_w > max_width:
                 nh = max(1, int(round(orig_h * (max_width / float(orig_w)))))
@@ -252,6 +265,9 @@ class UniversalOCRService:
             except Exception:
                 continue
 
+        if out:
+            self._last_frame_sig = frame_sig
+            self._cache_items = list(out)
         self._last_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return out
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from difflib import SequenceMatcher
 import io
 import json
 import logging
@@ -49,7 +50,7 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
 2. **指令不明确 / 缺少关键信息（主动追问，绝不瞎点）**：
    - 如果用户说的对象或内容明显缺失（例如只说“帮我发个消息”但没说发给谁、发什么，或屏幕上有多个相似按钮且上下文无从推断），**不要瞎点**，直接返回 `ask_user` 动作礼貌追问一句并给出 2~3 个快捷选项！
 3. **查电脑状态 / 内存 / 运行了什么软件**：
-   - 优先直接利用「当前环境状态」或调用 `system_brief`（1 步搞定），不要乱跑多条 shell 命令。
+   - 若上方环境里已提供 `[实时系统状态]`，**直接用 1~2 句精炼中文（60字内，适合手机小屏）返回 `done` 回答，绝不要再多余调用 `system_brief`**；未提供时再调用 `system_brief`。
 4. **桌面 & 网页操作（尽量 1~3 步完成）**：
    - 本机是 **GNOME Wayland**：**绝对禁止**在 `run_shell` 中使用 `xdotool / wmctrl / xprop / xwininfo / xclip`！
    - **打开指定项目/文件夹**：若用户要打开某个工程或文件夹，优先从「本机自动发现的项目/文件夹路径映射」里选取对应的真实绝对路径传给 `open_vscode` 或 `run_shell`（即使语音里存在轻微拼写偏差，也要对照路径映射表修正到真实存在的目录！），也可直接传文件夹名自动解析。
@@ -57,7 +58,7 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
    - 若要切回已打开的桌面软件，优先点击屏幕左侧 Dock 图标或使用 `desktop_ocr_click` / `desktop_hotkey`（如 `["Alt_L", "Tab"]`）。
    - 操控已连接 CDP 的 Chrome 网页（切标签、点对话、发消息）：优先用 `browser_*`。
    - **一步复合输入**：需要“点某个输入框并输入文字/发送”时，优先直接用 `desktop_ocr_click_and_type` 或 `desktop_click_and_type`，一步到位！
-   - **有文字的按钮**：优先看下方 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click`。
+   - **有文字的按钮**：优先看下方 `[当前窗口原生控件(AT-SPI)]` 或 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click`（内部已自动串接 AT-SPI → PP-OCRv6 → MAI-UI 三级定位）。
    - **无文字的小图标 / 密集工具栏（如 VSCode 扩展图标、齿轮、关闭叉号、系统托盘图标）**：优先用 `desktop_gui_click` / `desktop_gui_click_and_type` 调用专用高精度视觉定位模型 `MAI-UI-8B` 精准点击！
    - **失败反思与换路**：若系统提示 `⚠️ 画面几乎无变化`，说明上一步未点中或焦点未切换，**禁止重复完全相同的失败动作**，必须立刻改换方案（改用 `desktop_gui_click`、换 OCR 关键词、微调坐标或改用快捷键）。
    - 只有在用户明确要求查文件、改代码、跑终端命令或查具体日志时，才使用 `run_shell`。
@@ -66,6 +67,7 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
 每个 JSON 都应包含：
 - `"intent"`: 一句简短中文概括你理解到的用户真实意图
 - `"thought"`: 给用户看的简短中文进度（10~18字，禁止出现英文工具名）
+- `"after_reply"`（可选，极速一步闭环）：如果**仅需这 1 个动作**就能直接完成用户全部目标（如打开软件、打开指定工程、点击单个明确按钮、输入并发送、执行快捷键、滚屏、切标签），请顺手填写完成后给用户的自然简洁中文回复（如 `"已帮你打开微信。"`）；动作成功且画面变化验证通过时系统会直接返回此回复，省去冗余二次确认！注意：**需要读取返回内容才能回答的工具（`system_brief`/`run_shell`/`browser_snapshot`/`browser_tabs`）或多步任务切勿填 `after_reply`**。
 - `"action"` 及对应参数：
 
 - `{"intent":"...", "thought":"正在打开 VSCode 项目", "action":"open_vscode", "path":"<真实目录路径或项目文件夹名，留空打开默认工作区>"}`
@@ -157,6 +159,152 @@ def _frame_diff_score(sig_a: list[int] | None, sig_b: list[int] | None) -> float
         return 100.0
     diff = sum(abs(a - b) for a, b in zip(sig_a, sig_b))
     return round(diff / float(len(sig_a)), 2)
+
+
+_NON_VISUAL_TOOLS = frozenset({"system_brief", "run_shell", "browser_tabs", "browser_snapshot"})
+_ONE_STEP_COMPLETABLE_ACTIONS = frozenset(
+    {
+        "open_app",
+        "open_vscode",
+        "desktop_ocr_click",
+        "desktop_ui_click",
+        "desktop_gui_click",
+        "desktop_click",
+        "desktop_ocr_click_and_type",
+        "desktop_ui_click_and_type",
+        "desktop_gui_click_and_type",
+        "desktop_click_and_type",
+        "desktop_type",
+        "desktop_hotkey",
+        "desktop_scroll",
+        "browser_open",
+        "browser_switch_tab",
+        "browser_click_text",
+        "browser_send_text",
+    }
+)
+_VISUAL_CUE_WORDS = (
+    "屏幕", "画面", "截图", "上面", "下面", "左边", "右边", "左侧", "右侧",
+    "左上", "右上", "左下", "右下", "这里", "那里", "这个", "那个", "按钮",
+    "图标", "点击", "点一下", "点开", "按下", "输入", "打字", "发送", "发给",
+    "回复", "搜索", "滚动", "下滑", "上滑", "关闭", "关掉", "最小化", "最大化",
+    "窗口", "看到", "显示", "总结", "翻译", "解释", "报错", "错误", "什么内容",
+    "当前页", "页面", "网页", "标签", "聊", "消息", "微信里", "里面点",
+)
+_SYSTEM_STATUS_WORDS = (
+    "内存", "显存", "cpu", "gpu", "硬盘", "磁盘", "空间", "运行状态", "系统状态",
+    "电脑状态", "负载", "温度", "网速", "进程", "性能", "资源占用", "ip地址",
+)
+_DIRECT_LAUNCH_VERBS = ("打开", "启动", "开一下", "帮我开", "open ")
+_DIRECT_APP_TARGETS = (
+    "微信", "wechat", "vscode", "vs code", "微思扣", "代码编辑器", "终端", "terminal",
+    "chrome", "浏览器", "文件管理器", "文件夹", "系统设置", "设置", "计算器", "obsidian",
+)
+_COMPLEX_MULTI_CUES = ("然后", "接着", "之后", "再", "并且", "同时", "如果", "发给", "回复", "命令", "脚本", "日志", "查找", "删除")
+
+
+_WORKSPACE_HINT_CUES = (
+    "打开", "启动", "vscode", "vs code", "微思扣", "代码", "工程", "项目",
+    "目录", "文件夹", "文件", "终端", "路径", "编译", "运行", "git", "脚本", "日志",
+)
+
+
+def _needs_system_brief_prefetch(instruction: str) -> bool:
+    low = (instruction or "").strip().lower()
+    return any(k in low for k in _SYSTEM_STATUS_WORDS)
+
+
+def _needs_workspace_hint(instruction: str) -> bool:
+    low = (instruction or "").strip().lower()
+    return any(k in low for k in _WORKSPACE_HINT_CUES)
+
+
+def _instruction_needs_initial_vision(instruction: str) -> bool:
+    """
+    Smart Vision-Skip: skip heavy Step-1 screenshot + OCR ONLY when the instruction is
+    unmistakably non-visual (pure system status query, direct app/project launch, or greeting).
+    """
+    s = (instruction or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if any(k in low for k in _VISUAL_CUE_WORDS):
+        return True
+    # Pure system status inquiry (e.g. "帮我看看当前电脑内存和运行状态")
+    if any(k in low for k in _SYSTEM_STATUS_WORDS) and len(s) <= 36:
+        return False
+    # Direct single-step app or workspace folder launch (e.g. "打开微信", "打开VSCode里面的llamcpp")
+    if any(v in low for v in _DIRECT_LAUNCH_VERBS) and not any(c in low for c in ("然后", "接着", "再", "发给", "搜索", "点")):
+        if any(a in low for a in _DIRECT_APP_TARGETS):
+            return False
+        if workspace_index.resolve_folder_path(s):
+            return False
+    # Short greeting / pure chat
+    plain = re.sub(r"[，。！？、,.!?\s]+", "", low)
+    if plain in ("你好", "您好", "在吗", "你是谁", "谢谢", "感谢", "hello", "hi"):
+        return False
+    return True
+
+
+def _choose_thinking_budget(
+    instruction: str,
+    step_idx: int,
+    need_vision: bool,
+    prefer_zoom_in_next: bool,
+    last_action: str,
+) -> int:
+    """
+    Adaptive thinking token cap for KllmQ Qwen4-35B-A3B:
+      - 0   : Step-2 pure-text tool summary OR simple pure-text status query (~350-550ms!)
+      - 64  : Standard Step-1 single-action planning (~520ms text / ~1.0-1.5s vision)
+      - 128 : Retries after failed click (diff<1.5), multi-step visual loops, or complex instructions
+    """
+    if step_idx >= 2 and not need_vision and last_action in _NON_VISUAL_TOOLS:
+        return 0
+    if prefer_zoom_in_next or step_idx >= 3:
+        return 128
+    low = (instruction or "").strip().lower()
+    if len(low) >= 26 or any(k in low for k in _COMPLEX_MULTI_CUES):
+        return 128
+    if not need_vision and step_idx == 1:
+        if any(k in low for k in _SYSTEM_STATUS_WORDS) and not any(v in low for v in _DIRECT_LAUNCH_VERBS):
+            return 0
+        return 64
+    return 64 if step_idx == 1 else 128
+
+
+async def _wait_for_gui_settle(
+    before_sig: list[int] | None,
+    max_wait_sec: float,
+    min_wait_sec: float = 0.14,
+    settle_after_change_sec: float = 0.10,
+    poll_interval_sec: float = 0.06,
+) -> float:
+    """
+    Adaptive post-action wait: polls desktop frame signature every 60ms instead of blindly
+    sleeping 0.55-1.3s. Exits 100ms after visual change (diff >= 1.5) is confirmed!
+    """
+    t0 = time.monotonic()
+    await asyncio.sleep(min_wait_sec)
+    if before_sig is None or not portal_desktop.status().get("active"):
+        rem = max(0.0, min(0.35, max_wait_sec - min_wait_sec))
+        if rem > 0:
+            await asyncio.sleep(rem)
+        return 100.0
+
+    last_diff = 0.0
+    while True:
+        after_frame, _, _, _ = portal_desktop.get_latest_frame()
+        after_sig = await asyncio.to_thread(_frame_signature, after_frame)
+        last_diff = _frame_diff_score(before_sig, after_sig)
+        if last_diff >= 1.5:
+            await asyncio.sleep(settle_after_change_sec)
+            settle_frame, _, _, _ = portal_desktop.get_latest_frame()
+            settle_sig = await asyncio.to_thread(_frame_signature, settle_frame)
+            return max(last_diff, _frame_diff_score(before_sig, settle_sig))
+        if (time.monotonic() - t0) >= max_wait_sec:
+            return last_diff
+        await asyncio.sleep(poll_interval_sec)
 
 
 def _cloud_proxy() -> str | None:
@@ -274,7 +422,7 @@ async def _call_openai_compat(
     extra_body: dict[str, Any] | None = None,
     pre_resized_jpeg: bytes | None = None,
 ) -> tuple[str, str]:
-    vlm_jpeg = pre_resized_jpeg if pre_resized_jpeg is not None else _resize_for_vlm(screenshot_jpeg, max_width=1024, quality=72)
+    vlm_jpeg = pre_resized_jpeg if pre_resized_jpeg is not None else _resize_for_vlm(screenshot_jpeg, max_width=896, quality=68)
     api_messages = []
     for i, msg in enumerate(messages):
         is_last_user = (i == len(messages) - 1) and msg["role"] == "user"
@@ -350,10 +498,12 @@ async def _call_local_llm(
     messages: list[dict[str, Any]],
     screenshot_jpeg: bytes | None = None,
     pre_resized_jpeg: bytes | None = None,
+    thinking_budget: int | None = None,
 ) -> tuple[str, str]:
     is_kllmq = _is_kllmq_local_endpoint(config.local_llm_base_url)
     use_proxy = not _is_local_or_lan_url(config.local_llm_base_url)
-    think_on = bool(config.short_thinking_enabled) and is_kllmq
+    budget = 128 if thinking_budget is None else max(0, int(thinking_budget))
+    think_on = bool(config.short_thinking_enabled) and is_kllmq and (budget > 0)
     extra: dict[str, Any] | None = None
     if is_kllmq:
         extra = {
@@ -361,8 +511,8 @@ async def _call_local_llm(
             "chat_template_kwargs": {"enable_thinking": think_on},
         }
         if think_on:
-            # P0-1: Native KllmQ hard thinking cap (kllm-q/src/api_types.rs:46) -> guarantees </think> closes cleanly
-            extra["max_thinking_tokens"] = 128
+            # P0-1: Native KllmQ hard thinking cap -> guarantees </think> closes cleanly within adaptive budget
+            extra["max_thinking_tokens"] = budget
 
     label = (f"本地 {config.local_llm_model}" if not use_proxy else f"主大脑 {config.local_llm_model}") + (
         " (短思考)" if think_on else ""
@@ -531,6 +681,67 @@ async def _ocr_scan_items(
     return await ocr_service.scan_items(jpeg_bytes, img_w, img_h, frame_seq=frame_seq)
 
 
+def _rank_ocr_match(
+    target_text: str,
+    items: list[tuple[int, int, str]],
+) -> tuple[float, float, str] | None:
+    """
+    Scored OCR target matcher with same-line adjacent box merging:
+      - Evaluates ALL candidates instead of returning the first substring match, so exact/short
+        buttons ('设置') always beat long body sentences ('请在设置中开启该选项').
+      - Merges horizontally adjacent same-line OCR boxes (e.g. '文件' + '传输助手') so split
+        labels never miss.
+    """
+    if not items:
+        return None
+    q = re.sub(r"\s+", "", (target_text or "").strip().lower())
+    if not q:
+        return None
+
+    # Build candidate pool: individual boxes + merged horizontally adjacent same-line pairs
+    candidates: list[tuple[int, int, str, bool]] = [(nx, ny, txt, False) for nx, ny, txt in items if (txt or "").strip()]
+    sorted_items = sorted(candidates, key=lambda it: (it[1] // 14, it[0]))
+    for idx in range(len(sorted_items) - 1):
+        nx1, ny1, t1, _ = sorted_items[idx]
+        nx2, ny2, t2, _ = sorted_items[idx + 1]
+        if abs(ny1 - ny2) <= 14 and 0 < (nx2 - nx1) <= 180:
+            merged_txt = f"{t1.strip()} {t2.strip()}"
+            candidates.append(((nx1 + nx2) // 2, (ny1 + ny2) // 2, merged_txt, True))
+
+    q_chars = set(q)
+    best: tuple[float, int, int, str] | None = None
+    for nx, ny, txt, is_merged in candidates:
+        t = re.sub(r"\s+", "", txt.lower())
+        if not t:
+            continue
+        score = 0.0
+        if q == t:
+            score = 1.0
+        elif q in t:
+            # Exact/short button strictly outranks long sentence containing q
+            score = 0.80 + 0.16 * (len(q) / float(len(t)))
+        elif len(t) >= 2 and t in q:
+            score = 0.62 + 0.14 * (len(t) / float(len(q)))
+        else:
+            seq = SequenceMatcher(None, q, t).ratio()
+            overlap = sum(1 for ch in q_chars if ch in t) / max(1, len(q_chars))
+            combined = 0.62 * seq + 0.38 * overlap
+            if combined >= 0.72:
+                score = combined * 0.78
+
+        if score <= 0.0:
+            continue
+        # Slight tie-break bonus for original unmerged box
+        if not is_merged:
+            score += 0.008
+        if best is None or score > best[0]:
+            best = (score, nx, ny, txt)
+
+    if best is not None:
+        return best[1] / 1000.0, best[2] / 1000.0, best[3]
+    return None
+
+
 async def _ocr_find_text_norm(
     target_text: str,
     jpeg_bytes: bytes,
@@ -539,30 +750,7 @@ async def _ocr_find_text_norm(
     frame_seq: int | None = None,
 ) -> tuple[float, float, str] | None:
     items = await _ocr_scan_items(jpeg_bytes, width, height, frame_seq=frame_seq)
-    if not items:
-        return None
-    q = re.sub(r"\s+", "", target_text.strip().lower())
-    if not q:
-        return None
-    # 1) Exact or substring match
-    for nx, ny, txt in items:
-        t = re.sub(r"\s+", "", txt.lower())
-        if q in t or (len(t) >= 2 and t in q):
-            return nx / 1000.0, ny / 1000.0, txt
-    # 2) Fuzzy character-overlap match (e.g. "文件助手" -> "文件传输助手")
-    q_chars = set(q)
-    best: tuple[float, int, int, str] | None = None
-    for nx, ny, txt in items:
-        t = re.sub(r"\s+", "", txt.lower())
-        if not t:
-            continue
-        overlap = sum(1 for ch in q_chars if ch in t) / max(1, len(q_chars))
-        if overlap >= 0.72:
-            if best is None or overlap > best[0]:
-                best = (overlap, nx, ny, txt)
-    if best is not None:
-        return best[1] / 1000.0, best[2] / 1000.0, best[3]
-    return None
+    return _rank_ocr_match(target_text, items)
 
 
 @dataclass
@@ -651,9 +839,34 @@ class AgentOrchestrator:
             return False
         async with self._kw_lock:
             try:
-                items = await _ocr_scan_items(frame, w, h, frame_seq=fseq)
-                if items:
-                    self.last_screen_keywords = " ".join(t[:18] for _, _, t in items[:30])
+                active_win, atspi_ctrls, items = await asyncio.gather(
+                    asyncio.to_thread(get_active_window_info),
+                    asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
+                    _ocr_scan_items(frame, w, h, frame_seq=fseq),
+                )
+                # Prioritize high-signal ASR hotwords: active window title -> AT-SPI UI controls -> PP-OCRv6 text
+                kw_terms: list[str] = []
+                seen_kw: set[str] = set()
+
+                def _push_kw(raw: str, max_len: int = 20) -> None:
+                    t = (raw or "").strip()[:max_len]
+                    kl = t.lower()
+                    if len(t) >= 2 and kl not in seen_kw:
+                        seen_kw.add(kl)
+                        kw_terms.append(t)
+
+                if active_win.get("app"):
+                    _push_kw(str(active_win["app"]), 24)
+                if active_win.get("title"):
+                    for seg in re.split(r"[\s\-–—|/]+", str(active_win["title"]))[:4]:
+                        _push_kw(seg, 24)
+                for c in (atspi_ctrls or [])[:12]:
+                    _push_kw(str(c.get("name") or ""), 18)
+                for _, _, t in (items or [])[:28]:
+                    _push_kw(t, 18)
+
+                if kw_terms:
+                    self.last_screen_keywords = " ".join(kw_terms[:32])
                     self._kw_cache_seq = fseq
                     self._kw_cache_ts = time.monotonic()
                     return True
@@ -781,15 +994,32 @@ class AgentOrchestrator:
             await emit({"type": "task_done", **record})
             return record
 
-        cdp_stat = await chrome_ctl.status()
         portal_stat = portal_desktop.status()
-        running_apps, active_win, ws_hint = await asyncio.gather(
+        want_ws_hint = _needs_workspace_hint(instruction)
+        want_sys_brief = _needs_system_brief_prefetch(instruction)
+
+        async def _empty_str() -> str:
+            return ""
+
+        async def _none_dict() -> dict[str, Any] | None:
+            return None
+
+        # Run ALL preflight environment, optional 8ms system_brief prefetch & slot checks in ONE parallel gather!
+        cdp_stat, running_apps, active_win, ws_hint, sys_brief_prefetched, sat_info = await asyncio.gather(
+            chrome_ctl.status(),
             asyncio.to_thread(list_running_gui_apps),
             asyncio.to_thread(get_active_window_info),
-            asyncio.to_thread(workspace_index.build_llm_workspace_hint, instruction, 16),
+            asyncio.to_thread(workspace_index.build_llm_workspace_hint, instruction, 16) if want_ws_hint else _empty_str(),
+            asyncio.to_thread(get_system_brief) if want_sys_brief else _none_dict(),
+            _is_local_llm_saturated(),
         )
         focus_line = f"- 当前焦点窗口(AT-SPI): {active_win['summary']}\n" if active_win.get("summary") else ""
         ws_block = f"{ws_hint}\n" if ws_hint else ""
+        sys_block = (
+            f"- [实时系统状态]: {json.dumps(sys_brief_prefetched, ensure_ascii=False)}\n"
+            if sys_brief_prefetched
+            else ""
+        )
         env_summary = (
             f"当前主机实时环境（Linux GNOME Wayland）：\n"
             f"- 桌面控屏: {'已就绪 (' + str(portal_stat['width']) + 'x' + str(portal_stat['height']) + ')' if portal_stat['active'] else '未开启'}\n"
@@ -797,6 +1027,7 @@ class AgentOrchestrator:
             f"- 默认工作区目录: {workspace_index.default_workspace_dir()}\n"
             f"- 当前已运行的桌面软件: {', '.join(running_apps) if running_apps else '无'}\n"
             f"- Chrome 调试接管(CDP): {'已连接，当前标签页=' + json.dumps(cdp_stat['tabs'][:8], ensure_ascii=False) if cdp_stat['connected'] else '未连接（如需操控网页可先 open_app chrome）'}\n"
+            f"{sys_block}"
             f"{ws_block}"
         )
 
@@ -810,6 +1041,9 @@ class AgentOrchestrator:
         actions_taken: list[str] = []
         last_fingerprint: str = ""
         repeat_count = 0
+        last_action: str = ""
+        last_action_failed: bool = False
+        prev_focus_summary: str = str(active_win.get("summary") or "")
 
         try:
             for step_idx in range(1, 7):
@@ -818,22 +1052,49 @@ class AgentOrchestrator:
                     final_reply = "已停止当前任务。"
                     break
 
+                # Smart Vision-Skip: skip screenshot + OCR on pure non-visual Step-1 & pure text-tool Step-2!
+                if step_idx == 1:
+                    step_need_vision = bool(include_screen) and _instruction_needs_initial_vision(instruction)
+                else:
+                    step_need_vision = bool(include_screen) and (
+                        (last_action not in _NON_VISUAL_TOOLS) or last_action_failed
+                    )
+
+                thinking_budget = _choose_thinking_budget(
+                    instruction=instruction,
+                    step_idx=step_idx,
+                    need_vision=step_need_vision,
+                    prefer_zoom_in_next=self._prefer_zoom_in_next,
+                    last_action=last_action,
+                )
+
                 jpeg_bytes = None
                 vlm_resized = None
                 before_sig = None
                 ocr_hint = ""
-                if include_screen and portal_desktop.status()["active"]:
+                step_sat = sat_info if step_idx == 1 else None
+
+                if step_need_vision and portal_desktop.status()["active"]:
                     frame, fseq, w, h = portal_desktop.get_latest_frame()
                     if frame:
                         jpeg_bytes = frame
-                        # Run AT-SPI native control tree (10-35ms) + PP-OCRv6 Small (0% GPU, parallel+cached)
-                        # + 1024px VLM resize + diff fingerprint IN PARALLEL!
-                        atspi_ctrls, ocr_items, vlm_resized, before_sig = await asyncio.gather(
-                            asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
-                            _ocr_scan_items(frame, w, h, frame_seq=fseq),
-                            asyncio.to_thread(_resize_for_vlm, frame, 1024, 72),
-                            asyncio.to_thread(_frame_signature, frame),
-                        )
+                        # Run AT-SPI (10-35ms) + PP-OCRv6 Small (0% GPU) + 896px VLM resize + diff sig
+                        # (+ local slot check on step>=2) ALL IN PARALLEL!
+                        if step_sat is None:
+                            atspi_ctrls, ocr_items, vlm_resized, before_sig, step_sat = await asyncio.gather(
+                                asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
+                                _ocr_scan_items(frame, w, h, frame_seq=fseq),
+                                asyncio.to_thread(_resize_for_vlm, frame, 896, 68),
+                                asyncio.to_thread(_frame_signature, frame),
+                                _is_local_llm_saturated(),
+                            )
+                        else:
+                            atspi_ctrls, ocr_items, vlm_resized, before_sig = await asyncio.gather(
+                                asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
+                                _ocr_scan_items(frame, w, h, frame_seq=fseq),
+                                asyncio.to_thread(_resize_for_vlm, frame, 896, 68),
+                                asyncio.to_thread(_frame_signature, frame),
+                            )
                         parts_hint: list[str] = []
                         if atspi_ctrls:
                             atspi_compact = atspi_ctl.format_compact(atspi_ctrls, limit=30)
@@ -847,6 +1108,9 @@ class AgentOrchestrator:
                         if parts_hint:
                             ocr_hint = "\n" + "\n".join(parts_hint)
 
+                if step_sat is None:
+                    step_sat = await _is_local_llm_saturated()
+
                 call_messages = list(messages)
                 if ocr_hint and call_messages and call_messages[-1]["role"] == "user":
                     call_messages[-1] = {
@@ -858,19 +1122,26 @@ class AgentOrchestrator:
                 if brain_mode == "hybrid":
                     effective_mode = _pick_hybrid_brain(instruction, step_idx)
                     if effective_mode == "local":
-                        busy, _, _ = await _is_local_llm_saturated()
+                        busy, _, _ = step_sat
                         if busy and config.openai_api_key:
                             logger.info("Local Qwen4 slots saturated; hybrid auto-failing over to OpenAI")
                             effective_mode = "openai"
 
                 if effective_mode == "openai":
-                    raw_out, last_brain = await _call_openai_relay(
-                        call_messages, screenshot_jpeg=jpeg_bytes, pre_resized_jpeg=vlm_resized
+                    raw_out, last_brain = await _call_openai_compat(
+                        base_url=config.openai_base_url,
+                        api_key=config.openai_api_key,
+                        model=config.openai_model,
+                        messages=call_messages,
+                        screenshot_jpeg=jpeg_bytes,
+                        use_proxy=True,
+                        label=f"云端 {config.openai_model}",
+                        pre_resized_jpeg=vlm_resized,
                     )
                 elif effective_mode == "gemini":
                     raw_out, last_brain = await _call_gemini(call_messages, screenshot_jpeg=vlm_resized or jpeg_bytes)
                 else:
-                    busy, active_s, max_s = await _is_local_llm_saturated()
+                    busy, active_s, max_s = step_sat
                     if busy:
                         hint_msg = (
                             "本地 Qwen4 未启动，自动切换备用大脑..."
@@ -886,12 +1157,16 @@ class AgentOrchestrator:
                             "detail": hint_msg,
                         })
                     raw_out, last_brain = await _call_local_llm(
-                        call_messages, screenshot_jpeg=jpeg_bytes, pre_resized_jpeg=vlm_resized
+                        call_messages,
+                        screenshot_jpeg=jpeg_bytes,
+                        pre_resized_jpeg=vlm_resized,
+                        thinking_budget=thinking_budget,
                     )
 
                 plan = _extract_json(raw_out)
                 action = str(plan.get("action", "done")).strip()
                 thought = str(plan.get("thought") or plan.get("intent") or plan.get("reply") or "").strip()
+                after_reply = str(plan.get("after_reply") or "").strip()
 
                 if action == "done":
                     final_reply = str(plan.get("reply") or thought or "已完成。")
@@ -912,11 +1187,13 @@ class AgentOrchestrator:
                             "content": f"用户补充确认：{user_ans}\n请结合用户最新回答与当前屏幕继续执行目标。",
                         }
                     )
+                    last_action = "ask_user"
+                    last_action_failed = False
                     continue
 
                 # Loop breaker: prevent repeating identical action with no screen change
                 fp = json.dumps(
-                    {k: v for k, v in plan.items() if k not in ("thought", "intent")},
+                    {k: v for k, v in plan.items() if k not in ("thought", "intent", "after_reply")},
                     sort_keys=True,
                     ensure_ascii=False,
                 )
@@ -938,7 +1215,7 @@ class AgentOrchestrator:
                         "action": action,
                         "thought": thought,
                         "detail": thought,
-                        "params": {k: v for k, v in plan.items() if k not in ("action", "thought", "intent")},
+                        "params": {k: v for k, v in plan.items() if k not in ("action", "thought", "intent", "after_reply")},
                         "status": "running",
                     }
                 )
@@ -949,57 +1226,96 @@ class AgentOrchestrator:
                     final_reply = "已停止当前任务。"
                     break
 
+                is_gui_action = action in (
+                    "open_app",
+                    "open_vscode",
+                    "desktop_click",
+                    "desktop_ocr_click",
+                    "desktop_ui_click",
+                    "desktop_gui_click",
+                    "desktop_click_and_type",
+                    "desktop_ocr_click_and_type",
+                    "desktop_ui_click_and_type",
+                    "desktop_gui_click_and_type",
+                    "desktop_type",
+                    "desktop_hotkey",
+                    "desktop_scroll",
+                )
+                # Even on vision-skipped Step-1 (e.g. open_app/open_vscode), grab 1ms before_sig for adaptive settle polling!
+                if is_gui_action and before_sig is None and portal_desktop.status()["active"]:
+                    pre_frame, _, _, _ = portal_desktop.get_latest_frame()
+                    if pre_frame:
+                        before_sig = await asyncio.to_thread(_frame_signature, pre_frame)
+
                 result_obj = await self._execute_action(task_id, plan, emit)
                 if action == "open_vscode" and isinstance(result_obj, dict) and result_obj.get("path"):
                     actions_taken.append(f"open_vscode({result_obj['path']})")
                 else:
                     actions_taken.append(thought[:28] if thought else action)
 
-                # Wait for GUI to settle, then verify whether screen actually changed!
-                is_gui_action = action in (
-                    "open_app",
-                    "open_vscode",
-                    "desktop_click",
-                    "desktop_ocr_click",
-                    "desktop_gui_click",
-                    "desktop_click_and_type",
-                    "desktop_ocr_click_and_type",
-                    "desktop_gui_click_and_type",
-                    "desktop_type",
-                    "desktop_hotkey",
-                    "desktop_scroll",
+                action_ok = isinstance(result_obj, dict) and not (
+                    result_obj.get("error")
+                    or result_obj.get("blocked")
+                    or result_obj.get("cancelled")
+                    or (result_obj.get("found") is False)
+                    or (result_obj.get("ok") is False)
+                    or (result_obj.get("sent") is False)
                 )
-                if action in ("open_app", "open_vscode"):
-                    await asyncio.sleep(1.3)
-                elif is_gui_action:
-                    await asyncio.sleep(0.55)
 
+                # Adaptive frame-diff settle polling (replaces slow hardcoded 1.3s / 0.55s blind sleeps!)
+                diff_score = 100.0
                 change_note = ""
-                if is_gui_action and before_sig is not None and portal_desktop.status()["active"]:
-                    after_frame, _, _, _ = portal_desktop.get_latest_frame()
-                    after_sig = _frame_signature(after_frame)
-                    diff_score = _frame_diff_score(before_sig, after_sig)
-                    if diff_score >= 1.5:
-                        self._prefer_zoom_in_next = False
-                        change_note = f"\n[画面变化验证]: ✅ 画面已明显变化 (diff={diff_score})，上一步已生效。"
+                if is_gui_action and action_ok:
+                    if action in ("open_app", "open_vscode"):
+                        diff_score = await _wait_for_gui_settle(before_sig, max_wait_sec=1.20, min_wait_sec=0.28)
                     else:
-                        # P0-2: Escalate next MAI-UI grounding retry to 2-stage Zoom-In refinement!
-                        self._prefer_zoom_in_next = True
-                        change_note = (
-                            f"\n[画面变化验证]: ⚠️ 画面几乎无变化 (diff={diff_score})！"
-                            "上一步可能未点中目标或焦点不在正确窗口，请立刻换一种操作方式（换 OCR 关键词、使用 desktop_gui_click 局部放大精修或改用快捷键），禁止重复同一失败动作。"
-                        )
+                        diff_score = await _wait_for_gui_settle(before_sig, max_wait_sec=0.55, min_wait_sec=0.12)
+                    if before_sig is not None and portal_desktop.status()["active"]:
+                        if diff_score >= 1.5:
+                            self._prefer_zoom_in_next = False
+                            change_note = f"\n[画面变化验证]: ✅ 画面已明显变化 (diff={diff_score})，上一步已生效。"
+                        else:
+                            self._prefer_zoom_in_next = True
+                            change_note = (
+                                f"\n[画面变化验证]: ⚠️ 画面几乎无变化 (diff={diff_score})！"
+                                "上一步可能未点中目标或焦点不在正确窗口，请立刻换一种操作方式（换 OCR 关键词、使用 desktop_gui_click 局部放大精修或改用快捷键），禁止重复同一失败动作。"
+                            )
+
                 cur_focus = await asyncio.to_thread(get_active_window_info)
-                focus_note = f"\n[当前焦点窗口]: {cur_focus['summary']}" if cur_focus.get("summary") else ""
+                cur_focus_summary = str(cur_focus.get("summary") or "")
+                focus_changed = bool(cur_focus_summary) and (cur_focus_summary != prev_focus_summary)
+                prev_focus_summary = cur_focus_summary
+                focus_note = f"\n[当前焦点窗口]: {cur_focus_summary}" if cur_focus_summary else ""
+
+                # Fast 1-Step Completion (`after_reply`): skip redundant Step-2 VLM round when
+                # single-step action succeeded AND visual/focus confirmation passed!
+                visual_confirmed = (
+                    (not is_gui_action)
+                    or (before_sig is None)
+                    or (diff_score >= 1.5)
+                    or focus_changed
+                    or (action in ("open_app", "open_vscode") and action_ok and bool(result_obj.get("pid") or result_obj.get("started") or result_obj.get("path")))
+                )
+                if after_reply and action in _ONE_STEP_COMPLETABLE_ACTIONS and action_ok and visual_confirmed:
+                    final_reply = after_reply
+                    break
+
+                last_action = action
+                last_action_failed = (not action_ok) or (is_gui_action and not visual_confirmed)
 
                 messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
+                next_hint = (
+                    "请直接根据上方工具执行结果用1~2句精炼中文（60字内）返回 done 汇报；如需继续操作请给出下一步。"
+                    if (action in _NON_VISUAL_TOOLS and action_ok)
+                    else "请结合最新截图和 OCR 坐标判断目标是否已达成：达成则立刻返回 done（1~2句简洁汇报），未达成则执行下一步。"
+                )
                 messages.append(
                     {
                         "role": "user",
                         "content": (
                             f"动作 `{action}` 执行结果：{json.dumps(result_obj, ensure_ascii=False)[:2200]}"
                             f"{change_note}{focus_note}\n"
-                            "请结合最新截图和 OCR 坐标判断目标是否已达成：达成则立刻返回 done 并简洁汇报结果，未达成则执行下一步。"
+                            f"{next_hint}"
                         ),
                     }
                 )
@@ -1150,14 +1466,27 @@ class AgentOrchestrator:
                     matched = atspi_hit["name"]
                     source = "atspi"
                 else:
-                    # Tier 3 Universal Fallback: Built-in PP-OCRv6 Small
+                    # Tier 3 Universal Fallback: Built-in PP-OCRv6 Small (scored + merged boxes)
                     hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
-                    if not hit:
+                    if hit:
+                        nx, ny, matched = hit
+                        source = "ocr"
+                    elif jpeg and gui_grounder.is_available():
+                        # Inline Tier-4 Escalation: call MAI-UI-8B in-step instead of wasting a whole VLM round!
+                        roi_norm = await asyncio.to_thread(atspi_ctl.get_active_window_norm_rect, w or 1920, h or 1080)
+                        loc = await gui_grounder.locate(
+                            jpeg,
+                            target,
+                            zoom_in=self._prefer_zoom_in_next,
+                            roi_norm=roi_norm,
+                        )
+                        nx, ny = float(loc["nx"]), float(loc["ny"])
+                        matched = f"GUI:{target[:16]}"
+                        source = f"mai_ui({loc['stage']})"
+                    else:
                         return {"found": False, "message": f"AT-SPI 与 OCR 均未在当前屏幕找到文字「{target}」，请尝试相近文字或改用 desktop_gui_click / desktop_click。"}
-                    nx, ny, matched = hit
-                    source = "ocr"
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.06)
                 px, py = portal_desktop.click_norm(nx, ny)
                 return {"found": True, "source": source, "matched": matched, "px": round(px, 1), "py": round(py, 1)}
 
@@ -1172,22 +1501,34 @@ class AgentOrchestrator:
                     source = "atspi"
                 else:
                     hit = await _ocr_find_text_norm(target, jpeg, w, h, frame_seq=fseq)
-                    if not hit:
+                    if hit:
+                        nx, ny, matched = hit
+                        source = "ocr"
+                    elif jpeg and gui_grounder.is_available():
+                        roi_norm = await asyncio.to_thread(atspi_ctl.get_active_window_norm_rect, w or 1920, h or 1080)
+                        loc = await gui_grounder.locate(
+                            jpeg,
+                            target,
+                            zoom_in=self._prefer_zoom_in_next,
+                            roi_norm=roi_norm,
+                        )
+                        nx, ny = float(loc["nx"]), float(loc["ny"])
+                        matched = f"GUI:{target[:16]}"
+                        source = f"mai_ui({loc['stage']})"
+                    else:
                         return {"found": False, "message": f"AT-SPI 与 OCR 均未找到「{target}」，请改用 desktop_gui_click_and_type 或 desktop_click_and_type。"}
-                    nx, ny, matched = hit
-                    source = "ocr"
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": matched})
                 portal_desktop.click_norm(nx, ny)
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.15)
                 if plan.get("clear_first"):
                     portal_desktop.press_combo(["Control_L", "a"])
-                    await asyncio.sleep(0.08)
+                    await asyncio.sleep(0.06)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
                     ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=target)
                     if not ok:
                         return {"found": True, "source": source, "matched": matched, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.08)
                     portal_desktop.tap_key("Return")
                 return {"found": True, "source": source, "matched": matched, "typed": txt[:100]}
 
@@ -1195,16 +1536,17 @@ class AgentOrchestrator:
                 target = str(plan.get("target") or plan.get("label") or "").strip()
                 if not target:
                     return {"found": False, "message": "缺少目标图标描述 target"}
-                jpeg, _, _, _ = portal_desktop.get_latest_frame()
+                jpeg, _, w, h = portal_desktop.get_latest_frame()
                 if not jpeg:
                     return {"found": False, "message": "未获取到桌面画面"}
                 if not gui_grounder.is_available():
                     return {"found": False, "message": "未配置图标定位模型，请改用 desktop_click 视觉坐标"}
                 use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
-                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
+                roi_norm = await asyncio.to_thread(atspi_ctl.get_active_window_norm_rect, w or 1920, h or 1080)
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom, roi_norm=roi_norm)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"GUI: {target[:16]}"})
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.06)
                 px, py = portal_desktop.click_norm(
                     nx,
                     ny,
@@ -1223,26 +1565,27 @@ class AgentOrchestrator:
             if action == "desktop_gui_click_and_type":
                 target = str(plan.get("target") or plan.get("label") or "").strip()
                 txt = str(plan.get("text") or "")
-                jpeg, _, _, _ = portal_desktop.get_latest_frame()
+                jpeg, _, w, h = portal_desktop.get_latest_frame()
                 if not jpeg or not target:
                     return {"found": False, "message": "缺少桌面画面或目标描述"}
                 if not gui_grounder.is_available():
                     return {"found": False, "message": "未配置图标定位模型，请改用 desktop_click_and_type 视觉坐标"}
                 use_zoom = bool(plan.get("zoom_in", False)) or self._prefer_zoom_in_next
-                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom)
+                roi_norm = await asyncio.to_thread(atspi_ctl.get_active_window_norm_rect, w or 1920, h or 1080)
+                loc = await gui_grounder.locate(jpeg, target, zoom_in=use_zoom, roi_norm=roi_norm)
                 nx, ny = float(loc["nx"]), float(loc["ny"])
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": f"GUI: {target[:16]}"})
                 px, py = portal_desktop.click_norm(nx, ny)
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.15)
                 if plan.get("clear_first"):
                     portal_desktop.press_combo(["Control_L", "a"])
-                    await asyncio.sleep(0.08)
+                    await asyncio.sleep(0.06)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
                     ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=target)
                     if not ok:
                         return {"found": True, "target": target, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.08)
                     portal_desktop.tap_key("Return")
                 return {
                     "found": True,
@@ -1261,7 +1604,7 @@ class AgentOrchestrator:
                 ny = y / 1000.0 if y > 1.0 else y
                 label = str(plan.get("label") or "点击目标")
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": label})
-                await asyncio.sleep(0.18)
+                await asyncio.sleep(0.06)
                 px, py = portal_desktop.click_norm(
                     nx,
                     ny,
@@ -1279,16 +1622,16 @@ class AgentOrchestrator:
                 label = str(plan.get("label") or "输入框")
                 await emit({"type": "hud_click", "nx": nx, "ny": ny, "label": label})
                 px, py = portal_desktop.click_norm(nx, ny)
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.15)
                 if plan.get("clear_first"):
                     portal_desktop.press_combo(["Control_L", "a"])
-                    await asyncio.sleep(0.08)
+                    await asyncio.sleep(0.06)
                 portal_desktop.type_text(txt)
                 if plan.get("press_enter"):
                     ok = await self._confirm_if_external_send(task_id, txt, emit, context_hint=label)
                     if not ok:
                         return {"clicked": True, "typed": txt[:100], "sent": False, "message": "已填入输入框，用户取消按回车发送"}
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.08)
                     portal_desktop.tap_key("Return")
                 return {"clicked": True, "px": round(px, 1), "py": round(py, 1), "typed": txt[:100]}
 

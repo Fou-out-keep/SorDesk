@@ -114,6 +114,38 @@ def _encode_jpeg(img: Image.Image, max_width: int = 1280, quality: int = 84) -> 
     return buf.getvalue()
 
 
+_GLOBAL_CHROME_HINTS = (
+    "dock",
+    "任务栏",
+    "顶栏",
+    "状态栏",
+    "系统托盘",
+    "托盘",
+    "桌面",
+    "左上角",
+    "右上角",
+    "左下角",
+    "右下角",
+    "顶部栏",
+    "左侧栏",
+)
+
+
+def _should_use_window_roi(target_desc: str, roi_norm: tuple[float, float, float, float] | None) -> bool:
+    """Use active-window ROI crop when target is inside a non-fullscreen foreground window."""
+    if not roi_norm or len(roi_norm) != 4:
+        return False
+    x0, y0, x1, y1 = roi_norm
+    area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    # Skip if window is nearly fullscreen (>82% area, full frame already optimal) or tiny popup (<12%)
+    if area < 0.12 or area > 0.82:
+        return False
+    low = (target_desc or "").lower()
+    if any(k in low for k in _GLOBAL_CHROME_HINTS):
+        return False
+    return True
+
+
 class GuiGrounder:
     """
     Recommend v2.3 Pure External-API GUI Icon Grounder (Zero Background GPU Process Spawning!):
@@ -199,8 +231,9 @@ class GuiGrounder:
         self,
         screenshot_jpeg: bytes,
         target_desc: str,
-        zoom_in: bool = True,
+        zoom_in: bool = False,
         zoom_crop_ratio: float = 0.42,
+        roi_norm: tuple[float, float, float, float] | None = None,
     ) -> dict[str, Any]:
         """Locate `target_desc` on `screenshot_jpeg` via configured external GUI grounding API."""
         t0 = time.time()
@@ -214,12 +247,32 @@ class GuiGrounder:
 
         with Image.open(io.BytesIO(screenshot_jpeg)) as full_img:
             orig_w, orig_h = full_img.size
-            stage1_bytes = _encode_jpeg(full_img, max_width=960, quality=80)
-            nx1, ny1, think1 = await self._query_endpoint(endpoint_url, api_key, model_name, stage1_bytes, target_desc)
+
+            use_roi = _should_use_window_roi(target_desc, roi_norm)
+            if use_roi and roi_norm is not None:
+                rx0, ry0, rx1, ry1 = roi_norm
+                # Add subtle 2% margin so window titlebar/border icons are never clipped
+                px0 = max(0, int((rx0 - 0.02) * orig_w))
+                py0 = max(0, int((ry0 - 0.02) * orig_h))
+                px1 = min(orig_w, int((rx1 + 0.02) * orig_w))
+                py1 = min(orig_h, int((ry1 + 0.02) * orig_h))
+                win_crop = full_img.crop((px0, py0, px1, py1))
+                stage1_bytes = _encode_jpeg(win_crop, max_width=960, quality=82)
+                rx_loc, ry_loc, think1 = await self._query_endpoint(
+                    endpoint_url, api_key, model_name, stage1_bytes, target_desc
+                )
+                nx1 = max(0.0, min(1.0, (px0 + rx_loc * max(1, px1 - px0)) / float(orig_w)))
+                ny1 = max(0.0, min(1.0, (py0 + ry_loc * max(1, py1 - py0)) / float(orig_h)))
+                stage = "window_roi"
+            else:
+                stage1_bytes = _encode_jpeg(full_img, max_width=960, quality=80)
+                nx1, ny1, think1 = await self._query_endpoint(
+                    endpoint_url, api_key, model_name, stage1_bytes, target_desc
+                )
+                stage = "full"
 
             final_nx, final_ny = nx1, ny1
             final_think = think1
-            stage = "full"
 
             if zoom_in and orig_w >= 1000:
                 try:
@@ -236,7 +289,7 @@ class GuiGrounder:
                     final_ny = max(0.0, min(1.0, (y0 + ry * crop_h) / float(orig_h)))
                     if think2:
                         final_think = think2
-                    stage = "zoom_in"
+                    stage = f"{stage}+zoom_in" if stage != "full" else "zoom_in"
                 except Exception as exc:
                     logger.warning("GUI zoom-in refinement skipped: %s", exc)
 

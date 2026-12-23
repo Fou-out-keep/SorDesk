@@ -137,6 +137,9 @@ class StreamingTurnTracker:
         min_pause_ms: int = 520,
         max_pause_ms: int = 2500,
         turn_threshold: float = 0.58,
+        early_pause_ms: int = 384,
+        early_turn_threshold: float = 0.84,
+        recheck_interval_ms: int = 160,
     ) -> None:
         self.vad_threshold = vad_threshold
         self.barge_in_threshold = barge_in_threshold
@@ -146,6 +149,9 @@ class StreamingTurnTracker:
         self.min_pause_ms = min_pause_ms
         self.max_pause_ms = max_pause_ms
         self.turn_threshold = turn_threshold
+        self.early_pause_ms = early_pause_ms
+        self.early_turn_threshold = early_turn_threshold
+        self.recheck_interval_ms = recheck_interval_ms
 
         self._vad_state = np.zeros((2, 1, 128), dtype=np.float32)
         self._vad_context = np.zeros((1, 64), dtype=np.float32)
@@ -267,19 +273,30 @@ class StreamingTurnTracker:
                         self._utterance_chunks.clear()
                         break
 
-                    # Check Pipecat Smart Turn v3.2 after min_pause_ms and every ~256ms of continued pause
-                    if (
-                        speech_ms >= self.min_speech_ms
-                        and silence_ms >= self.min_pause_ms
-                        and (silence_ms - self._last_turn_check_silence) >= 256
-                    ):
+                    # Two-stage Pipecat Smart Turn v3.2 gate:
+                    # 1) Early high-confidence exit at 384ms (prob >= 0.84) -> crisp short commands finish ~160ms faster
+                    # 2) Standard intonation exit at >=520ms (prob >= 0.58), rechecking every 160ms (never cuts hesitant speech)
+                    should_check = False
+                    active_thresh = self.turn_threshold
+                    if speech_ms >= self.min_speech_ms:
+                        if self.early_pause_ms <= silence_ms < self.min_pause_ms and self._last_turn_check_silence == 0:
+                            should_check = True
+                            active_thresh = self.early_turn_threshold
+                        elif (
+                            silence_ms >= self.min_pause_ms
+                            and (silence_ms - self._last_turn_check_silence) >= self.recheck_interval_ms
+                        ):
+                            should_check = True
+                            active_thresh = self.turn_threshold
+
+                    if should_check:
                         self._last_turn_check_silence = silence_ms
                         candidate = np.concatenate(self._utterance_chunks)
                         if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) < self.min_utterance_rms:
                             self.in_speech = False
                             self._utterance_chunks.clear()
                             continue
-                        turn_info = predict_turn_complete(candidate, threshold=self.turn_threshold)
+                        turn_info = predict_turn_complete(candidate, threshold=active_thresh)
                         if turn_info["complete"]:
                             finished_audio = candidate
                             self.in_speech = False

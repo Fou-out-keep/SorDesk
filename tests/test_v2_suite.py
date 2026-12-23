@@ -302,3 +302,107 @@ def test_v22_standalone_rapidocr_and_pluggable_tiers():
         assert st_g2["mode"] == "main_brain_fallback" and st_g2["available"] is False, st_g2
     finally:
         config.gui_base_url = orig_gui_url
+
+
+def test_v25_pipeline_speed_and_accuracy():
+    from app import llm_router
+    from app.gui_grounder import _should_use_window_roi
+    from app.llm_router import (
+        _choose_thinking_budget,
+        _instruction_needs_initial_vision,
+        _rank_ocr_match,
+    )
+
+    # 1. Smart Vision-Skip: pure status / direct launch skips Step-1 vision; visual cues keep vision
+    assert _instruction_needs_initial_vision("帮我看看当前电脑内存和运行状态") is False
+    assert _instruction_needs_initial_vision("打开微信") is False
+    assert _instruction_needs_initial_vision("打开 VSCode 里面的 recommend 文件夹") is False
+    assert _instruction_needs_initial_vision("帮我点击屏幕右上角的设置按钮") is True
+    assert _instruction_needs_initial_vision("看看屏幕上显示了什么") is True
+    assert _instruction_needs_initial_vision("打开微信然后发给张三你好") is True
+
+    # 2. Adaptive Thinking Budget: 0 for pure-text wrap-up/status, 64 for fast Step-1, 128 for retries/complex
+    assert _choose_thinking_budget("帮我看看当前电脑内存和运行状态", 1, False, False, "") == 0
+    assert _choose_thinking_budget("帮我看看当前电脑内存和运行状态", 2, False, False, "system_brief") == 0
+    assert _choose_thinking_budget("打开微信", 1, False, False, "") == 64
+    assert _choose_thinking_budget("点击确定", 1, True, False, "") == 64
+    assert _choose_thinking_budget("点击确定", 2, True, True, "desktop_ocr_click") == 128
+
+    # 3. Scored + Adjacent-Box-Merged OCR ranking: exact button beats long body sentence!
+    items = [
+        (300, 200, "请在系统设置中开启语音控制选项"),
+        (820, 90, "设置"),
+        (120, 420, "文件"),
+        (195, 422, "传输助手"),
+    ]
+    hit_btn = _rank_ocr_match("设置", items)
+    assert hit_btn is not None and abs(hit_btn[0] - 0.82) < 0.01 and hit_btn[2] == "设置", hit_btn
+
+    hit_merged = _rank_ocr_match("文件传输助手", items)
+    assert hit_merged is not None and 0.14 <= hit_merged[0] <= 0.17, hit_merged
+
+    # 4. Active-window ROI gating for MAI-UI-8B
+    assert _should_use_window_roi("VSCode 扩展图标", (0.15, 0.10, 0.75, 0.85)) is True
+    assert _should_use_window_roi("右上角电源图标", (0.15, 0.10, 0.75, 0.85)) is False
+    assert _should_use_window_roi("扩展图标", (0.0, 0.0, 0.99, 0.98)) is False
+
+    # 5. Single-step `after_reply` skips redundant Step-2 VLM call when action succeeds,
+    #    and falls through to Step-2 if action fails!
+    async def _test_after_reply():
+        orch = AgentOrchestrator()
+        call_count = 0
+        orig_local = llm_router._call_local_llm
+        orig_exec = orch._execute_action
+
+        async def fake_local_ok(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return (
+                '{"intent":"打开微信","thought":"正在打开微信","action":"open_app","app":"wechat","after_reply":"已帮你打开微信。"}',
+                "mock-local",
+            )
+
+        async def fake_exec_ok(task_id, plan, emit):
+            return {"ok": True, "started": True, "pid": 12345}
+
+        llm_router._call_local_llm = fake_local_ok
+        orch._execute_action = fake_exec_ok
+        try:
+            rec = await orch.run_instruction("打开微信", "local", lambda e: asyncio.sleep(0), include_screen=False)
+        finally:
+            llm_router._call_local_llm = orig_local
+            orch._execute_action = orig_exec
+        assert call_count == 1, f"Expected 1 LLM round with after_reply, got {call_count}"
+        assert rec["reply"] == "已帮你打开微信。", rec
+
+        # When action fails (found=False), must NOT short-circuit and MUST enter Step-2 reflection
+        call_count2 = 0
+
+        async def fake_local_retry(*args, **kwargs):
+            nonlocal call_count2
+            call_count2 += 1
+            if call_count2 == 1:
+                return (
+                    '{"intent":"点设置","thought":"点击设置","action":"desktop_ocr_click","text":"设置","after_reply":"已点击设置"}',
+                    "mock-local",
+                )
+            return ('{"intent":"汇报","thought":"汇报","action":"done","reply":"未找到设置按钮"}', "mock-local")
+
+        async def fake_exec_fail(task_id, plan, emit):
+            return {"found": False, "message": "未找到"}
+
+        llm_router._call_local_llm = fake_local_retry
+        orch._execute_action = fake_exec_fail
+        try:
+            rec2 = await orch.run_instruction("点击设置", "local", lambda e: asyncio.sleep(0), include_screen=False)
+        finally:
+            llm_router._call_local_llm = orig_local
+            orch._execute_action = orig_exec
+        assert call_count2 == 2, f"Expected 2 LLM rounds on failed action, got {call_count2}"
+        assert "未找到" in rec2["reply"], rec2
+
+    asyncio.run(_test_after_reply())
+
+    # 6. Smart Turn two-stage early-exit settings
+    tr = StreamingTurnTracker()
+    assert tr.early_pause_ms == 384 and tr.min_pause_ms == 520 and tr.recheck_interval_ms == 160
