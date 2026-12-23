@@ -56,8 +56,8 @@ class UniversalOCRService:
                 return self._rapid
             from rapidocr_onnxruntime import RapidOCR
 
-            logger.info("Loading built-in CPU RapidOCR (PP-OCRv4 ONNX, 0%% GPU)...")
-            self._rapid = RapidOCR()
+            logger.info("Loading built-in CPU RapidOCR (PP-OCRv4 ONNX, 0%% GPU, use_cls=False)...")
+            self._rapid = RapidOCR(det_use_cuda=False, use_cls=False, intra_op_num_threads=8)
             self._rapid_err = ""
             return self._rapid
 
@@ -72,7 +72,7 @@ class UniversalOCRService:
             w, h = rgb.size
             arr = np.array(rgb)
 
-        result, _ = engine(arr)
+        result, _ = engine(arr, use_det=True, use_cls=False, use_rec=True)
         out: list[tuple[int, int, str]] = []
         if not result:
             return out
