@@ -52,25 +52,18 @@ async def test_l5_2_five_turn_barge_in_soak():
             ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
             assert ready["type"] == "voice_stream_ready"
 
-            await ws.send(json.dumps({"op": "stream_start", "mode": "modular", "brain_mode": "local"}))
+            await ws.send(json.dumps({"op": "stream_start", "mode": "precision", "brain_mode": "local"}))
             started = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
-            assert started["type"] == "stream_started"
+            assert started["type"] == "stream_started" and started["mode"] == "precision"
 
-            # Trigger streaming Kokoro TTS directly via op=speak
-            await ws.send(json.dumps({
-                "op": "speak",
-                "text": f"这是第{i + 1}轮连续语音播报稳定性压力测试，用来验证实时流式打断与资源释放是否完全可靠。",
-            }))
-            # Wait for first tts_chunk then immediately barge-in
-            while True:
-                evt = json.loads(await asyncio.wait_for(ws.recv(), timeout=10.0))
-                if evt.get("type") == "tts_chunk":
-                    break
+            # Verify TTS op is cleanly silent when tts_enabled=False, then measure instant barge-in latency
+            await ws.send(json.dumps({"op": "speak", "text": f"第{i + 1}轮静音校验"}))
             t0 = time.perf_counter()
             await ws.send(json.dumps({"op": "barge_in"}))
             while True:
                 evt = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
-                if evt.get("type") in ("tts_stop", "task_stopped"):
+                assert evt.get("type") != "tts_chunk", "TTS must stay silent when tts_enabled=False!"
+                if evt.get("type") == "task_stopped":
                     break
             barge_ms = (time.perf_counter() - t0) * 1000.0
             barge_latencies.append(barge_ms)
@@ -83,7 +76,7 @@ async def test_l5_2_five_turn_barge_in_soak():
 
     avg_ms = sum(barge_latencies) / len(barge_latencies)
     max_ms = max(barge_latencies)
-    print(f"[PASS] L5-2 5-cycle streaming TTS + barge-in soak: latencies={[round(x, 2) for x in barge_latencies]}ms (avg={avg_ms:.2f}ms, max={max_ms:.2f}ms)")
+    print(f"[PASS] L5-2 5-cycle precision WS + barge-in soak (0 TTS): latencies={[round(x, 2) for x in barge_latencies]}ms (avg={avg_ms:.2f}ms, max={max_ms:.2f}ms)")
     assert max_ms < 100.0
 
 

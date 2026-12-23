@@ -29,6 +29,7 @@ from .system_ctl import open_app
 from .tts_service import tts_service
 from .tunnel_ctl import tunnel_mgr
 from .turn_detector import StreamingTurnTracker, turn_detector_status
+from .workspace_index import workspace_index
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,7 +39,7 @@ logger = logging.getLogger("recommend.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="2.0.0")
+app = FastAPI(title="AMD 395 Remote & AI Voice Hub", version="2.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -320,6 +321,7 @@ async def get_status(request: Request):
         "local_ocr": ocr_st,
         "chrome_cdp": cdp_st,
         "asr": asr_service.status(),
+        "workspace": workspace_index.status(),
         "network": _detect_network_info(),
         "tunnel": tunnel_mgr.status(),
         "config": config.public_dict(),
@@ -362,8 +364,16 @@ async def _on_startup():
     # Auto-restore screen portal if a saved restore_token exists (zero click needed on GNOME 46)
     if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
         asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
-    # Pre-warm SenseVoice-Small ONNX in background so first voice command is instant (~100ms)
+    # Pre-warm universal workspace index & check ASR backends
     asyncio.create_task(asyncio.to_thread(asr_service.preload))
+    # Pre-warm GPU Qwen3-ASR-1.7B in background (~1.5s) so even the very first voice turn takes ~350ms
+    if config.asr_gpu_enabled and asr_service._gpu_weights_ready():
+        async def _prewarm_gpu_asr():
+            try:
+                await model_manager.ensure_started("qwen3_asr")
+            except Exception as exc:
+                logger.warning("Background GPU Qwen3-ASR-1.7B prewarm skipped: %s", exc)
+        asyncio.create_task(_prewarm_gpu_asr())
 
 
 @app.on_event("shutdown")
@@ -589,13 +599,12 @@ async def upload_voice(
     recent_ctx = orchestrator.recent_context_summary(max_turns=5)
     screen_kw = await orchestrator.get_live_screen_keywords()
     try:
-        tr = await asyncio.to_thread(
-            asr_service.transcribe_bytes,
+        tr = await asr_service.transcribe_bytes_async(
             data,
             suffix,
             recent_ctx,
             screen_kw,
-            True,
+            False,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -676,12 +685,16 @@ async def synthesize_tts(request: Request, body: TtsReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.0.0",
+        "version": "2.1.0",
         "models": await model_manager.status(),
+        "asr": asr_service.status(),
+        "workspace": workspace_index.status(),
         "turn_detector": turn_detector_status(),
         "tts": tts_service.status(),
         "omni_front": omni_front_brain.status(),
         "features": {
+            "asr_gpu_enabled": config.asr_gpu_enabled,
+            "omni_front_mode": config.omni_front_mode,
             "short_thinking_enabled": config.short_thinking_enabled,
             "mai_ui_enabled": config.mai_ui_enabled,
             "tts_enabled": config.tts_enabled,
@@ -724,7 +737,7 @@ async def ws_voice_stream(ws: WebSocket):
     tts_cancel = asyncio.Event()
     tts_task: asyncio.Task | None = None
     turn_cancel = asyncio.Event()
-    stream_mode = "duplex"  # duplex | modular | cloud_realtime
+    stream_mode = config.omni_front_mode or "precision"  # precision | duplex | modular | cloud_realtime
     brain_mode = config.default_brain_mode or "local"
 
     async def safe_send(obj: dict[str, Any]) -> None:
@@ -776,10 +789,12 @@ async def ws_voice_stream(ws: WebSocket):
         await safe_send({"type": "turn_end", "turn_info": turn_info or {}})
         jpeg, _, _, _ = portal_desktop.get_latest_frame()
         live_kw = await orchestrator.get_live_screen_keywords()
+        recent_ctx = orchestrator.recent_context_summary(max_turns=5)
         decision = await omni_front_brain.process_turn(
             audio_f32,
             screenshot_jpeg=jpeg,
             screen_keywords=live_kw,
+            recent_context=recent_ctx,
             mode=stream_mode,
             cancel_event=turn_cancel,
         )
@@ -793,10 +808,10 @@ async def ws_voice_stream(ws: WebSocket):
             return
 
         if kind == "interrupt":
-            await stop_tts(notify=True)
+            await stop_tts(notify=False)
             orchestrator.stop_current()
             await safe_send({"type": "task_stopped", "stopped": True})
-            if spoken:
+            if config.tts_enabled and spoken:
                 await speak_streaming(spoken)
             return
 
@@ -814,16 +829,17 @@ async def ws_voice_stream(ws: WebSocket):
                     "brain": decision.get("engine", "MiniCPM-o 4.5"),
                 }
             )
-            await speak_streaming(spoken)
+            if config.tts_enabled and spoken:
+                await speak_streaming(spoken)
             return
 
-        # kind == 'dispatch': speak fast acknowledgment immediately & dispatch Slow Brain asynchronously!
+        # kind == 'dispatch': dispatch verbatim instruction to Slow Brain (Qwen4-35B) asynchronously!
         inst = str(decision.get("task_instruction") or transcript).strip()
         if orchestrator.has_pending_clarify() and inst:
             orchestrator.resume_after_barge_in()
             orchestrator.resolve_clarify(inst)
             return
-        if spoken:
+        if config.tts_enabled and spoken:
             await speak_streaming(spoken)
 
         effective_brain = str(decision.get("prefer_brain") or brain_mode)
@@ -837,10 +853,11 @@ async def ws_voice_stream(ws: WebSocket):
                 reply_txt = str(evt.get("reply") or "").strip()
                 if reply_txt:
                     omni_front_brain.record_slow_brain_outcome(inst, reply_txt)
-                    await speak_streaming(reply_txt)
+                    if config.tts_enabled:
+                        await speak_streaming(reply_txt)
             elif etype == "ask_user":
                 q_txt = str(evt.get("question") or "").strip()
-                if q_txt:
+                if config.tts_enabled and q_txt:
                     await speak_streaming(q_txt)
 
         async def _bg():
@@ -857,7 +874,7 @@ async def ws_voice_stream(ws: WebSocket):
             op = str(msg.get("op") or "").strip()
 
             if op == "stream_start":
-                stream_mode = str(msg.get("mode") or config.omni_front_mode or "duplex")
+                stream_mode = str(msg.get("mode") or config.omni_front_mode or "precision")
                 brain_mode = str(msg.get("brain_mode") or config.default_brain_mode or "local")
                 tracker.reset()
                 orchestrator.resume_after_barge_in()
@@ -942,6 +959,10 @@ class SettingsPatch(BaseModel):
     default_brain_mode: str | None = None
     chrome_cdp_url: str | None = None
     asr_language: str | None = None
+    asr_gpu_enabled: bool | None = None
+    workspace_roots: str | None = None
+    omni_front_mode: str | None = None
+    tts_enabled: bool | None = None
     stream_fps: int | None = None
     stream_quality: int | None = None
 

@@ -848,24 +848,6 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                         visualDensity: VisualDensity.compact,
                         constraints:
                             const BoxConstraints(minWidth: 34, minHeight: 34),
-                        tooltip: '语音播报',
-                        onPressed: () =>
-                            _ai.ttsEnabled.value = !_ai.ttsEnabled.value,
-                        icon: Icon(
-                          _ai.ttsEnabled.value
-                              ? Icons.volume_up_rounded
-                              : Icons.volume_off_rounded,
-                          size: 18,
-                          color: _ai.ttsEnabled.value
-                              ? const Color(0xFF38BDF8)
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                    if (!compactKb)
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
                         tooltip: '清空对话',
                         onPressed: _ai.sendReset,
                         icon: const Icon(Icons.delete_outline_rounded,
@@ -1275,18 +1257,19 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         final speaking = _ai.isAiSpeaking.value;
 
         if (!_textInputMode && duplex) {
-          // v2.0 Full-Duplex Hands-Free Call Bar (MiniCPM-o 4.5 + Hardware AEC + Instant Barge-In)
+          // v2.1 Hands-Free Direct Call Bar (Smart Turn v3.2 + GPU Qwen3-ASR-1.7B + Qwen4-35B + Instant Barge-In)
+          final isOmni = _ai.duplexMode.value == 'duplex';
           return Row(
             children: [
               GestureDetector(
                 key: const Key('rdai_duplex_mode_chip'),
                 onTap: () {
                   HapticFeedback.selectionClick();
-                  _ai.duplexMode.value =
-                      _ai.duplexMode.value == 'duplex' ? 'modular' : 'duplex';
-                  _ai.showNotice(_ai.duplexMode.value == 'duplex'
-                      ? '下轮切至 MiniCPM-o 原生全双工'
-                      : '下轮切至 0%GPU 轻量语调通话');
+                  final next = isOmni ? 'precision' : 'duplex';
+                  _ai.switchDuplexMode(next);
+                  _ai.showNotice(next == 'duplex'
+                      ? '已切至 Omni 音视频快脑'
+                      : '已切至 35B 精准直连（推荐）');
                 },
                 child: Container(
                   height: 48,
@@ -1298,7 +1281,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   ),
                   alignment: Alignment.center,
                   child: Text(
-                    _ai.duplexMode.value == 'duplex' ? 'Omni' : '轻量',
+                    isOmni ? 'Omni' : '35B直连',
                     style: const TextStyle(
                         color: Color(0xFF86EFAC),
                         fontSize: 12,
@@ -1326,7 +1309,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          speaking ? 'AI 播报中 · 开口可打断' : '实时通话中 · 直接说话',
+                          run ? '执行中 · 开口可打断' : '免提连麦中 · 直接说话',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(

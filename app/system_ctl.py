@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import LOGS_DIR, ROOT_DIR, config
+from .workspace_index import workspace_index
 
 HIGH_RISK_PATTERNS = [
     r"\brm\s+-[^\n]*r",
@@ -220,11 +221,21 @@ def is_high_risk_command(command: str) -> tuple[bool, str]:
     return False, ""
 
 
-def open_vscode(target_path: str = "/home/cheng/WorkSpace") -> dict[str, Any]:
+def open_vscode(target_path: str = "") -> dict[str, Any]:
     code_bin = shutil.which("code") or "/snap/bin/code"
     if not Path(code_bin).exists():
         raise RuntimeError("未找到 VSCode (`code`) 可执行文件")
-    expanded = str(Path(target_path).expanduser())
+    raw = (target_path or "").strip()
+    if not raw:
+        expanded = workspace_index.default_workspace_dir()
+    else:
+        p = Path(raw).expanduser()
+        if p.exists():
+            expanded = str(p.resolve())
+        else:
+            # Fuzzy-resolve shorthand or slightly misspelled folder names via universal workspace index
+            resolved = workspace_index.resolve_folder_path(raw)
+            expanded = resolved or str(p)
     subprocess.Popen(
         [code_bin, expanded],
         env=desktop_env(),
@@ -238,7 +249,7 @@ def open_vscode(target_path: str = "/home/cheng/WorkSpace") -> dict[str, Any]:
 def open_app(app_name: str, arg: str = "") -> dict[str, Any]:
     key = app_name.strip().lower()
     if key in ("vscode", "vs code", "code"):
-        return open_vscode(arg or "/home/cheng/WorkSpace")
+        return open_vscode(arg)
 
     if key in ("chrome", "google-chrome", "browser") and not arg:
         # Prefer starting CDP-enabled Chrome script if available
@@ -270,10 +281,19 @@ def open_app(app_name: str, arg: str = "") -> dict[str, Any]:
     return {"launched": app_name, "cmd": cmd}
 
 
-async def run_shell_command(command: str, cwd: str = "/home/cheng/WorkSpace", timeout: int = 20) -> dict[str, Any]:
+async def run_shell_command(command: str, cwd: str = "", timeout: int = 20) -> dict[str, Any]:
+    raw_cwd = (cwd or "").strip()
+    if not raw_cwd:
+        target_cwd = workspace_index.default_workspace_dir()
+    else:
+        p = Path(raw_cwd).expanduser()
+        if p.is_dir():
+            target_cwd = str(p.resolve())
+        else:
+            target_cwd = workspace_index.resolve_folder_path(raw_cwd) or str(ROOT_DIR)
     proc = await asyncio.create_subprocess_shell(
         command,
-        cwd=str(Path(cwd).expanduser()) if Path(cwd).expanduser().exists() else str(ROOT_DIR),
+        cwd=target_cwd,
         env=desktop_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

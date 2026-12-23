@@ -134,9 +134,9 @@ class StreamingTurnTracker:
         min_frame_rms: float = 0.008,
         min_utterance_rms: float = 0.014,
         min_speech_ms: int = 280,
-        min_pause_ms: int = 380,
-        max_pause_ms: int = 2300,
-        turn_threshold: float = 0.55,
+        min_pause_ms: int = 520,
+        max_pause_ms: int = 2500,
+        turn_threshold: float = 0.58,
     ) -> None:
         self.vad_threshold = vad_threshold
         self.barge_in_threshold = barge_in_threshold

@@ -191,10 +191,8 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         stopDuplexStream()
         cancelRecord()
         try {
-            // P0-5: Enter MODE_IN_COMMUNICATION + speaker/headset auto-routing BEFORE creating AudioRecord
-            // so chip-level Qualcomm/MTK hardware AEC binds cleanly and audio doesn't get stuck in faint earpiece!
-            val routedSpeaker = configureCommAudioRouting()
-
+            // v2.1: Voice replies (TTS) are off by default, so keep normal media audio routing
+            // untouched during hands-free mic capture (only engage comm routing lazily if playPcmChunk is called).
             val minBuf = AudioRecord.getMinBufferSize(
                 STREAM_SR,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -210,7 +208,6 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
             )
             if (ar.state != AudioRecord.STATE_INITIALIZED) {
                 ar.release()
-                restoreCommAudioRouting()
                 result.success(mapOf("ok" to false, "error" to "audio_record_init_failed"))
                 return
             }
@@ -278,13 +275,13 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
                 }
             }, "RdAiDuplexMic").apply { start() }
 
-            Log.i(TAG, "startDuplexStream ok: sr=$STREAM_SR sessionId=$sid aec=$aecEnabled ns=$nsEnabled speaker=$routedSpeaker")
+            Log.i(TAG, "startDuplexStream ok: sr=$STREAM_SR sessionId=$sid aec=$aecEnabled ns=$nsEnabled")
             result.success(
                 mapOf(
                     "ok" to true,
                     "aec" to aecEnabled,
                     "ns" to nsEnabled,
-                    "speaker" to routedSpeaker,
+                    "speaker" to false,
                     "sessionId" to sid,
                     "sr" to STREAM_SR,
                 )
@@ -464,6 +461,9 @@ class AiAudioPlugin(private val activity: Activity) : MethodChannel.MethodCallHa
         val gen = playGen.get()
         playExecutor.execute {
             if (playGen.get() != gen) return@execute
+            if (!commAudioActive && duplexRunning.get()) {
+                configureCommAudioRouting()
+            }
             val track = ensureAudioTrack(sampleRate) ?: return@execute
             try {
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {

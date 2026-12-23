@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import LOGS_DIR, MODELS_DIR, ROOT_DIR
+from .config import LOGS_DIR, MODELS_DIR, ROOT_DIR, config
 
 logger = logging.getLogger("recommend.models")
 
@@ -20,13 +20,24 @@ ENGINES_DIR = ROOT_DIR / "engines"
 
 
 def find_llama_server_bin() -> Path | None:
-    """Prefer our locally built ROCm HIP llama-server, falling back to Vulkan llama-server."""
-    candidates = [
-        ENGINES_DIR / "llama.cpp-omni" / "build-hip" / "bin" / "llama-server",
-        ENGINES_DIR / "llama.cpp-omni" / "build-vulkan" / "bin" / "llama-server",
-        Path("/home/cheng/WorkSpace/engine/work/llamacpp-src/code/build-b-vulkan/bin/llama-server"),
-        Path("/home/cheng/WorkSpace/engine/work/llamacpp-src/code/build-b-cpu/bin/llama-server"),
-    ]
+    """
+    Locate a modern Vulkan/HIP `llama-server` binary cleanly across any machine:
+      1. Explicit `LLAMA_SERVER_BIN` env var override
+      2. Self-contained `recommend/engines/llama-vulkan/llama-server` (supports Qwen3-ASR + MAI-UI!)
+      3. Locally built `llama.cpp-omni` binaries
+      4. `llama-server` on system PATH
+    """
+    candidates: list[Path] = []
+    env_bin = os.environ.get("LLAMA_SERVER_BIN", "").strip()
+    if env_bin:
+        candidates.append(Path(env_bin).expanduser())
+    candidates.extend(
+        [
+            ENGINES_DIR / "llama-vulkan" / "llama-server",
+            ENGINES_DIR / "llama.cpp-omni" / "build-hip" / "bin" / "llama-server",
+            ENGINES_DIR / "llama.cpp-omni" / "build-vulkan" / "bin" / "llama-server",
+        ]
+    )
     for p in candidates:
         if p.exists() and os.access(p, os.X_OK):
             return p
@@ -89,6 +100,16 @@ class OnDemandModelManager:
         self._http = httpx.AsyncClient(timeout=3.0, trust_env=False)
         self._reaper_task: asyncio.Task | None = None
         self._specs: dict[str, ManagedModelSpec] = {
+            "qwen3_asr": ManagedModelSpec(
+                name="qwen3_asr",
+                port=config.asr_gpu_port,
+                health_path="/health",
+                idle_timeout_sec=1800,
+                build_cmd=self._build_qwen3_asr_cmd,
+                startup_timeout_sec=45.0,
+                gpu_heavy=True,
+                estimated_gtt_gb=2.8,
+            ),
             "mai_ui": ManagedModelSpec(
                 name="mai_ui",
                 port=8007,
@@ -110,6 +131,32 @@ class OnDemandModelManager:
                 estimated_gtt_gb=11.5,
             ),
         }
+
+    def _build_qwen3_asr_cmd(self) -> tuple[list[str], Path | None, dict[str, str]]:
+        server_bin = find_llama_server_bin()
+        if not server_bin:
+            raise RuntimeError("未找到支持 Qwen3-ASR 的 llama-server 可执行文件")
+        mdir = MODELS_DIR / "qwen3-asr-1.7b"
+        model_path = mdir / "Qwen3-ASR-1.7B-Q8_0.gguf"
+        mmproj_path = mdir / "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
+        if not model_path.exists() or not mmproj_path.exists():
+            raise RuntimeError(f"Qwen3-ASR-1.7B 权重不完整，请检查 {mdir}")
+        cmd = [
+            str(server_bin),
+            "-m", str(model_path),
+            "--mmproj", str(mmproj_path),
+            "--alias", "Qwen3-ASR-1.7B",
+            "--host", "127.0.0.1",
+            "--port", str(config.asr_gpu_port),
+            "-c", "4096",
+            "-np", "1",
+            "-ngl", "99",
+            "-fa", "on",
+            "-t", "8",
+        ]
+        env = os.environ.copy()
+        env["LD_LIBRARY_PATH"] = f"{server_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
+        return cmd, server_bin.parent, env
 
     def _build_mai_ui_cmd(self) -> tuple[list[str], Path | None, dict[str, str]]:
         server_bin = find_llama_server_bin()

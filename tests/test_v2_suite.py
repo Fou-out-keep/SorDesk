@@ -160,16 +160,65 @@ def test_p0_p1_fixes_regression():
 
     # Regression: run_instruction emit_dedup must NEVER recurse on itself and must stamp evt_id!
     async def _test_emit_dedup():
+        from app import llm_router
+
         orch = AgentOrchestrator()
         seen = []
 
         async def fake_emit(e):
             seen.append(e)
 
-        # Use a zero-LLM instant micro-command ("向上滚动" or mock) — or check task_start evt_id without touching desktop
-        rec = await orch.run_instruction("滚动一下页面看看", "local", fake_emit, include_screen=False)
+        orig_local = llm_router._call_local_llm
+
+        async def fake_local(*args, **kwargs):
+            return '{"action":"done","reply":"ok"}', "mock-local"
+
+        llm_router._call_local_llm = fake_local
+        try:
+            rec = await orch.run_instruction("测试回复", "local", fake_emit, include_screen=False)
+        finally:
+            llm_router._call_local_llm = orig_local
         assert any(e.get("type") == "task_start" and e.get("evt_id") for e in seen), seen
         assert any(e.get("type") == "task_done" and e.get("evt_id") for e in seen), seen
-        assert rec.get("reply")
+        assert rec.get("reply") == "ok"
 
     asyncio.run(_test_emit_dedup())
+
+
+def test_v21_workspace_gpu_asr_and_no_tts():
+    from app.asr_service import asr_service
+    from app.config import config
+    from app.model_manager import find_llama_server_bin, model_manager
+    from app.workspace_index import workspace_index
+
+    # 1. Defaults: TTS disabled, hands-free precision mode enabled, GPU Qwen3-ASR-1.7B enabled
+    assert config.tts_enabled is False
+    assert config.omni_front_mode == "precision"
+    assert config.asr_gpu_enabled is True
+
+    # 2. Self-contained Vulkan llama-server + Qwen3-ASR-1.7B model spec ready
+    srv = find_llama_server_bin()
+    assert srv is not None and srv.exists()
+    cmd, _, _ = model_manager._build_qwen3_asr_cmd()
+    assert "--alias" in cmd and "Qwen3-ASR-1.7B" in cmd
+    asr_st = asr_service.status()
+    assert asr_st["gpu_asr_weights_ready"] is True
+
+    # 3. Universal zero-hardcode workspace index discovers roots, IDE recent projects & resolves folders
+    from pathlib import Path
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    workspace_index.refresh(force=True)
+    ws = workspace_index.status()
+    assert ws["total_indexed_folders"] >= 5
+    assert workspace_index.resolve_folder_path("recommend") == repo_root
+    sibling_llamcpp = Path(repo_root).parent / "llamcpp"
+    if sibling_llamcpp.is_dir():
+        assert workspace_index.resolve_folder_path("llamcpp") == str(sibling_llamcpp.resolve())
+        prompt = workspace_index.build_asr_context_prompt(screen_keywords="VSCode", recent_context="用户: 打开 VSCode")
+        assert "VSCode" in prompt
+        hint = workspace_index.build_llm_workspace_hint("帮我打开 VSCode 里面的 llamcpp 文件夹")
+        assert str(sibling_llamcpp.resolve()) in hint
+
+    # 4. Smart Turn v3.2 relaxed pause threshold (520ms) prevents mid-command breath cutoff
+    tr = StreamingTurnTracker()
+    assert tr.min_pause_ms >= 500

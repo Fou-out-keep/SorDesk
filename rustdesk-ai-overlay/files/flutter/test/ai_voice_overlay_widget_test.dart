@@ -100,7 +100,7 @@ void main() {
     await tester.pump();
     expect(canvasTapped, isTrue);
 
-    // 2. Tap orb -> drawer opens with WeChat-style '按住 说话' bar
+    // 2. Tap orb -> drawer opens with WeChat-style '按住 说话' bar & NO TTS speaker toggle
     await tester.tap(orbFinder);
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const Key('rdai_control_drawer')), findsOneWidget);
@@ -108,6 +108,10 @@ void main() {
     expect(find.text('GPT 云端'), findsOneWidget);
     expect(find.text('智能混合'), findsOneWidget);
     expect(find.text('按住 说话'), findsOneWidget);
+    expect(find.byIcon(Icons.volume_up_rounded), findsNothing);
+    expect(find.byIcon(Icons.volume_off_rounded), findsNothing);
+    expect(ai.ttsEnabled.value, isFalse);
+    expect(ai.duplexMode.value, equals('precision'));
 
     // 3. Test 0ms raw Listener press-down -> immediate HUD -> release -> voice_end sent!
     final pttCenter = tester.getCenter(find.byKey(const Key('rdai_hold_to_talk')));
@@ -198,12 +202,20 @@ void main() {
     ai.isRunning.value = false;
     await tester.pump();
 
-    // 8. Test v2.0 Full-Duplex Call start -> active bar -> barge-in -> hangup!
+    // 8. Test v2.1 Hands-Free 35B Direct Call start -> '35B直连' chip -> mode toggle -> barge-in -> hangup!
     await tester.tap(find.byKey(const Key('rdai_duplex_toggle')));
     await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const Key('rdai_duplex_active_bar')), findsOneWidget);
-    expect(sent.any((m) => m.contains('"op":"stream_start"')), isTrue);
-    ai.isAiSpeaking.value = true;
+    expect(find.text('35B直连'), findsOneWidget);
+    expect(find.text('免提连麦中 · 直接说话'), findsOneWidget);
+    expect(sent.any((m) => m.contains('"op":"stream_start"') && m.contains('"mode":"precision"')), isTrue);
+    await tester.tap(find.byKey(const Key('rdai_duplex_mode_chip')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('Omni'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('rdai_duplex_mode_chip')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('35B直连'), findsOneWidget);
+    ai.isRunning.value = true;
     await tester.pump();
     await tester.tap(find.byKey(const Key('rdai_barge_in_btn')));
     await tester.pump(const Duration(milliseconds: 80));

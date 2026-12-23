@@ -84,10 +84,10 @@ TOOLS = [
     },
     {
         "name": "open_vscode",
-        "description": "在桌面打开 VSCode 并定位到指定目录。",
+        "description": "在桌面打开 VSCode 并定位到指定目录（留空则自动打开当前用户工作区根目录，支持按项目文件夹名模糊匹配）。",
         "inputSchema": {
             "type": "object",
-            "properties": {"path": {"type": "string", "default": "/home/cheng/WorkSpace"}},
+            "properties": {"path": {"type": "string", "default": ""}},
         },
     },
     {
@@ -203,7 +203,7 @@ async def handle_tool(name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"type": "text", "text": f"已滚动滚轮 dy={args.get('dy', 3)}"}]
 
     if name == "open_vscode":
-        res = open_vscode(str(args.get("path", "/home/cheng/WorkSpace")))
+        res = open_vscode(str(args.get("path", "")))
         return [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
 
     if name == "open_app":

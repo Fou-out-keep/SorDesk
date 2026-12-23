@@ -34,15 +34,15 @@ class AiBridge {
   final RxInt recordSeconds = 0.obs;
   final RxDouble recordLevel = 0.0.obs; // 0.0..1.0 real mic amplitude
   final RxBool duplexCallActive = false.obs;
-  final RxString duplexMode = 'duplex'.obs; // 'duplex' (MiniCPM-o 4.5) | 'modular' (0% GPU)
+  final RxString duplexMode = 'precision'.obs; // 'precision' (35B直连, default) | 'duplex' (MiniCPM-o)
   final RxBool isAiSpeaking = false.obs;
   final RxString toastNotice = ''.obs;
   final RxBool isSending = false.obs;
   final RxBool isRunning = false.obs;
-  final RxBool ttsEnabled = true.obs;
+  final RxBool ttsEnabled = false.obs;
   // Default brain MUST remain 'local' (Qwen4 35B on AMD 395)
   final RxString brainMode = 'local'.obs;
-  final RxString asrModel = 'qwen3-asr-0.6b'.obs;
+  final RxString asrModel = 'qwen3-asr-1.7b'.obs;
   final RxString statusHint = '就绪'.obs;
   final RxString lastReply = ''.obs;
   final RxBool showFloatingReply = false.obs;
@@ -179,8 +179,8 @@ class AiBridge {
         duplexCallActive.value = true;
         recordLevel.value = 0.05;
         statusHint.value = duplexMode.value == 'duplex'
-            ? '全双工通话中 (MiniCPM-o 4.5) · 可随时插话'
-            : '连续通话中 (Smart Turn v3) · 可随时插话';
+            ? '全双工连麦中 (Omni) · 直接说话，随时可打断'
+            : '免提直连中 (35B) · 直接说话，随时可打断';
         _sendReq({
           'op': 'stream_start',
           'mode': duplexMode.value,
@@ -243,6 +243,20 @@ class AiBridge {
     try {
       await _audioChannel.invokeMethod('stopPlayback');
     } catch (_) {}
+  }
+
+  void switchDuplexMode(String nextMode) {
+    duplexMode.value = nextMode;
+    if (duplexCallActive.value) {
+      statusHint.value = nextMode == 'duplex'
+          ? '全双工连麦中 (Omni) · 直接说话，随时可打断'
+          : '免提直连中 (35B) · 直接说话，随时可打断';
+      _sendReq({
+        'op': 'stream_start',
+        'mode': nextMode,
+        'brain': brainMode.value,
+      });
+    }
   }
 
   void bargeInInterrupt() {
@@ -516,30 +530,16 @@ class AiBridge {
       final q = (evt['question'] ?? '请补充确认细节').toString().trim();
       _appendFeed(AiFeedItem(kind: 'assistant', text: q, tag: '追问'));
       statusHint.value = '等待你的确认...';
-      if (!duplexCallActive.value && q.isNotEmpty) {
-        speak(q);
-      }
       return;
     }
     if (type == 'tts_chunk') {
-      if (!ttsEnabled.value) return;
-      final b64 = (evt['data'] ?? '').toString();
-      if (b64.isEmpty) return;
-      final sr = (evt['sr'] is int) ? evt['sr'] as int : 16000;
-      isAiSpeaking.value = true;
-      try {
-        final bytes = base64Decode(b64);
-        _audioChannel.invokeMethod('playPcmChunk', {'bytes': bytes, 'sr': sr});
-      } catch (_) {}
+      // Voice reply disabled in v2.1 (text + desktop visual feedback only)
       return;
     }
     if (type == 'tts_stop' || type == 'barge_in_ack') {
       isAiSpeaking.value = false;
-      try {
-        _audioChannel.invokeMethod('stopPlayback');
-      } catch (_) {}
       if (type == 'barge_in_ack') {
-        statusHint.value = '已听到你插话，正在聆听...';
+        statusHint.value = '已检测到插话，正在聆听...';
       }
       return;
     }
@@ -549,8 +549,8 @@ class AiBridge {
     }
     if (type == 'turn_end') {
       statusHint.value = duplexMode.value == 'duplex'
-          ? 'MiniCPM-o 理解中...'
-          : 'Qwen3-ASR 识别中...';
+          ? 'Omni 理解中...'
+          : 'Qwen3-ASR 1.7B 识别中...';
       return;
     }
     if (type == 'task_done') {
@@ -562,15 +562,11 @@ class AiBridge {
           .trim();
       final brainTag =
           _shortBrainTag((evt['brain'] ?? evt['brain_mode'] ?? brainMode.value).toString());
-      statusHint.value = duplexCallActive.value ? '全双工通话中 · 可继续说话' : '已就绪';
+      statusHint.value = duplexCallActive.value ? '免提连麦中 · 可继续说话' : '已就绪';
       if (reply.isNotEmpty) {
         lastReply.value = reply;
         _appendFeed(AiFeedItem(kind: 'assistant', text: reply, tag: brainTag));
         _triggerFloatingReply();
-        // During duplex call, host streams Kokoro/Qwen3-TTS PCM directly via tts_chunk!
-        if (!duplexCallActive.value) {
-          speak(reply);
-        }
       }
       return;
     }
@@ -682,10 +678,12 @@ class AiBridge {
 
   String? _loadAuthToken() {
     if (_cachedToken != null) return _cachedToken;
+    final home = Platform.environment['HOME'] ?? '';
     final candidates = [
       Platform.environment['RUSTDESK_AI_TOKEN_FILE'] ?? '',
-      '/home/cheng/WorkSpace/test/ask/recommend/data/auth_token.txt',
-      '${Platform.environment['HOME'] ?? ''}/WorkSpace/test/ask/recommend/data/auth_token.txt',
+      if (home.isNotEmpty) '$home/WorkSpace/test/ask/recommend/data/auth_token.txt',
+      if (home.isNotEmpty) '$home/.config/recommend/auth_token.txt',
+      'data/auth_token.txt',
     ];
     for (final p in candidates) {
       if (p.isEmpty) continue;

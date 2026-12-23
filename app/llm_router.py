@@ -31,25 +31,27 @@ from .system_ctl import (
     run_freefall_task,
     run_shell_command,
 )
+from .workspace_index import workspace_index
 
 logger = logging.getLogger("recommend.router")
 
 EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
-SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen AI Max+ 395) 主机上的智能语音桌面助手。
-用户通过手机语音或文字向你下达指令。语音转写偶有同音字、口语省略或中英混说（例如“微思扣的”→VSCode，“吉皮提”→ChatGPT，“千问/困四”→Qwen4，“可龙/克罗姆”→Chrome，“反重力”→Antigravity），请先结合上下文与当前屏幕内容准确理解用户的真实意图。
+SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上的智能语音桌面助手。
+用户通过手机语音或文字向你下达指令。语音转写偶有同音字、口语省略或中英混说（例如“微思扣的”→VSCode，“吉皮提”→ChatGPT，“千问/困四”→Qwen4，“可龙/克罗姆”→Chrome，“反重力”→Antigravity），请先结合上下文、自动发现的本机项目目录映射与当前屏幕内容准确理解用户的真实意图。
 
 你必须严格输出**单个合法 JSON 对象**（简短思考不超过 80 字后立刻输出，不要在 JSON 外输出任何多余解释文字）。
 
 ### 决策框架（先思考意图，再选最少最准的动作）
 1. **纯问答 / 读屏 / 总结 / 闲聊**：
-   - 如果用户只是问屏幕上显示了什么、让你解释/总结/翻译、或者普通聊天，**不要调用任何工具**，直接返回 `done`，用自然、简洁、适合语音播报的中文回答。
+   - 如果用户只是问屏幕上显示了什么、让你解释/总结/翻译、或者普通聊天，**不要调用任何工具**，直接返回 `done`，用自然、清晰、简洁的中文回答。
 2. **指令不明确 / 缺少关键信息（主动追问，绝不瞎点）**：
    - 如果用户说的对象或内容明显缺失（例如只说“帮我发个消息”但没说发给谁、发什么，或屏幕上有多个相似按钮且上下文无从推断），**不要瞎点**，直接返回 `ask_user` 动作礼貌追问一句并给出 2~3 个快捷选项！
 3. **查电脑状态 / 内存 / 运行了什么软件**：
    - 优先直接利用「当前环境状态」或调用 `system_brief`（1 步搞定），不要乱跑多条 shell 命令。
 4. **桌面 & 网页操作（尽量 1~3 步完成）**：
    - 本机是 **GNOME Wayland**：**绝对禁止**在 `run_shell` 中使用 `xdotool / wmctrl / xprop / xwininfo / xclip`！
+   - **打开指定项目/文件夹**：若用户要打开某个工程或文件夹，优先从「本机自动发现的项目/文件夹路径映射」里选取对应的真实绝对路径传给 `open_vscode` 或 `run_shell`（即使语音里存在轻微拼写偏差，也要对照路径映射表修正到真实存在的目录！），也可直接传文件夹名自动解析。
    - 打开应用：直接用 `open_vscode` 或 `open_app`（支持 微信/wechat、Chrome/浏览器、VSCode、Obsidian、终端、文件管理器、系统设置、计算器）。
    - 若要切回已打开的桌面软件，优先点击屏幕左侧 Dock 图标或使用 `desktop_ocr_click` / `desktop_hotkey`（如 `["Alt_L", "Tab"]`）。
    - 操控已连接 CDP 的 Chrome 网页（切标签、点对话、发消息）：优先用 `browser_*`。
@@ -65,7 +67,7 @@ SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen A
 - `"thought"`: 给用户看的简短中文进度（10~18字，禁止出现英文工具名）
 - `"action"` 及对应参数：
 
-- `{"intent":"...", "thought":"正在打开 VSCode", "action":"open_vscode", "path":"/home/cheng/WorkSpace"}`
+- `{"intent":"...", "thought":"正在打开 VSCode 项目", "action":"open_vscode", "path":"<真实目录路径或项目文件夹名，留空打开默认工作区>"}`
 - `{"intent":"...", "thought":"正在打开微信", "action":"open_app", "app":"wechat|chrome|terminal|files|settings|vscode|obsidian|calculator", "arg":""}`
 - `{"intent":"...", "thought":"正在查看电脑状态", "action":"system_brief"}`
 - `{"intent":"...", "thought":"查看浏览器标签页", "action":"browser_tabs"}`
@@ -83,7 +85,7 @@ SYSTEM_PROMPT = """你是运行在用户 Ubuntu 24.04 GNOME Wayland (AMD Ryzen A
 - `{"intent":"...", "thought":"输入文字", "action":"desktop_type", "text":"要输入的文字", "press_enter":false}`
 - `{"intent":"...", "thought":"执行快捷键", "action":"desktop_hotkey", "keys":["Control_L","c"]}`
 - `{"intent":"...", "thought":"滚动页面", "action":"desktop_scroll", "dy":3}`
-- `{"intent":"...", "thought":"查询本机文件/命令", "action":"run_shell", "command":"ls -la", "cwd":"/home/cheng/WorkSpace"}`
+- `{"intent":"...", "thought":"查询本机文件/命令", "action":"run_shell", "command":"ls -la", "cwd":""}`
 - `{"intent":"...", "thought":"等待界面加载", "action":"wait", "seconds":1.0}`
 - `{"intent":"...", "thought":"向你确认细节", "action":"ask_user", "question":"自然简洁的追问问题", "options":["选项1","选项2"]}`
 - `{"intent":"...", "thought":"整理回复", "action":"done", "reply":"给用户的自然简洁中文回复（不暴露英文工具名或JSON字段）"}`
@@ -655,10 +657,10 @@ class AgentOrchestrator:
 
     def _record_memory(self, user_text: str, assistant_reply: str, actions_taken: list[str]) -> None:
         act_note = f"（已执行: {', '.join(actions_taken[:4])}）" if actions_taken else ""
-        self.session_memory.append({"role": "user", "content": user_text[:300]})
-        self.session_memory.append({"role": "assistant", "content": f"{assistant_reply[:350]}{act_note}"})
-        if len(self.session_memory) > 16:
-            self.session_memory = self.session_memory[-16:]
+        self.session_memory.append({"role": "user", "content": user_text[:320]})
+        self.session_memory.append({"role": "assistant", "content": f"{assistant_reply[:380]}{act_note}"})
+        if len(self.session_memory) > 20:
+            self.session_memory = self.session_memory[-20:]
 
     def stop_current(self) -> dict[str, Any]:
         self._cancel_flag = True
@@ -774,21 +776,25 @@ class AgentOrchestrator:
 
         cdp_stat = await chrome_ctl.status()
         portal_stat = portal_desktop.status()
-        running_apps, active_win = await asyncio.gather(
+        running_apps, active_win, ws_hint = await asyncio.gather(
             asyncio.to_thread(list_running_gui_apps),
             asyncio.to_thread(get_active_window_info),
+            asyncio.to_thread(workspace_index.build_llm_workspace_hint, instruction, 16),
         )
         focus_line = f"- 当前焦点窗口(AT-SPI): {active_win['summary']}\n" if active_win.get("summary") else ""
+        ws_block = f"{ws_hint}\n" if ws_hint else ""
         env_summary = (
-            f"当前主机实时环境（Ubuntu 24.04 GNOME Wayland）：\n"
+            f"当前主机实时环境（Linux GNOME Wayland）：\n"
             f"- 桌面控屏: {'已就绪 (' + str(portal_stat['width']) + 'x' + str(portal_stat['height']) + ')' if portal_stat['active'] else '未开启'}\n"
             f"{focus_line}"
+            f"- 默认工作区目录: {workspace_index.default_workspace_dir()}\n"
             f"- 当前已运行的桌面软件: {', '.join(running_apps) if running_apps else '无'}\n"
             f"- Chrome 调试接管(CDP): {'已连接，当前标签页=' + json.dumps(cdp_stat['tabs'][:8], ensure_ascii=False) if cdp_stat['connected'] else '未连接（如需操控网页可先 open_app chrome）'}\n"
+            f"{ws_block}"
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        for mem in self.session_memory[-10:]:
+        for mem in self.session_memory[-12:]:
             messages.append({"role": mem["role"], "content": mem["content"]})
         messages.append({"role": "user", "content": f"{env_summary}\n用户指令：{instruction}"})
 
@@ -926,8 +932,11 @@ class AgentOrchestrator:
                     final_reply = "已停止当前任务。"
                     break
 
-                actions_taken.append(thought[:24] if thought else action)
                 result_obj = await self._execute_action(task_id, plan, emit)
+                if action == "open_vscode" and isinstance(result_obj, dict) and result_obj.get("path"):
+                    actions_taken.append(f"open_vscode({result_obj['path']})")
+                else:
+                    actions_taken.append(thought[:28] if thought else action)
 
                 # Wait for GUI to settle, then verify whether screen actually changed!
                 is_gui_action = action in (
@@ -1070,7 +1079,7 @@ class AgentOrchestrator:
                 return await asyncio.to_thread(get_system_brief)
 
             if action == "open_vscode":
-                return open_vscode(str(plan.get("path") or "/home/cheng/WorkSpace"))
+                return open_vscode(str(plan.get("path") or ""))
 
             if action == "open_app":
                 return open_app(str(plan.get("app") or ""), str(plan.get("arg") or ""))
@@ -1087,7 +1096,7 @@ class AgentOrchestrator:
                     ok = await self._request_confirm(task_id, "高危命令需要手机确认", f"{cmd}\n({reason})", emit)
                     if not ok:
                         return {"cancelled": True, "message": "用户拒绝或超时未确认该高危命令"}
-                return await run_shell_command(cmd, cwd=str(plan.get("cwd") or "/home/cheng/WorkSpace"))
+                return await run_shell_command(cmd, cwd=str(plan.get("cwd") or ""))
 
             if action == "browser_tabs":
                 return {"tabs": await chrome_ctl.list_tabs()}

@@ -66,14 +66,17 @@ class AppConfig:
             str(ROOT_DIR / "tools" / "freefall" / "Freefall-linux-x86_64.AppImage"),
         )
 
-        self.asr_engine: str = get("ASR_ENGINE", "sensevoice")
+        self.asr_engine: str = get("ASR_ENGINE", "qwen3-asr-1.7b")
         self.asr_language: str = get("ASR_LANGUAGE", "zh")
+        self.asr_gpu_enabled: bool = get("ASR_GPU_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.asr_gpu_port: int = int(get("ASR_GPU_PORT", "8006"))
+        self.workspace_roots: str = get("WORKSPACE_ROOTS", "")
 
-        # Recommend v2.0 dual-brain & streaming voice controls (100% local by default)
-        self.omni_front_mode: str = get("OMNI_FRONT_MODE", "modular")  # modular | duplex | cloud_realtime
+        # Recommend v2.1 hands-free precision & dual-brain controls (100% local by default, TTS off)
+        self.omni_front_mode: str = get("OMNI_FRONT_MODE", "precision")  # precision | duplex | modular | cloud_realtime
         self.short_thinking_enabled: bool = get("SHORT_THINKING_ENABLED", "true").lower() in ("1", "true", "yes")
         self.mai_ui_enabled: bool = get("MAI_UI_ENABLED", "true").lower() in ("1", "true", "yes")
-        self.tts_enabled: bool = get("TTS_ENABLED", "true").lower() in ("1", "true", "yes")
+        self.tts_enabled: bool = get("TTS_ENABLED", "false").lower() in ("1", "true", "yes")
         self.cloud_realtime_enabled: bool = get("CLOUD_REALTIME_ENABLED", "false").lower() in ("1", "true", "yes")
 
         self.stream_fps: int = max(2, min(30, int(get("STREAM_FPS", "15"))))
@@ -110,6 +113,10 @@ class AppConfig:
             "default_brain_mode",
             "chrome_cdp_url",
             "asr_language",
+            "asr_gpu_enabled",
+            "workspace_roots",
+            "omni_front_mode",
+            "tts_enabled",
             "stream_fps",
             "stream_quality",
         ):
@@ -117,6 +124,8 @@ class AppConfig:
                 val = data[field]
                 if field in ("stream_fps", "stream_quality"):
                     val = int(val)
+                elif field in ("asr_gpu_enabled", "tts_enabled"):
+                    val = bool(val) if isinstance(val, bool) else str(val).lower() in ("1", "true", "yes")
                 setattr(self, field, val)
 
     def update_runtime_overrides(self, patch: dict[str, Any]) -> None:
@@ -132,6 +141,10 @@ class AppConfig:
             "default_brain_mode",
             "chrome_cdp_url",
             "asr_language",
+            "asr_gpu_enabled",
+            "workspace_roots",
+            "omni_front_mode",
+            "tts_enabled",
             "stream_fps",
             "stream_quality",
         }
@@ -179,6 +192,10 @@ class AppConfig:
             "freefall_available": Path(self.freefall_bin).exists(),
             "asr_engine": self.asr_engine,
             "asr_language": self.asr_language,
+            "asr_gpu_enabled": self.asr_gpu_enabled,
+            "workspace_roots": self.workspace_roots,
+            "omni_front_mode": self.omni_front_mode,
+            "tts_enabled": self.tts_enabled,
             "stream_fps": self.stream_fps,
             "stream_quality": self.stream_quality,
         }

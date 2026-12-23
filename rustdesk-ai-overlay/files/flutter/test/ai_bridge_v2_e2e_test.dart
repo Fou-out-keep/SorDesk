@@ -7,13 +7,14 @@ import 'package:http/http.dart' as http;
 import 'package:flutter_hbb/common/ai_bridge.dart';
 
 void main() {
-  test('Live E2E v2.0: __RDAI__ full-duplex stream_start -> pcm_frame -> MiniCPM-o -> tts_chunk -> barge_in -> stream_stop', () async {
+  test('Live E2E v2.1: __RDAI__ precision hands-free stream_start -> pcm_frame -> GPU Qwen3-ASR-1.7B -> Qwen4-35B (zero TTS) -> barge_in -> stream_stop', () async {
     final ai = AiBridge.instance;
     final events = <Map<String, dynamic>>[];
     final turnEndCompleter = Completer<Map<String, dynamic>>();
+    final transcriptCompleter = Completer<Map<String, dynamic>>();
     final replyCompleter = Completer<Map<String, dynamic>>();
-    final ttsChunkCompleter = Completer<Map<String, dynamic>>();
-    final ttsStopCompleter = Completer<Map<String, dynamic>>();
+    final stopCompleter = Completer<Map<String, dynamic>>();
+    int ttsChunksSeen = 0;
 
     void fakeCmSendChat(String raw) {
       expect(raw.startsWith(AiBridge.evtPrefix), isTrue);
@@ -24,44 +25,45 @@ void main() {
       if (t == 'turn_end' && !turnEndCompleter.isCompleted) {
         turnEndCompleter.complete(evt);
       }
+      if (t == 'transcript' && !transcriptCompleter.isCompleted) {
+        transcriptCompleter.complete(evt);
+      }
       if (t == 'task_done' && !replyCompleter.isCompleted) {
         replyCompleter.complete(evt);
       }
-      if (t == 'tts_chunk' && !ttsChunkCompleter.isCompleted) {
-        ttsChunkCompleter.complete(evt);
+      if (t == 'tts_chunk') {
+        ttsChunksSeen += 1;
       }
-      if ((t == 'tts_stop' || t == 'task_stopped') &&
-          ttsChunkCompleter.isCompleted &&
-          !ttsStopCompleter.isCompleted) {
-        ttsStopCompleter.complete(evt);
+      if (t == 'task_stopped' && replyCompleter.isCompleted && !stopCompleter.isCompleted) {
+        stopCompleter.complete(evt);
       }
     }
 
-    // 1. Synthesize real Chinese 16kHz PCM16 via recommend-hub Kokoro v1.1 (0% GPU)
+    // 1. Synthesize real Chinese 16kHz PCM16 test audio via hub synth endpoint
     final synthResp = await http.post(
       Uri.parse('http://127.0.0.1:8770/api/tts/synthesize'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'text': '你好，帮我看看当前电脑屏幕上显示了什么？'}),
+      body: jsonEncode({'text': '你好，帮我看看当前电脑内存和运行状态'}),
     );
     expect(synthResp.statusCode, 200);
     final pcmSpeech = synthResp.bodyBytes;
     expect(pcmSpeech.length, greaterThan(8000));
 
-    // 2. Start full-duplex stream over RustDesk __RDAI__ channel (host mode)
+    // 2. Start hands-free precision stream over RustDesk __RDAI__ channel (host mode)
     await ai.handleIncoming(
       id: 99,
       isClientMode: false,
       text: '${AiBridge.reqPrefix}${jsonEncode({
         "op": "stream_start",
-        "mode": "duplex",
+        "mode": "precision",
         "brain": "local",
       })}',
       sendReply: fakeCmSendChat,
     );
     await Future<void>.delayed(const Duration(milliseconds: 120));
 
-    // 3. Stream speech + 1.2s trailing silence in 100ms PCM16 chunks
-    final silence = Uint8List(16000 * 2 * 12 ~/ 10);
+    // 3. Stream speech + 1.4s trailing silence in 100ms PCM16 chunks
+    final silence = Uint8List(16000 * 2 * 14 ~/ 10);
     final payload = Uint8List(pcmSpeech.length + silence.length)
       ..setRange(0, pcmSpeech.length, pcmSpeech)
       ..setRange(pcmSpeech.length, pcmSpeech.length + silence.length, silence);
@@ -81,12 +83,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
 
-    // 4. Verify Smart Turn v3.2 turn_end + MiniCPM-o reply + Kokoro tts_chunk!
+    // 4. Verify Smart Turn v3.2 turn_end + GPU Qwen3-ASR-1.7B transcript + Qwen4-35B reply + ZERO TTS!
     final turnEnd = await turnEndCompleter.future.timeout(const Duration(seconds: 20));
+    final tr = await transcriptCompleter.future.timeout(const Duration(seconds: 25));
     final reply = await replyCompleter.future.timeout(const Duration(seconds: 60));
-    final firstTts = await ttsChunkCompleter.future.timeout(const Duration(seconds: 15));
+    expect((tr['text'] ?? '').toString().isNotEmpty, isTrue);
     expect((reply['reply'] ?? '').toString().isNotEmpty, isTrue);
-    expect((firstTts['data'] ?? '').toString().isNotEmpty, isTrue);
+    expect(ttsChunksSeen, equals(0));
 
     // 5. Trigger instant barge-in and measure stop latency!
     final sw = Stopwatch()..start();
@@ -96,19 +99,18 @@ void main() {
       text: '${AiBridge.reqPrefix}${jsonEncode({"op": "barge_in"})}',
       sendReply: fakeCmSendChat,
     );
-    await ttsStopCompleter.future.timeout(const Duration(seconds: 5));
+    await stopCompleter.future.timeout(const Duration(seconds: 5));
     sw.stop();
     // ignore: avoid_print
-    print('DART HOST E2E v2.0 PASS: turnEnd=$turnEnd reply=${reply["reply"]} bargeInMs=${sw.elapsedMilliseconds}ms');
+    print('DART HOST E2E v2.1 PASS: turnEnd=$turnEnd tr=${tr["text"]} engine=${tr["engine"]} reply=${reply["reply"]} ttsChunks=$ttsChunksSeen bargeInMs=${sw.elapsedMilliseconds}ms');
     expect(sw.elapsedMilliseconds, lessThan(200));
 
-    // 6. Clean stream_stop + unload on-demand MiniCPM-o
+    // 6. Clean stream_stop
     await ai.handleIncoming(
       id: 99,
       isClientMode: false,
       text: '${AiBridge.reqPrefix}${jsonEncode({"op": "stream_stop"})}',
       sendReply: fakeCmSendChat,
     );
-    await http.post(Uri.parse('http://127.0.0.1:8770/api/v2/model/minicpm_omni/stop'));
   });
 }
