@@ -58,7 +58,6 @@ class UniversalOCRService:
         self._det_fn = None
         self._rec_fns: list[Any] = []
         self._rec_pool: concurrent.futures.ThreadPoolExecutor | None = None
-        self._legacy_rapid = None
         self._engine_kind: str = ""
         self._rapid_err: str = ""
         self._http = httpx.AsyncClient(
@@ -85,13 +84,6 @@ class UniversalOCRService:
         except Exception:
             return False
 
-    def _legacy_available(self) -> bool:
-        try:
-            import rapidocr_onnxruntime  # noqa: F401
-            return True
-        except Exception:
-            return False
-
     def _local_v6_paths(self, profile: str) -> tuple[Path, Path]:
         det = PPOCRV6_DIR / f"PP-OCRv6_det_{profile}.onnx"
         rec = PPOCRV6_DIR / f"PP-OCRv6_rec_{profile}.onnx"
@@ -102,81 +94,67 @@ class UniversalOCRService:
             if self._engine_kind:
                 return self._engine_kind
 
-            if self._v3_available():
-                try:
-                    from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR as RapidV3
+            if not self._v3_available():
+                raise RuntimeError("未安装 rapidocr (>=3.4.0)，请先执行 bash scripts/setup.sh")
 
-                    profile = self._profile()
-                    mt = ModelType.TINY if profile == "tiny" else ModelType.SMALL
-                    det_local, rec_local = self._local_v6_paths(profile)
-                    PPOCRV6_DIR.mkdir(parents=True, exist_ok=True)
+            from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR as RapidV3
 
-                    cpu_cnt = os.cpu_count() or 8
-                    # 4 workers x 4 threads on >=12-core CPUs, 2 workers x 4 threads on smaller laptops
-                    n_workers = 4 if cpu_cnt >= 12 else (2 if cpu_cnt >= 6 else 1)
-                    rec_threads = max(2, min(4, cpu_cnt // max(1, n_workers)))
-                    det_threads = max(4, min(8, cpu_cnt // 2))
+            profile = self._profile()
+            mt = ModelType.TINY if profile == "tiny" else ModelType.SMALL
+            det_local, rec_local = self._local_v6_paths(profile)
+            PPOCRV6_DIR.mkdir(parents=True, exist_ok=True)
 
-                    def _make_params(threads: int) -> dict[str, Any]:
-                        p: dict[str, Any] = {
-                            "Global.use_det": True,
-                            "Global.use_cls": False,
-                            "Global.use_rec": True,
-                            "Global.model_root_dir": str(PPOCRV6_DIR),
-                            "Global.log_level": "warning",
-                            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
-                            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                            "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
-                            "Det.engine_type": EngineType.ONNXRUNTIME,
-                            "Det.ocr_version": OCRVersion.PPOCRV6,
-                            "Det.model_type": mt,
-                            "Det.lang_type": LangDet.CH,
-                            "Rec.engine_type": EngineType.ONNXRUNTIME,
-                            "Rec.ocr_version": OCRVersion.PPOCRV6,
-                            "Rec.model_type": mt,
-                            "Rec.lang_type": LangRec.CH,
-                            "Rec.rec_batch_num": 8,
-                        }
-                        if det_local.is_file():
-                            p["Det.model_path"] = str(det_local)
-                        if rec_local.is_file():
-                            p["Rec.model_path"] = str(rec_local)
-                        return p
+            cpu_cnt = os.cpu_count() or 8
+            n_workers = 4 if cpu_cnt >= 12 else (2 if cpu_cnt >= 6 else 1)
+            rec_threads = max(2, min(4, cpu_cnt // max(1, n_workers)))
+            det_threads = max(4, min(8, cpu_cnt // 2))
 
-                    logger.info(
-                        "Loading built-in CPU PP-OCRv6 %s (%d parallel rec workers x %dt, det %dt, 0%% GPU)...",
-                        profile.upper(),
-                        n_workers,
-                        rec_threads,
-                        det_threads,
-                    )
-                    self._det_eng = RapidV3(params=_make_params(det_threads))
-                    self._det_fn = self._det_eng._load_det_model()
-                    self._rec_fns = [
-                        RapidV3(params=_make_params(rec_threads))._load_rec_model()
-                        for _ in range(n_workers)
-                    ]
-                    self._rec_pool = concurrent.futures.ThreadPoolExecutor(
-                        max_workers=n_workers,
-                        thread_name_prefix="ocr_rec",
-                    )
-                    self._engine_kind = f"ppocrv6_{profile}"
-                    self._rapid_err = ""
-                    return self._engine_kind
-                except Exception as exc:
-                    logger.warning("PP-OCRv6 init failed (%s); falling back to legacy rapidocr_onnxruntime", exc)
-                    self._rapid_err = str(exc)
+            def _make_params(threads: int) -> dict[str, Any]:
+                p: dict[str, Any] = {
+                    "Global.use_det": True,
+                    "Global.use_cls": False,
+                    "Global.use_rec": True,
+                    "Global.model_root_dir": str(PPOCRV6_DIR),
+                    "Global.log_level": "warning",
+                    "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                    "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,
+                    "Det.engine_type": EngineType.ONNXRUNTIME,
+                    "Det.ocr_version": OCRVersion.PPOCRV6,
+                    "Det.model_type": mt,
+                    "Det.lang_type": LangDet.CH,
+                    "Rec.engine_type": EngineType.ONNXRUNTIME,
+                    "Rec.ocr_version": OCRVersion.PPOCRV6,
+                    "Rec.model_type": mt,
+                    "Rec.lang_type": LangRec.CH,
+                    "Rec.rec_batch_num": 8,
+                }
+                if det_local.is_file():
+                    p["Det.model_path"] = str(det_local)
+                if rec_local.is_file():
+                    p["Rec.model_path"] = str(rec_local)
+                return p
 
-            if self._legacy_available():
-                from rapidocr_onnxruntime import RapidOCR as LegacyRapid
-
-                logger.info("Loading fallback built-in CPU RapidOCR PP-OCRv4 ONNX...")
-                self._legacy_rapid = LegacyRapid(det_use_cuda=False, use_cls=False, intra_op_num_threads=8)
-                self._engine_kind = "legacy_v4"
-                self._rapid_err = ""
-                return self._engine_kind
-
-            raise RuntimeError("未安装 rapidocr / rapidocr_onnxruntime")
+            logger.info(
+                "Loading built-in CPU PP-OCRv6 %s (%d parallel rec workers x %dt, det %dt, 0%% GPU)...",
+                profile.upper(),
+                n_workers,
+                rec_threads,
+                det_threads,
+            )
+            self._det_eng = RapidV3(params=_make_params(det_threads))
+            self._det_fn = self._det_eng._load_det_model()
+            self._rec_fns = [
+                RapidV3(params=_make_params(rec_threads))._load_rec_model()
+                for _ in range(n_workers)
+            ]
+            self._rec_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=n_workers,
+                thread_name_prefix="ocr_rec",
+            )
+            self._engine_kind = f"ppocrv6_{profile}"
+            self._rapid_err = ""
+            return self._engine_kind
 
     def _scan_builtin_v6_sync(self, jpeg_bytes: bytes, max_width: int = 1280) -> list[tuple[int, int, str]]:
         from rapidocr.ch_ppocr_rec.typings import TextRecInput
@@ -277,46 +255,9 @@ class UniversalOCRService:
         self._last_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return out
 
-    def _scan_builtin_legacy_sync(self, jpeg_bytes: bytes, max_width: int = 1280) -> list[tuple[int, int, str]]:
-        t0 = time.perf_counter()
-        with Image.open(io.BytesIO(jpeg_bytes)) as img:
-            rgb = img.convert("RGB")
-            orig_w, orig_h = rgb.size
-            if orig_w > max_width:
-                nh = max(1, int(round(orig_h * (max_width / float(orig_w)))))
-                rgb = rgb.resize((max_width, nh), Image.Resampling.BILINEAR)
-            w, h = rgb.size
-            arr = np.array(rgb)
-
-        result, _ = self._legacy_rapid(arr, use_det=True, use_cls=False, use_rec=True)
-        out: list[tuple[int, int, str]] = []
-        for row in result or []:
-            if not row or len(row) < 2:
-                continue
-            poly, txt = row[0], str(row[1] or "").strip()
-            sc = float(row[2]) if len(row) > 2 else 0.9
-            if not txt or not poly:
-                continue
-            try:
-                xs = [float(pt[0]) for pt in poly]
-                ys = [float(pt[1]) for pt in poly]
-                if _is_low_value_icon_noise(txt, sc, max(xs) - min(xs), max(ys) - min(ys)):
-                    continue
-                cx = sum(xs) / len(xs)
-                cy = sum(ys) / len(ys)
-                nx = max(0, min(1000, int(round(cx * 1000.0 / max(1, w)))))
-                ny = max(0, min(1000, int(round(cy * 1000.0 / max(1, h)))))
-                out.append((nx, ny, txt))
-            except Exception:
-                continue
-        self._last_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        return out
-
     def _scan_builtin_sync(self, jpeg_bytes: bytes, max_width: int = 1280) -> list[tuple[int, int, str]]:
-        kind = self._ensure_engine()
-        if kind.startswith("ppocrv6_"):
-            return self._scan_builtin_v6_sync(jpeg_bytes, max_width=max_width)
-        return self._scan_builtin_legacy_sync(jpeg_bytes, max_width=max_width)
+        self._ensure_engine()
+        return self._scan_builtin_v6_sync(jpeg_bytes, max_width=max_width)
 
     async def _scan_external(
         self,
@@ -391,11 +332,10 @@ class UniversalOCRService:
         if out is None and mode in ("builtin", "auto"):
             try:
                 out = await asyncio.to_thread(self._scan_builtin_sync, jpeg_bytes)
-                prof = self._profile()
-                self._last_engine = f"pp-ocrv6-{prof}-cpu" if self._engine_kind.startswith("ppocrv6_") else "rapidocr-ppocrv4-cpu"
+                self._last_engine = f"pp-ocrv6-{self._profile()}-cpu"
             except Exception as exc:
                 self._rapid_err = str(exc)
-                logger.warning("Built-in OCR failed: %s", exc)
+                logger.warning("Built-in PP-OCRv6 failed: %s", exc)
                 if mode == "auto":
                     out = await self._scan_external(jpeg_bytes, width, height)
                 else:
@@ -420,8 +360,7 @@ class UniversalOCRService:
     async def status(self) -> dict[str, Any]:
         mode = (getattr(config, "ocr_mode", "builtin") or "builtin").strip().lower()
         prof = self._profile()
-        v3_ok = self._v3_available()
-        builtin_ready = v3_ok or self._legacy_available()
+        builtin_ready = self._v3_available()
         det_local, rec_local = self._local_v6_paths(prof)
         v6_on_disk = det_local.is_file() and rec_local.is_file()
 
@@ -429,12 +368,9 @@ class UniversalOCRService:
             ext_ok = await self.check_external_health()
             engine = "外部 OCR 侧车" if ext_ok else "外部 OCR 离线"
             online = ext_ok
-        elif v3_ok:
+        elif builtin_ready:
             label = "PP-OCRv6 Small" if prof == "small" else "PP-OCRv6 Tiny"
             engine = f"{label} (内置纯CPU · 并发增量缓存)"
-            online = True
-        elif builtin_ready:
-            engine = "RapidOCR PP-OCRv4 (内置纯CPU兜底)"
             online = True
         else:
             engine = "未就绪"

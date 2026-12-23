@@ -283,7 +283,7 @@ class PortalDesktopController:
                 "h264_seq": self._fmp4_seq,
                 "has_restore_token": RESTORE_TOKEN_PATH.exists(),
                 "fps": self._enc_fps,
-                "quality": config.stream_quality,
+                "quality": 75,
             }
 
     def _load_restore_token(self) -> str:

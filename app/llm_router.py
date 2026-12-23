@@ -30,7 +30,6 @@ from .system_ctl import (
     list_running_gui_apps,
     open_app,
     open_vscode,
-    run_freefall_task,
     run_shell_command,
 )
 from .workspace_index import workspace_index
@@ -615,6 +614,9 @@ class AgentOrchestrator:
         self.history: list[dict[str, Any]] = []
         self.session_memory: list[dict[str, str]] = []
         self.last_screen_keywords: str = ""
+        self._kw_cache_seq: int = -1
+        self._kw_cache_ts: float = 0.0
+        self._kw_lock = asyncio.Lock()
 
     def clear_session(self) -> None:
         self.session_memory.clear()
@@ -631,19 +633,48 @@ class AgentOrchestrator:
         """Unfreeze Slow Brain once Fast Brain confirms user speech was NOT an interrupt."""
         self._barge_pause_event.set()
 
+    async def refresh_screen_keywords_if_changed(self, force: bool = False) -> bool:
+        """
+        Background idle prewarmer for screen OCR hotwords (0ms at voice-turn time!).
+        Runs only when desktop frame changed and no foreground task is competing for CPU.
+        """
+        if not force and self.is_running():
+            return False
+        if not portal_desktop.status().get("active"):
+            return False
+        frame, fseq, w, h = portal_desktop.get_latest_frame()
+        if not frame:
+            return False
+        if not force and fseq > 0 and fseq == self._kw_cache_seq and self.last_screen_keywords:
+            return False
+        if self._kw_lock.locked():
+            return False
+        async with self._kw_lock:
+            try:
+                items = await _ocr_scan_items(frame, w, h, frame_seq=fseq)
+                if items:
+                    self.last_screen_keywords = " ".join(t[:18] for _, _, t in items[:30])
+                    self._kw_cache_seq = fseq
+                    self._kw_cache_ts = time.monotonic()
+                    return True
+            except Exception:
+                pass
+        return False
+
     async def get_live_screen_keywords(self) -> str:
-        """P1-1: Fetch fresh OCR hotwords from current desktop frame (cached by frame_seq, 0% GPU)."""
-        try:
+        """
+        Return fresh screen OCR hotwords in 0ms from background prewarmed cache whenever valid;
+        triggers an on-demand refresh only on cold start or stale cache (>15s).
+        """
+        now = time.monotonic()
+        if self.last_screen_keywords:
             if portal_desktop.status().get("active"):
-                frame, fseq, w, h = portal_desktop.get_latest_frame()
-                if frame:
-                    items = await _ocr_scan_items(frame, w, h, frame_seq=fseq)
-                    if items:
-                        kw = " ".join(t[:18] for _, _, t in items[:30])
-                        self.last_screen_keywords = kw
-                        return kw
-        except Exception:
-            pass
+                _, fseq, _, _ = portal_desktop.get_latest_frame()
+                if (fseq > 0 and fseq == self._kw_cache_seq) or (now - self._kw_cache_ts < 15.0):
+                    return self.last_screen_keywords
+            elif now - self._kw_cache_ts < 30.0:
+                return self.last_screen_keywords
+        await self.refresh_screen_keywords_if_changed(force=True)
         return self.last_screen_keywords
 
     def has_pending_clarify(self) -> bool:
@@ -750,34 +781,6 @@ class AgentOrchestrator:
             await emit({"type": "task_done", **record})
             return record
 
-        # 1. Optional external Freefall mode
-        if brain_mode == "freefall":
-            sub_brain = "openai" if config.openai_api_key else ("gemini" if config.gemini_api_key else "local")
-            await emit(
-                {
-                    "type": "step",
-                    "task_id": task_id,
-                    "step": 1,
-                    "brain": f"Freefall ({sub_brain})",
-                    "action": "freefall",
-                    "thought": "交由 Freefall 视觉引擎执行...",
-                    "detail": "交由 Freefall 视觉引擎执行...",
-                    "status": "running",
-                }
-            )
-            res = await run_freefall_task(instruction, brain_mode=sub_brain, dry_run=False)
-            reply = (res.get("stdout") or res.get("stderr") or "Freefall 执行完成").strip()[:500]
-            await emit(
-                {
-                    "type": "task_done",
-                    "task_id": task_id,
-                    "reply": reply,
-                    "brain": f"Freefall ({res.get('provider')})",
-                    "elapsed_ms": int((time.time() - t_start) * 1000),
-                }
-            )
-            return {"task_id": task_id, "reply": reply, "raw": res}
-
         cdp_stat = await chrome_ctl.status()
         portal_stat = portal_desktop.status()
         running_apps, active_win, ws_hint = await asyncio.gather(
@@ -838,6 +841,8 @@ class AgentOrchestrator:
                         if ocr_items:
                             compact = " | ".join(f"[{x},{y}]{t[:24]}" for x, y, t in ocr_items[:50])
                             self.last_screen_keywords = " ".join(t[:18] for _, _, t in ocr_items[:30])
+                            self._kw_cache_seq = fseq
+                            self._kw_cache_ts = time.monotonic()
                             parts_hint.append(f"[当前屏幕OCR精确坐标(0~1000)]: {compact}")
                         if parts_hint:
                             ocr_hint = "\n" + "\n".join(parts_hint)

@@ -49,18 +49,17 @@ def _pcm16_to_wav(pcm16: bytes, sr: int = 16000) -> bytes:
 
 
 async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
-    # 0. Verify legacy browser Web UI is OFF by default on GET /
+    # 0. Verify GET / returns clean JSON (no legacy browser HTML)
     r_root = await client.get(f"{BASE}/")
     assert r_root.status_code == 200 and r_root.headers.get("content-type", "").startswith("application/json"), r_root.text
     root_json = r_root.json()
-    assert root_json.get("web_ui") is False and root_json.get("version") == "2.3.0", root_json
+    assert root_json.get("web_ui") is False and root_json.get("version") == "2.4.0", root_json
 
     r = await client.get(f"{BASE}/api/v2/status")
     assert r.status_code == 200, f"status={r.status_code} {r.text}"
     data = r.json()
-    assert data["version"] == "2.3.0", data
+    assert data["version"] == "2.4.0", data
     assert data["architecture"] == "external_api_plus_cpu_base", data
-    assert data["features"]["enable_web_ui"] is False, data["features"]
     assert data["features"]["tts_enabled"] is False, data["features"]
     assert data["features"]["omni_front_mode"] == "precision", data["features"]
     assert data["ocr"]["online"] is True and data["ocr"]["builtin_ready"] is True, data["ocr"]
@@ -73,18 +72,19 @@ async def test_1_v2_status(client: httpx.AsyncClient) -> dict:
     assert data["turn_detector"]["silero_vad_ready"] is True
     print(
         f"[PASS] L3-1 / (JSON web_ui=False) & /api/v2/status -> v{data['version']}, "
-        f"ASR={data['asr']['engine']}, OCR={data['ocr']['engine']}, GUI={data['gui_grounder']['mode']}, tts_enabled=False"
+        f"ASR={data['asr']['engine']}, OCR={data['ocr']['engine']}, GUI={data['gui_grounder']['mode']}"
     )
     return data
 
 
-async def test_2_synth_fixture(client: httpx.AsyncClient, text: str) -> bytes:
-    r = await client.post(f"{BASE}/api/tts/synthesize", json={"text": text})
-    assert r.status_code == 200, f"tts status={r.status_code} {r.text}"
-    pcm16 = r.content
-    assert len(pcm16) > 8000 and len(pcm16) % 2 == 0, f"bad pcm16 len={len(pcm16)}"
+async def test_2_load_fixture() -> bytes:
+    from pathlib import Path
+    wav_path = Path(__file__).resolve().parent / "fixtures" / "cmd_status_zh.wav"
+    with wave.open(str(wav_path), "rb") as wf:
+        pcm16 = wf.readframes(wf.getnframes())
+    assert len(pcm16) > 8000 and len(pcm16) % 2 == 0
     dur = len(pcm16) / (16000 * 2)
-    print(f"[PASS] L3-2 Test speech fixture synthesized ({dur:.2f}s @16kHz PCM16)")
+    print(f"[PASS] L3-2 Static Chinese speech fixture loaded ({dur:.2f}s @16kHz PCM16, 0 TTS dependency)")
     return pcm16
 
 
@@ -226,12 +226,12 @@ async def test_6_presets_and_connectivity_api(client: httpx.AsyncClient):
 async def main():
     async with httpx.AsyncClient(timeout=60.0) as client:
         await test_1_v2_status(client)
-        pcm = await test_2_synth_fixture(client, "帮我看看当前电脑内存和运行状态")
+        pcm = await test_2_load_fixture()
         await test_3_ws_precision_direct_and_barge_in(pcm)
         await test_4_ptt_voice_gpu_asr(client, pcm)
         await test_5_clarify_and_no_gpu_spawn(client)
         await test_6_presets_and_connectivity_api(client)
-    print("\nALL L3 v2.3 LIVE INTEGRATION TESTS PASSED!")
+    print("\nALL L3 v2.4 LIVE INTEGRATION TESTS PASSED!")
 
 
 if __name__ == "__main__":

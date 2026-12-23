@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import wave
+from pathlib import Path
 import numpy as np
 
 from app.gui_grounder import parse_mai_coordinate
 from app.llm_router import AgentOrchestrator
 from app.omni_front_brain import is_barge_in_stop_phrase, parse_omni_front_reply
-from app.tts_service import split_tts_clauses, tts_service
 from app.turn_detector import StreamingTurnTracker, predict_turn_complete, turn_detector_status
+
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+
+
+def _load_fixture_pcm16(name: str) -> bytes:
+    with wave.open(str(FIXTURES_DIR / name), "rb") as wf:
+        return wf.readframes(wf.getnframes())
 
 
 def test_parse_mai_coordinate_formats():
@@ -46,22 +54,13 @@ def test_omni_front_reply_parsing():
     assert r3["kind"] == "direct_reply"
 
 
-def test_tts_clause_splitting_and_synthesis():
-    clauses = split_tts_clauses("好的，正在帮你打开微信。打开后请告诉我需要发给谁？")
-    assert len(clauses) >= 2
-    st = tts_service.status()
-    assert st["ready"] is True
-    pcm = tts_service.synthesize_clause_pcm16("你好，收到指令。")
-    assert len(pcm) > 6400  # > 200ms 16kHz PCM16
-
-
 def test_smart_turn_v3_and_streaming_tracker():
     st = turn_detector_status()
     assert st["smart_turn_ready"] is True
     assert st["silero_vad_ready"] is True
 
-    # Synthesize a complete Chinese sentence via Kokoro TTS and feed it into Smart Turn v3.2 + StreamingTurnTracker
-    pcm_complete = tts_service.synthesize_clause_pcm16("帮我打开微信。")
+    # Load static Chinese test speech fixture and feed into Smart Turn v3.2 + StreamingTurnTracker
+    pcm_complete = _load_fixture_pcm16("cmd_complete_zh.wav")
     f32_complete = np.frombuffer(pcm_complete, dtype=np.int16).astype(np.float32) / 32768.0
     res = predict_turn_complete(f32_complete)
     assert res["latency_ms"] < 250.0
@@ -182,11 +181,24 @@ def test_v23_pure_external_api_and_workspace():
     from app.config import ROOT_DIR, config
     from app.workspace_index import workspace_index
 
-    # 1. Defaults: TTS disabled, legacy Web UI disabled, precision hands-free mode, ZERO model_manager!
-    assert config.tts_enabled is False
-    assert config.enable_web_ui is False
+    # 1. Clean v2.4: ZERO legacy model_manager, tts_service, tunnel_ctl, or static web UI!
     assert config.omni_front_mode == "precision"
-    assert not (ROOT_DIR / "app" / "model_manager.py").exists()
+    assert config.ocr_mode == "builtin"
+    for removed in ("app/model_manager.py", "app/tts_service.py", "app/tunnel_ctl.py", "app/static"):
+        assert not (ROOT_DIR / removed).exists(), f"Legacy artifact still present: {removed}"
+
+    # 1b. Verify 0ms background screen-keyword cache path
+    async def _test_kw_cache():
+        import time
+        orch = AgentOrchestrator()
+        orch.last_screen_keywords = "VSCode llamcpp Settings"
+        orch._kw_cache_ts = time.monotonic()
+        t0 = time.perf_counter()
+        kw = await orch.get_live_screen_keywords()
+        ms = (time.perf_counter() - t0) * 1000.0
+        assert "llamcpp" in kw and ms < 5.0, f"Expected 0ms cached lookup, got {ms}ms"
+
+    asyncio.run(_test_kw_cache())
 
     # 2. Standalone optional GPU service launcher scripts exist & are executable
     for sname in ("start_qwen3_asr.sh", "start_mai_ui.sh"):

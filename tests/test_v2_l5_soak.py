@@ -30,12 +30,16 @@ WS_URL = "ws://127.0.0.1:8770/ws/voice_stream"
 
 
 async def test_l5_1_smart_turn_hesitation(client: httpx.AsyncClient):
-    # Synthesize a complete command vs an incomplete trailing hesitation phrase
-    r_full = await client.post(f"{BASE}/api/tts/synthesize", json={"text": "帮我打开桌面上的浏览器。"})
-    r_half = await client.post(f"{BASE}/api/tts/synthesize", json={"text": "那个，我想让你帮我把..."})
-    assert r_full.status_code == 200 and r_half.status_code == 200
-    f_full = np.frombuffer(r_full.content, dtype=np.int16).astype(np.float32) / 32768.0
-    f_half = np.frombuffer(r_half.content, dtype=np.int16).astype(np.float32) / 32768.0
+    import wave
+    from pathlib import Path
+    del client
+    fdir = Path(__file__).resolve().parent / "fixtures"
+    with wave.open(str(fdir / "cmd_complete_zh.wav"), "rb") as wf:
+        raw_full = wf.readframes(wf.getnframes())
+    with wave.open(str(fdir / "cmd_hesitant_zh.wav"), "rb") as wf:
+        raw_half = wf.readframes(wf.getnframes())
+    f_full = np.frombuffer(raw_full, dtype=np.int16).astype(np.float32) / 32768.0
+    f_half = np.frombuffer(raw_half, dtype=np.int16).astype(np.float32) / 32768.0
 
     # Add 250ms short silence after both to simulate brief speaker pause
     pad = np.zeros(int(16000 * 0.25), dtype=np.float32)
@@ -56,8 +60,7 @@ async def test_l5_2_five_turn_barge_in_soak():
             started = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
             assert started["type"] == "stream_started" and started["mode"] == "precision"
 
-            # Verify TTS op is cleanly silent when tts_enabled=False, then measure instant barge-in latency
-            await ws.send(json.dumps({"op": "speak", "text": f"第{i + 1}轮静音校验"}))
+            # Measure instant barge-in latency (zero TTS audio ever emitted)
             t0 = time.perf_counter()
             await ws.send(json.dumps({"op": "barge_in"}))
             while True:

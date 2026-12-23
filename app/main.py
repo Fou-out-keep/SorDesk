@@ -7,14 +7,15 @@ import logging
 import shutil
 import socket
 import subprocess
+import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from .asr_service import asr_service
@@ -27,8 +28,6 @@ from .ocr_service import ocr_service
 from .omni_front_brain import is_barge_in_stop_phrase, omni_front_brain
 from .portal_desktop import portal_desktop
 from .system_ctl import open_app
-from .tts_service import tts_service
-from .tunnel_ctl import tunnel_mgr
 from .turn_detector import StreamingTurnTracker, turn_detector_status
 from .workspace_index import workspace_index
 
@@ -38,14 +37,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("recommend.main")
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.3.0")
-if config.enable_web_ui and STATIC_DIR.is_dir():
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
+app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.4.0")
 
 _portal_watchdog_task: asyncio.Task | None = None
+_screen_kw_task: asyncio.Task | None = None
 
 
 async def _portal_watchdog() -> None:
@@ -55,7 +50,6 @@ async def _portal_watchdog() -> None:
         try:
             st = portal_desktop.status()
             if st.get("state") in ("error", "idle") and st.get("has_restore_token"):
-                # Only retry when GNOME lock screen is NOT active
                 chk = await asyncio.to_thread(
                     subprocess.run,
                     [
@@ -76,25 +70,51 @@ async def _portal_watchdog() -> None:
                 if "true" not in (chk.stdout or "").lower():
                     res = await asyncio.to_thread(portal_desktop.start, False)
                     if res.get("active"):
-                        logger.info("Wayland Portal auto-recovered after unlock (%dx%d)", res.get("width", 0), res.get("height", 0))
+                        logger.info(
+                            "Wayland Portal auto-recovered after unlock (%dx%d)",
+                            res.get("width", 0),
+                            res.get("height", 0),
+                        )
         except asyncio.CancelledError:
             break
         except Exception:
             pass
 
 
+async def _screen_keywords_prewarmer() -> None:
+    """
+    Background idle loop that keeps fresh PP-OCRv6 screen hotwords cached in memory
+    whenever the screen frame changes -> 0ms hotword lookup when user finishes speaking!
+    """
+    await asyncio.sleep(3.0)
+    while True:
+        try:
+            await orchestrator.refresh_screen_keywords_if_changed(force=False)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+        await asyncio.sleep(2.5)
+
+
 @app.on_event("startup")
-async def _v2_startup() -> None:
-    global _portal_watchdog_task
+async def _on_startup() -> None:
+    global _portal_watchdog_task, _screen_kw_task
+    if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
+        asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
+    asyncio.create_task(asyncio.to_thread(asr_service.preload))
     if _portal_watchdog_task is None or _portal_watchdog_task.done():
         _portal_watchdog_task = asyncio.create_task(_portal_watchdog())
+    if _screen_kw_task is None or _screen_kw_task.done():
+        _screen_kw_task = asyncio.create_task(_screen_keywords_prewarmer())
 
 
 @app.on_event("shutdown")
-async def _v2_shutdown() -> None:
-    global _portal_watchdog_task
-    if _portal_watchdog_task and not _portal_watchdog_task.done():
-        _portal_watchdog_task.cancel()
+async def _on_shutdown() -> None:
+    global _portal_watchdog_task, _screen_kw_task
+    for t in (_portal_watchdog_task, _screen_kw_task):
+        if t and not t.done():
+            t.cancel()
 
 
 class ConnectionManager:
@@ -121,10 +141,6 @@ class ConnectionManager:
 
 ws_hub = ConnectionManager()
 
-
-import time
-from collections import defaultdict
-
 _LOGIN_FAILS: dict[str, list[float]] = defaultdict(list)
 _PROXY_HEADERS = (
     "x-forwarded-for",
@@ -139,12 +155,6 @@ _PROXY_HEADERS = (
 
 
 def _is_direct_loopback(client_host: str | None, headers) -> bool:
-    """
-    Only treat a request as passwordless local host access if:
-      1) TCP peer is 127.0.0.1 / ::1
-      2) NO reverse-proxy / tunnel forwarding headers are present (Tailscale Funnel/Serve, SSH tunnel, CF)
-      3) Host header explicitly targets 127.0.0.1 or localhost
-    """
     if client_host not in ("127.0.0.1", "::1", "localhost"):
         return False
     for h in _PROXY_HEADERS:
@@ -193,30 +203,10 @@ def _detect_network_info() -> dict[str, Any]:
         s.close()
     except Exception:
         pass
-
-    ts_ip = ""
-    ts_dns = ""
-    if shutil.which("tailscale"):
-        try:
-            r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=2)
-            if r.returncode == 0 and r.stdout.strip():
-                ts_ip = r.stdout.strip().splitlines()[0]
-            r2 = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=2)
-            if r2.returncode == 0:
-                import json
-
-                st = json.loads(r2.stdout)
-                ts_dns = (st.get("Self", {}).get("DNSName") or "").rstrip(".")
-        except Exception:
-            pass
-
     return {
         "lan_ip": lan_ip,
         "lan_url": f"http://{lan_ip}:{config.port}",
         "tailscale_installed": bool(shutil.which("tailscale")),
-        "tailscale_ip": ts_ip,
-        "tailscale_dns": ts_dns,
-        "tailscale_url": f"https://{ts_dns}" if ts_dns else (f"http://{ts_ip}:{config.port}" if ts_ip else ""),
     }
 
 
@@ -239,33 +229,20 @@ async def _check_local_llm() -> dict[str, Any]:
         return {"online": False, "error": str(exc)}
 
 
-async def _check_local_ocr() -> dict[str, Any]:
-    return await ocr_service.status()
-
-
 # ---- Routes ----
 
 
 @app.get("/")
 async def index():
-    if not config.enable_web_ui:
-        return JSONResponse(
-            {
-                "service": "recommend-ai-engine",
-                "version": "2.3.0",
-                "status": "running",
-                "web_ui": False,
-                "note": "网页调试面板默认已关闭（如需临时开启请设 ENABLE_WEB_UI=true）。请在 RustDesk AI 客户端内直接使用与配置。",
-            }
-        )
-    return FileResponse(str(STATIC_DIR / "index.html"))
-
-
-@app.get("/manifest.webmanifest")
-async def manifest():
-    if not config.enable_web_ui:
-        raise HTTPException(status_code=404, detail="Web UI 默认已关闭")
-    return FileResponse(str(STATIC_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
+    return JSONResponse(
+        {
+            "service": "recommend-ai-engine",
+            "version": "2.4.0",
+            "status": "running",
+            "web_ui": False,
+            "note": "请在 RustDesk AI 手机端或电脑端原生界面内使用与配置。",
+        }
+    )
 
 
 @app.get("/dist")
@@ -309,11 +286,9 @@ async def login(body: LoginReq, request: Request, response: Response):
     _LOGIN_FAILS[ckey] = recent
     if len(recent) >= 5:
         raise HTTPException(status_code=429, detail="口令错误次数过多，请 5 分钟后再试")
-
     if not _token_ok(body.token):
         _LOGIN_FAILS[ckey].append(now)
         raise HTTPException(status_code=401, detail="口令错误")
-
     _LOGIN_FAILS.pop(ckey, None)
     is_https = (request.headers.get("x-forwarded-proto") == "https") or (request.url.scheme == "https")
     response.set_cookie(
@@ -341,7 +316,7 @@ async def get_status(request: Request):
     _check_http_auth(request)
     llm_st, ocr_st, cdp_st = await asyncio.gather(
         _check_local_llm(),
-        _check_local_ocr(),
+        ocr_service.status(),
         chrome_ctl.status(),
     )
     return {
@@ -355,7 +330,6 @@ async def get_status(request: Request):
         "turn_detector": turn_detector_status(),
         "workspace": workspace_index.status(),
         "network": _detect_network_info(),
-        "tunnel": tunnel_mgr.status(),
         "config": config.public_dict(),
         "history": orchestrator.history[:10],
     }
@@ -391,36 +365,6 @@ async def start_chrome(request: Request):
     return {"launched": res, "chrome_cdp": st}
 
 
-@app.on_event("startup")
-async def _on_startup():
-    # Auto-restore screen portal if a saved restore_token exists (zero click needed on GNOME 46)
-    if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
-        asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
-    # Pre-warm universal workspace index & check built-in CPU SenseVoice (zero background GPU spawning!)
-    asyncio.create_task(asyncio.to_thread(asr_service.preload))
-
-
-@app.on_event("shutdown")
-async def _on_shutdown():
-    tunnel_mgr.stop()
-
-
-@app.post("/api/tunnel/start")
-async def start_tunnel(request: Request):
-    _check_http_auth(request)
-    st = await asyncio.to_thread(tunnel_mgr.start, config.port)
-    await ws_hub.broadcast({"type": "tunnel_status", "tunnel": st})
-    return st
-
-
-@app.post("/api/tunnel/stop")
-async def stop_tunnel(request: Request):
-    _check_http_auth(request)
-    st = await asyncio.to_thread(tunnel_mgr.stop)
-    await ws_hub.broadcast({"type": "tunnel_status", "tunnel": st})
-    return st
-
-
 class ClipboardReq(BaseModel):
     text: str
     paste: bool = False
@@ -448,130 +392,6 @@ async def set_clipboard(request: Request, body: ClipboardReq):
         return {"ok": ok, "pasted": True}
     ok = await asyncio.to_thread(portal_desktop.set_clipboard, body.text)
     return {"ok": ok, "pasted": False}
-
-
-@app.websocket("/ws/frames")
-async def ws_frames(ws: WebSocket):
-    """
-    Zero-black-screen, zero-buffer-lag binary JPEG frame stream with strict 1-in-flight ACK.
-    Client sends 'n' (next) after painting each frame onto <canvas>; server immediately pushes
-    the freshest frame so latency never accumulates and <canvas> never blanks to black.
-    """
-    if not _check_ws_auth(ws):
-        await ws.close(code=4401)
-        return
-    await ws.accept()
-    try:
-        st = portal_desktop.status()
-        await ws.send_json({"type": "meta", "width": st["width"], "height": st["height"]})
-        last_seq = -1
-        while True:
-            # Wait for client ACK ('n' or 'f' for force immediate frame)
-            req = await ws.receive_text()
-            if portal_desktop.state != "active":
-                await asyncio.sleep(0.25)
-                continue
-            if last_seq == -1 or req == "f":
-                jpeg, seq, _, _ = portal_desktop.get_latest_frame()
-                if jpeg:
-                    last_seq = seq
-                    await ws.send_bytes(jpeg)
-                    continue
-            jpeg, seq = await asyncio.to_thread(portal_desktop.wait_next_frame, last_seq, 0.5)
-            if jpeg:
-                last_seq = seq
-                await ws.send_bytes(jpeg)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-
-
-@app.websocket("/ws/video")
-async def ws_video(ws: WebSocket):
-    """Low-latency AMD 8060S h264_vaapi fragmented MP4 stream over WebSocket."""
-    if not _check_ws_auth(ws):
-        await ws.close(code=4401)
-        return
-    await ws.accept()
-    try:
-        # Wait up to 4s for portal + fMP4 init
-        init_seg, mime, gop, seq = await asyncio.to_thread(portal_desktop.get_fmp4_bootstrap, 4.0)
-        if not init_seg:
-            await ws.send_json({"type": "fallback", "reason": "h264_unavailable"})
-            await ws.close()
-            return
-        st = portal_desktop.status()
-        await ws.send_json(
-            {
-                "type": "init",
-                "mime": mime,
-                "width": st["width"],
-                "height": st["height"],
-                "fps": st["fps"],
-                "codec": st["h264_codec"],
-            }
-        )
-        await ws.send_bytes(init_seg)
-        for chunk in gop:
-            await ws.send_bytes(chunk)
-
-        last_seq = seq
-        while True:
-            if portal_desktop.state != "active":
-                await asyncio.sleep(0.4)
-                continue
-            chunks, new_seq = await asyncio.to_thread(portal_desktop.wait_next_fmp4, last_seq, 1.0)
-            if chunks:
-                last_seq = new_seq
-                for chunk in chunks:
-                    await ws.send_bytes(chunk)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-
-
-@app.get("/api/stream.mjpeg")
-async def stream_mjpeg(request: Request):
-    _check_http_auth(request)
-
-    async def frame_generator():
-        last_seq = -1
-        while True:
-            if await request.is_disconnected():
-                break
-            if portal_desktop.state != "active":
-                await asyncio.sleep(0.5)
-                continue
-            if last_seq == -1:
-                jpeg, seq, _, _ = portal_desktop.get_latest_frame()
-                if jpeg:
-                    last_seq = seq
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
-                        + jpeg
-                        + b"\r\n"
-                    )
-                    continue
-            jpeg, seq = await asyncio.to_thread(portal_desktop.wait_next_frame, last_seq, 1.0)
-            if jpeg:
-                last_seq = seq
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
-                    + jpeg
-                    + b"\r\n"
-                )
-
-    return StreamingResponse(
-        frame_generator(),
-        media_type="multipart/x-mixed-replace; boundary=frame",
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
-    )
 
 
 @app.get("/api/screenshot")
@@ -691,44 +511,29 @@ async def clarify_task(request: Request, body: ClarifyReq):
     return {"resolved": ok}
 
 
-class TtsReq(BaseModel):
-    text: str
-
-
-@app.post("/api/tts/synthesize")
-async def synthesize_tts(request: Request, body: TtsReq):
-    _check_http_auth(request)
-    txt = body.text.strip()
-    if not txt:
-        raise HTTPException(status_code=400, detail="文本不能为空")
-    pcm = await asyncio.to_thread(tts_service.synthesize_clause_pcm16, txt)
-    return Response(content=pcm, media_type="application/octet-stream", headers={"X-Sample-Rate": "16000"})
-
-
 @app.get("/api/v2/status")
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.3.0",
+        "version": "2.4.0",
         "architecture": "external_api_plus_cpu_base",
-        "web_ui_enabled": config.enable_web_ui,
+        "web_ui_enabled": False,
         "ocr": await ocr_service.status(),
         "atspi": atspi_ctl.status(),
         "asr": asr_service.status(),
         "gui_grounder": gui_grounder.status(),
         "workspace": workspace_index.status(),
         "turn_detector": turn_detector_status(),
-        "tts": tts_service.status(),
         "omni_front": omni_front_brain.status(),
         "features": {
-            "enable_web_ui": config.enable_web_ui,
             "ocr_mode": config.ocr_mode,
+            "ocr_profile": config.ocr_profile,
             "asr_external_configured": bool((config.asr_base_url or "").strip()),
             "gui_external_configured": bool((config.gui_base_url or "").strip()),
             "omni_front_mode": config.omni_front_mode,
             "short_thinking_enabled": config.short_thinking_enabled,
-            "tts_enabled": config.tts_enabled,
-            "cloud_realtime_enabled": config.cloud_realtime_enabled,
+            "tts_enabled": False,
+            "bg_keyword_cache": bool(orchestrator.last_screen_keywords),
         },
     }
 
@@ -736,21 +541,20 @@ async def v2_status(request: Request):
 @app.websocket("/ws/voice_stream")
 async def ws_voice_stream(ws: WebSocket):
     """
-    Recommend v2.0 Full-Duplex Bidirectional Streaming Voice WebSocket:
-      - Uplink: 16kHz mono PCM16 frames (base64) -> Silero VAD v5 + Pipecat Smart Turn v3.2
-      - Barge-in: sustained human voice immediately stops streaming TTS & notifies phone AudioTrack.flush()
-      - Fast Brain: MiniCPM-o 4.5 (duplex mode) or Qwen3-ASR + Qwen4 short-thinking (modular mode)
-      - Downlink: streaming 16kHz PCM16 200ms TTS chunks (Kokoro v1.1 / Qwen3-TTS, 0% GPU) + status/clarify events
+    Hands-Free Precision Streaming Voice WebSocket:
+      - Uplink: 16kHz mono PCM16 frames (base64) -> Silero VAD v5 + Pipecat Smart Turn v3.2 (0% GPU)
+      - Barge-in: sustained voice immediately freezes active desktop action before next click/type
+      - ASR: configured external API (e.g. GPU Qwen3-ASR-1.7B) or built-in CPU SenseVoice-Small (0.23B)
+        with 0ms background-prewarmed screen hotwords + universal workspace index
+      - Downlink: text transcript + live step/clarify/confirm/done events (zero TTS audio spam)
     """
     if not _check_ws_auth(ws):
         await ws.close(code=4401)
         return
     await ws.accept()
     tracker = StreamingTurnTracker()
-    tts_cancel = asyncio.Event()
-    tts_task: asyncio.Task | None = None
     turn_cancel = asyncio.Event()
-    stream_mode = config.omni_front_mode or "precision"  # precision | duplex | modular | cloud_realtime
+    stream_mode = config.omni_front_mode or "precision"
     brain_mode = config.default_brain_mode or "local"
 
     async def safe_send(obj: dict[str, Any]) -> None:
@@ -758,44 +562,6 @@ async def ws_voice_stream(ws: WebSocket):
             await ws.send_json(obj)
         except Exception:
             pass
-
-    async def stop_tts(notify: bool = True) -> None:
-        nonlocal tts_task
-        tts_cancel.set()
-        if tts_task and not tts_task.done():
-            tts_task.cancel()
-            try:
-                await tts_task
-            except BaseException:
-                pass
-        tts_task = None
-        if notify:
-            await safe_send({"type": "tts_stop"})
-
-    async def speak_streaming(text: str) -> None:
-        nonlocal tts_task
-        if not config.tts_enabled or not text.strip():
-            return
-        await stop_tts(notify=False)
-        tts_cancel.clear()
-
-        async def _run_tts():
-            try:
-                async for seq, chunk in tts_service.stream_pcm16(text, cancel_event=tts_cancel):
-                    await safe_send(
-                        {
-                            "type": "tts_chunk",
-                            "seq": seq,
-                            "sr": 16000,
-                            "data": base64.b64encode(chunk).decode("ascii"),
-                        }
-                    )
-                if not tts_cancel.is_set():
-                    await safe_send({"type": "tts_done"})
-            except asyncio.CancelledError:
-                pass
-
-        tts_task = asyncio.create_task(_run_tts())
 
     async def handle_complete_utterance(audio_f32: np.ndarray, turn_info: dict[str, Any] | None) -> None:
         turn_cancel.clear()
@@ -812,7 +578,6 @@ async def ws_voice_stream(ws: WebSocket):
             cancel_event=turn_cancel,
         )
         kind = decision.get("kind", "empty")
-        spoken = str(decision.get("spoken_reply") or "").strip()
         transcript = str(decision.get("transcript") or decision.get("task_instruction") or "").strip()
 
         if kind == "empty":
@@ -821,39 +586,18 @@ async def ws_voice_stream(ws: WebSocket):
             return
 
         if kind == "interrupt":
-            await stop_tts(notify=False)
             orchestrator.stop_current()
             await safe_send({"type": "task_stopped", "stopped": True})
-            if config.tts_enabled and spoken:
-                await speak_streaming(spoken)
             return
 
         if transcript:
             await safe_send({"type": "transcript", "text": transcript, "engine": decision.get("engine", "")})
 
-        if kind == "direct_reply":
-            orchestrator.resume_after_barge_in()
-            await safe_send(
-                {
-                    "type": "task_done",
-                    "evt_id": f"omni_{int(time.time() * 1000)}",
-                    "ok": True,
-                    "reply": spoken,
-                    "brain": decision.get("engine", "MiniCPM-o 4.5"),
-                }
-            )
-            if config.tts_enabled and spoken:
-                await speak_streaming(spoken)
-            return
-
-        # kind == 'dispatch': dispatch verbatim instruction to Slow Brain (Qwen4-35B) asynchronously!
         inst = str(decision.get("task_instruction") or transcript).strip()
         if orchestrator.has_pending_clarify() and inst:
             orchestrator.resume_after_barge_in()
             orchestrator.resolve_clarify(inst)
             return
-        if config.tts_enabled and spoken:
-            await speak_streaming(spoken)
 
         effective_brain = str(decision.get("prefer_brain") or brain_mode)
         orchestrator.stop_current()
@@ -861,17 +605,10 @@ async def ws_voice_stream(ws: WebSocket):
         async def _emit_both(evt: dict[str, Any]) -> None:
             await ws_hub.broadcast(evt)
             await safe_send(evt)
-            etype = evt.get("type")
-            if etype == "task_done":
+            if evt.get("type") == "task_done":
                 reply_txt = str(evt.get("reply") or "").strip()
                 if reply_txt:
                     omni_front_brain.record_slow_brain_outcome(inst, reply_txt)
-                    if config.tts_enabled:
-                        await speak_streaming(reply_txt)
-            elif etype == "ask_user":
-                q_txt = str(evt.get("question") or "").strip()
-                if config.tts_enabled and q_txt:
-                    await speak_streaming(q_txt)
 
         async def _bg():
             await orchestrator.run_instruction(inst, effective_brain, _emit_both, include_screen=True)
@@ -881,7 +618,7 @@ async def ws_voice_stream(ws: WebSocket):
     utterance_task: asyncio.Task | None = None
     feed_lock = asyncio.Lock()
     try:
-        await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status(), "tts": tts_service.status()})
+        await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status()})
         while True:
             msg = await ws.receive_json()
             op = str(msg.get("op") or "").strip()
@@ -891,7 +628,6 @@ async def ws_voice_stream(ws: WebSocket):
                 brain_mode = str(msg.get("brain_mode") or config.default_brain_mode or "local")
                 tracker.reset()
                 orchestrator.resume_after_barge_in()
-                await stop_tts(notify=False)
                 await safe_send({"type": "stream_started", "mode": stream_mode, "brain_mode": brain_mode})
 
             elif op == "pcm_frame":
@@ -899,14 +635,11 @@ async def ws_voice_stream(ws: WebSocket):
                 if not b64:
                     continue
                 pcm_bytes = base64.b64decode(b64)
-                # P0-4: Offload Silero VAD + Smart Turn v3.2 ONNX to worker thread (never stalls asyncio event loop!)
                 async with feed_lock:
                     ev = await asyncio.to_thread(tracker.feed_pcm16, pcm_bytes)
                 if ev["barge_in"]:
                     turn_cancel.set()
-                    # P0-4: Immediately freeze Slow Brain before next GUI click/type until speech intent is decoded!
                     orchestrator.pause_for_barge_in()
-                    await stop_tts(notify=True)
                     await safe_send({"type": "barge_in_ack"})
                 if ev["utterance_f32"] is not None:
                     if utterance_task and not utterance_task.done():
@@ -918,7 +651,6 @@ async def ws_voice_stream(ws: WebSocket):
 
             elif op == "barge_in":
                 turn_cancel.set()
-                await stop_tts(notify=True)
                 orchestrator.stop_current()
                 tracker.reset()
                 await safe_send({"type": "task_stopped", "stopped": True})
@@ -930,18 +662,11 @@ async def ws_voice_stream(ws: WebSocket):
                     orchestrator.resume_after_barge_in()
                     orchestrator.resolve_clarify(ans, clarify_id=cid)
 
-            elif op == "speak":
-                txt = str(msg.get("text") or "").strip()
-                if txt:
-                    await speak_streaming(txt)
-
             elif op == "stream_stop":
                 turn_cancel.set()
                 if utterance_task and not utterance_task.done():
                     utterance_task.cancel()
-                # Hanging up the voice call stops mic/TTS and unfreezes any already-dispatched task!
                 orchestrator.resume_after_barge_in()
-                await stop_tts(notify=True)
                 tracker.reset()
                 await safe_send({"type": "stream_stopped"})
 
@@ -955,7 +680,6 @@ async def ws_voice_stream(ws: WebSocket):
     finally:
         turn_cancel.set()
         orchestrator.resume_after_barge_in()
-        await stop_tts(notify=False)
         if utterance_task and not utterance_task.done():
             utterance_task.cancel()
 
@@ -965,6 +689,7 @@ class SettingsPatch(BaseModel):
     local_llm_api_key: str | None = None
     local_llm_model: str | None = None
     ocr_mode: str | None = None
+    ocr_profile: str | None = None
     local_ocr_url: str | None = None
     asr_base_url: str | None = None
     asr_api_key: str | None = None
@@ -983,9 +708,6 @@ class SettingsPatch(BaseModel):
     asr_language: str | None = None
     workspace_roots: str | None = None
     omni_front_mode: str | None = None
-    tts_enabled: bool | None = None
-    stream_fps: int | None = None
-    stream_quality: int | None = None
 
 
 @app.get("/api/providers/presets")
@@ -1028,8 +750,11 @@ async def _probe_openai_endpoint(base_url: str, api_key: str, model: str, allow_
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     proxy = None if _is_local_or_lan_url(base) else _cloud_proxy()
-    # Normalize root for /models vs /health check
-    models_url = base[:-len("/chat/completions")] + "/models" if base.endswith("/chat/completions") else (f"{base}/models" if base.endswith("/v1") or "/v1" in base else f"{base}/v1/models")
+    models_url = (
+        base[: -len("/chat/completions")] + "/models"
+        if base.endswith("/chat/completions")
+        else (f"{base}/models" if base.endswith("/v1") or "/v1" in base else f"{base}/v1/models")
+    )
     try:
         async with httpx.AsyncClient(timeout=8.0, trust_env=False, proxy=proxy) as client:
             r = await client.get(models_url, headers=headers)
@@ -1047,7 +772,6 @@ async def _probe_openai_endpoint(base_url: str, api_key: str, model: str, allow_
                 return {"ok": True, "latency_ms": ms, "detail": note, "models": ids[:10]}
             if r.status_code in (401, 403):
                 return {"ok": False, "latency_ms": ms, "detail": f"鉴权失败 (HTTP {r.status_code})，请检查 API Key"}
-            # Some providers don't implement /models -> fallback to minimal chat ping if allowed
             if allow_chat_fallback and model:
                 chat_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
                 r2 = await client.post(
@@ -1138,7 +862,6 @@ async def test_settings_connectivity(request: Request, body: TestConnReq):
 async def update_settings(request: Request, body: SettingsPatch):
     _check_http_auth(request)
     patch = body.model_dump(exclude_none=True)
-    # Strip accidental whitespace or surrounding quotes when users paste keys/models
     for k in (
         "local_llm_base_url",
         "local_llm_api_key",
@@ -1235,4 +958,4 @@ async def ws_control(ws: WebSocket):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("app.main:app", host=config.host, port=config.port, log_level="info")
+    uvicorn.run(app, host=config.host, port=config.port)

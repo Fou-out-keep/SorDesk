@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:flutter_hbb/common/ai_bridge.dart';
 
 void main() {
@@ -39,15 +39,12 @@ void main() {
       }
     }
 
-    // 1. Synthesize real Chinese 16kHz PCM16 test audio via hub synth endpoint
-    final synthResp = await http.post(
-      Uri.parse('http://127.0.0.1:8770/api/tts/synthesize'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'text': '你好，帮我看看当前电脑内存和运行状态'}),
-    );
-    expect(synthResp.statusCode, 200);
-    final pcmSpeech = synthResp.bodyBytes;
-    expect(pcmSpeech.length, greaterThan(8000));
+    // 1. Load static Chinese 16kHz PCM16 test audio fixture (0 TTS dependency)
+    final wavFile = File('../../tests/fixtures/cmd_status_zh.wav');
+    expect(wavFile.existsSync(), isTrue, reason: 'Missing fixture: ${wavFile.absolute.path}');
+    final wavBytes = wavFile.readAsBytesSync();
+    expect(wavBytes.length, greaterThan(8044));
+    final pcmSpeech = wavBytes.sublist(44);
 
     // 2. Start hands-free precision stream over RustDesk __RDAI__ channel (host mode)
     await ai.handleIncoming(

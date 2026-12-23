@@ -21,7 +21,7 @@ if str(ROOT_DIR) not in sys.path:
 from app.browser_ctl import chrome_ctl
 from app.llm_router import _ocr_find_text_norm
 from app.portal_desktop import portal_desktop
-from app.system_ctl import open_app, open_vscode, run_freefall_task
+from app.system_ctl import open_app, open_vscode
 
 TOOLS = [
     {
@@ -132,18 +132,6 @@ TOOLS = [
             "required": ["text"],
         },
     },
-    {
-        "name": "freefall_execute",
-        "description": "调用本机下载的 Freefall 开源控屏引擎执行一条自然语言桌面任务。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "instruction": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["instruction"],
-        },
-    },
 ]
 
 
@@ -229,10 +217,6 @@ async def handle_tool(name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
             str(args.get("tab_query", "")),
             bool(args.get("press_enter", True)),
         )
-        return [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
-
-    if name == "freefall_execute":
-        res = await run_freefall_task(str(args["instruction"]), dry_run=bool(args.get("dry_run", False)))
         return [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
 
     raise ValueError(f"Unknown tool: {name}")

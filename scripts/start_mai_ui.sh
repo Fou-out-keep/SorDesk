@@ -42,9 +42,9 @@ exec "$SERVER_BIN" \
   --alias "MAI-UI-8B" \
   --host "$HOST" \
   --port "$PORT" \
-  -c 6144 \
-  --image-min-tokens 1024 \
-  --image-max-tokens 2048 \
+  -c 4096 \
+  --image-min-tokens 512 \
+  --image-max-tokens 1024 \
   -np 1 \
   -ngl 99 \
   -fa on \
