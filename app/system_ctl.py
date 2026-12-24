@@ -59,6 +59,8 @@ APP_ALIASES: dict[str, list[str]] = {
     "obsidian": ["obsidian"],
     "笔记": ["obsidian"],
     "rustdesk": ["rustdesk"],
+    "antigravity": ["antigravity"],
+    "反重力": ["antigravity"],
 }
 
 X11_WINDOW_TOOL_RE = re.compile(
@@ -171,19 +173,118 @@ def get_system_brief() -> dict[str, Any]:
 
 
 def desktop_env() -> dict[str, str]:
+    """
+    Build a complete live GNOME Wayland + XWayland display environment dynamically on every launch:
+      - Auto-discovers the per-boot `/run/user/$UID/.mutter-Xwaylandauth.*` cookie so Electron/XWayland
+        apps launched by a boot-started systemd service NEVER fail with missing X11 display authorization!
+      - Auto-detects live `WAYLAND_DISPLAY` and sets `ELECTRON_OZONE_PLATFORM_HINT=auto`.
+    """
     env = os.environ.copy()
     uid = os.getuid()
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    rt_str = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
     env.setdefault("DISPLAY", ":0")
-    # Detect active wayland socket if present
-    rt = Path(env["XDG_RUNTIME_DIR"])
-    if "WAYLAND_DISPLAY" not in env:
+    rt = Path(rt_str)
+
+    # Refresh WAYLAND_DISPLAY if missing or stale
+    cur_wl = env.get("WAYLAND_DISPLAY", "")
+    if not cur_wl or not (rt / cur_wl).exists():
         for cand in ("wayland-0", "wayland-1"):
             if (rt / cand).exists():
                 env["WAYLAND_DISPLAY"] = cand
                 break
+    if env.get("WAYLAND_DISPLAY"):
+        env.setdefault("XDG_SESSION_TYPE", "wayland")
+        env.setdefault("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+
+    # Dynamically discover live Mutter XWayland XAUTHORITY cookie (changes on every reboot!)
+    cur_xauth = env.get("XAUTHORITY", "")
+    if not cur_xauth or not Path(cur_xauth).exists():
+        try:
+            cands = sorted(
+                rt.glob(".mutter-Xwaylandauth.*"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if cands:
+                env["XAUTHORITY"] = str(cands[0])
+        except Exception:
+            pass
     return env
+
+
+def _find_app_executable(name: str) -> str | None:
+    """
+    Universal executable resolver (zero hardcoded personal paths):
+      1) Standard $PATH via shutil.which
+      2) Standard .desktop Exec entries (/usr/share/applications, ~/.local/share/applications, snap)
+      3) Portable user app directories under $HOME (~/Applications, ~/Downloads, ~/下载, ~/.local/bin, /opt; depth<=2)
+    """
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    direct = shutil.which(raw)
+    if direct:
+        return direct
+    low = raw.lower()
+
+    # 2. Check .desktop launchers
+    desktop_dirs = (
+        Path.home() / ".local" / "share" / "applications",
+        Path("/usr/share/applications"),
+        Path("/var/lib/snapd/desktop/applications"),
+    )
+    for ddir in desktop_dirs:
+        if not ddir.is_dir():
+            continue
+        try:
+            for df in ddir.glob("*.desktop"):
+                stem = df.stem.lower()
+                if low not in stem:
+                    continue
+                for line in df.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("Exec="):
+                        parts = shlex.split(line[5:].strip())
+                        if parts:
+                            cand = shutil.which(parts[0]) or (parts[0] if os.access(parts[0], os.X_OK) else None)
+                            if cand:
+                                return cand
+                        break
+        except Exception:
+            continue
+
+    # 3. Scan standard portable app roots relative to user home (depth <= 2)
+    home = Path.home()
+    search_roots = (
+        home / ".local" / "bin",
+        home / "Applications",
+        home / "Downloads",
+        home / "下载",
+        Path("/opt"),
+    )
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        try:
+            # Depth 1
+            p1 = root / raw
+            if p1.is_file() and os.access(p1, os.X_OK):
+                return str(p1)
+            # Depth 2 (e.g. ~/Downloads/App-x64/app)
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                if low in child.name.lower():
+                    for cand_name in (raw, low):
+                        p2 = child / cand_name
+                        if p2.is_file() and os.access(p2, os.X_OK):
+                            return str(p2)
+                    p2_bin = child / "bin" / low
+                    if p2_bin.is_file() and os.access(p2_bin, os.X_OK):
+                        return str(p2_bin)
+        except Exception:
+            continue
+    return None
 
 
 def is_high_risk_command(command: str) -> tuple[bool, str]:
@@ -237,20 +338,56 @@ def open_app(app_name: str, arg: str = "") -> dict[str, Any]:
             return {"launched": "chrome-cdp", "cdp_url": config.chrome_cdp_url}
 
     cmd_list = list(APP_ALIASES.get(key, [app_name.strip()]))
-    exe = shutil.which(cmd_list[0])
+    exe = _find_app_executable(cmd_list[0])
     if not exe:
         raise RuntimeError(f"未找到应用 `{app_name}`")
     cmd = [exe] + cmd_list[1:]
     if arg:
         cmd.append(arg)
-    subprocess.Popen(
+    env = desktop_env()
+    proc = subprocess.Popen(
         cmd,
-        env=desktop_env(),
+        env=env,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    return {"launched": app_name, "cmd": cmd}
+    # Quick 0.35s health check: catch immediate X11/Wayland launch crash and auto-retry with native Wayland!
+    try:
+        _, err_bytes = proc.communicate(timeout=0.35)
+        if proc.returncode not in (0, None):
+            err_txt = (err_bytes or b"").decode("utf-8", errors="ignore").strip()
+            if env.get("WAYLAND_DISPLAY") and "--ozone-platform=wayland" not in cmd:
+                retry_cmd = [exe, "--ozone-platform=wayland"] + cmd_list[1:] + ([arg] if arg else [])
+                proc2 = subprocess.Popen(
+                    retry_cmd,
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return {
+                    "launched": app_name,
+                    "cmd": retry_cmd,
+                    "pid": proc2.pid,
+                    "started": True,
+                    "wayland_fallback": True,
+                }
+            return {
+                "launched": app_name,
+                "cmd": cmd,
+                "ok": False,
+                "returncode": proc.returncode,
+                "error": err_txt[:300] or f"进程立即退出 (code={proc.returncode})",
+            }
+    except subprocess.TimeoutExpired:
+        # Still running after 0.35s -> GUI process successfully spawned!
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+    return {"launched": app_name, "cmd": cmd, "pid": proc.pid, "started": True}
 
 
 async def run_shell_command(command: str, cwd: str = "", timeout: int = 20) -> dict[str, Any]:

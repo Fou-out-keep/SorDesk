@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hmac
 import logging
+import os
 import shutil
 import socket
 import subprocess
@@ -43,13 +44,29 @@ _portal_watchdog_task: asyncio.Task | None = None
 _screen_kw_task: asyncio.Task | None = None
 
 
+def _wayland_socket_ready() -> bool:
+    rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return (rt / "wayland-0").exists() or (rt / "wayland-1").exists()
+
+
 async def _portal_watchdog() -> None:
-    """Auto-recover Wayland Portal seamlessly after GNOME screen lock/unlock."""
+    """
+    Auto-recover Wayland Portal seamlessly after GNOME screen lock/unlock without leaking sessions:
+      - Only auto-retries silently when a valid `restore_token` exists AND `needs_reauth` is False.
+      - Uses exponential backoff on repeated errors so it NEVER spams Mutter every 15 seconds.
+    """
+    consecutive_errors = 0
     while True:
-        await asyncio.sleep(15.0)
+        delay = min(120.0, 15.0 * (2 ** min(consecutive_errors, 3)))
+        await asyncio.sleep(delay)
         try:
             st = portal_desktop.status()
-            if st.get("state") in ("error", "idle") and st.get("has_restore_token"):
+            if st.get("active"):
+                consecutive_errors = 0
+                continue
+            if st.get("state") in ("error", "idle") and st.get("has_restore_token") and not st.get("needs_reauth"):
+                if not _wayland_socket_ready():
+                    continue
                 chk = await asyncio.to_thread(
                     subprocess.run,
                     [
@@ -68,17 +85,30 @@ async def _portal_watchdog() -> None:
                     timeout=2,
                 )
                 if "true" not in (chk.stdout or "").lower():
-                    res = await asyncio.to_thread(portal_desktop.start, False)
+                    res = await asyncio.to_thread(portal_desktop.start, False, False)
                     if res.get("active"):
+                        consecutive_errors = 0
                         logger.info(
                             "Wayland Portal auto-recovered after unlock (%dx%d)",
                             res.get("width", 0),
                             res.get("height", 0),
                         )
+                    else:
+                        consecutive_errors += 1
         except asyncio.CancelledError:
             break
         except Exception:
-            pass
+            consecutive_errors += 1
+
+
+async def _startup_portal_when_ready() -> None:
+    """Wait briefly for wayland-0 on fresh boot so restore_token isn't poisoned before GNOME Shell is ready."""
+    for _ in range(16):
+        if _wayland_socket_ready():
+            break
+        await asyncio.sleep(0.5)
+    if _wayland_socket_ready() and (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
+        await asyncio.to_thread(portal_desktop.start, False, False)
 
 
 async def _screen_keywords_prewarmer() -> None:
@@ -101,7 +131,7 @@ async def _screen_keywords_prewarmer() -> None:
 async def _on_startup() -> None:
     global _portal_watchdog_task, _screen_kw_task
     if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
-        asyncio.create_task(asyncio.to_thread(portal_desktop.start, False))
+        asyncio.create_task(_startup_portal_when_ready())
     asyncio.create_task(asyncio.to_thread(asr_service.preload))
     if _portal_watchdog_task is None or _portal_watchdog_task.done():
         _portal_watchdog_task = asyncio.create_task(_portal_watchdog())
@@ -343,7 +373,7 @@ class PortalStartReq(BaseModel):
 async def start_portal(request: Request, body: PortalStartReq | None = None):
     _check_http_auth(request)
     force = bool(body.force_reprompt) if body else False
-    st = await asyncio.to_thread(portal_desktop.start, force)
+    st = await asyncio.to_thread(portal_desktop.start, force, True)
     await ws_hub.broadcast({"type": "portal_status", "portal": st})
     return st
 
@@ -625,6 +655,7 @@ async def ws_voice_stream(ws: WebSocket):
     utterance_task: asyncio.Task | None = None
     feed_lock = asyncio.Lock()
     was_speaking = False
+    last_onset_prefetch_ts = 0.0
     try:
         await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status()})
         while True:
@@ -647,10 +678,12 @@ async def ws_voice_stream(ws: WebSocket):
                 async with feed_lock:
                     ev = await asyncio.to_thread(tracker.feed_pcm16, pcm_bytes)
                 now_speaking = bool(ev.get("speaking"))
-                if (now_speaking and not was_speaking) or ev["barge_in"]:
-                    # Speech onset: start non-blocking visual prefetch 1-3s BEFORE user finishes speaking!
-                    orchestrator.start_visual_prefetch()
-                was_speaking = now_speaking
+                now_mono = time.monotonic()
+                if ((now_speaking and not was_speaking) or ev["barge_in"]) and portal_desktop.status().get("active"):
+                    # Debounced speech-onset visual prefetch (at most once per 2.5s, only when Portal active!)
+                    if (now_mono - last_onset_prefetch_ts) >= 2.5:
+                        last_onset_prefetch_ts = now_mono
+                        orchestrator.start_visual_prefetch()
                 if ev["barge_in"]:
                     turn_cancel.set()
                     orchestrator.pause_for_barge_in()
@@ -663,6 +696,11 @@ async def ws_voice_stream(ws: WebSocket):
                     utterance_task = asyncio.create_task(
                         handle_complete_utterance(ev["utterance_f32"], ev["turn_info"])
                     )
+                elif ev.get("speech_discarded") or (was_speaking and not now_speaking):
+                    # CRITICAL DEADLOCK FIX: short cough/breath triggered barge_in then got discarded ->
+                    # IMMEDIATELY unfreeze Slow Brain instead of leaving it paused forever!
+                    orchestrator.resume_after_barge_in()
+                was_speaking = now_speaking
 
             elif op == "barge_in":
                 turn_cancel.set()

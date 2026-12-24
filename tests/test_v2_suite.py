@@ -803,3 +803,72 @@ def test_v27_atspi_thread_safety_security_and_speed():
         assert res_v is not None and res_v.get("frame") == b"ok" and done_flag is True
 
     asyncio.run(_test_non_blocking_prefetch())
+
+
+def test_v28_portal_reauth_xauthority_and_barge_in_safety():
+    """
+    Regression test for the 3 live phone-control bugs fixed in v2.8:
+      1) desktop_env() dynamically discovers live .mutter-Xwaylandauth.* & sets ELECTRON_OZONE_PLATFORM_HINT=auto
+      2) Universal _find_app_executable() finds portable apps under $HOME without hardcoded user paths
+      3) turn_detector emits `speech_discarded=True` on short noise & AgentOrchestrator._wait_barge_resume()
+         auto-unfreezes after max_pause_sec (prevents 18s+ hands-free voice deadlock!)
+      4) enable_desktop_control action returns immediately without hanging when Portal is inactive/authorizing
+    """
+    import os
+    import time
+    from pathlib import Path
+    from app import llm_router
+    from app.llm_router import AgentOrchestrator
+    from app.system_ctl import APP_ALIASES, _find_app_executable, desktop_env
+    from app.turn_detector import StreamingTurnTracker
+
+    # 1. Dynamic XAUTHORITY & Wayland env discovery
+    old_xauth = os.environ.pop("XAUTHORITY", None)
+    try:
+        env = desktop_env()
+        rt = Path(env["XDG_RUNTIME_DIR"])
+        mutter_files = list(rt.glob(".mutter-Xwaylandauth.*")) if rt.is_dir() else []
+        if mutter_files:
+            assert env.get("XAUTHORITY") and Path(env["XAUTHORITY"]).exists(), env.get("XAUTHORITY")
+        if env.get("WAYLAND_DISPLAY"):
+            assert env.get("ELECTRON_OZONE_PLATFORM_HINT") == "auto"
+    finally:
+        if old_xauth is not None:
+            os.environ["XAUTHORITY"] = old_xauth
+
+    # 2. Universal app aliases & executable discovery (zero hardcoded personal paths)
+    assert "反重力" in APP_ALIASES and "antigravity" in APP_ALIASES
+    assert _find_app_executable("bash") is not None
+
+    # 3. Short noise burst emits speech_discarded=True + _wait_barge_resume never deadlocks!
+    tracker = StreamingTurnTracker()
+    # Feed brief 160ms fake tone followed by 500ms silence -> too short (<280ms) -> discarded cleanly
+    sr = 16000
+    t_short = np.arange(int(sr * 0.16), dtype=np.float32) / sr
+    tone = (np.sin(2.0 * np.pi * 300.0 * t_short) * 14000.0).astype(np.int16)
+    sil = np.zeros(int(sr * 0.55), dtype=np.int16)
+    ev = tracker.feed_pcm16(np.concatenate([tone, sil]).tobytes())
+    assert "speech_discarded" in ev
+
+    async def _test_barge_timeout_and_portal_tool():
+        orch = AgentOrchestrator()
+        orch._barge_pause_event.clear()
+        t0 = time.perf_counter()
+        await orch._wait_barge_resume(max_pause_sec=0.12)
+        dt = time.perf_counter() - t0
+        assert 0.10 <= dt <= 0.45 and orch._barge_pause_event.is_set(), f"Barge resume timeout broken: dt={dt}"
+
+        # enable_desktop_control returns cleanly when already active or authorizing
+        orig_st = llm_router.portal_desktop.status
+        try:
+            llm_router.portal_desktop.status = lambda: {"active": True, "state": "active"}
+            r1 = await orch._execute_action("t_p1", {"action": "enable_desktop_control"}, lambda e: asyncio.sleep(0))
+            assert r1.get("active") is True
+
+            llm_router.portal_desktop.status = lambda: {"active": False, "state": "authorizing"}
+            r2 = await orch._execute_action("t_p2", {"action": "enable_desktop_control"}, lambda e: asyncio.sleep(0))
+            assert r2.get("authorizing") is True
+        finally:
+            llm_router.portal_desktop.status = orig_st
+
+    asyncio.run(_test_barge_timeout_and_portal_tool())

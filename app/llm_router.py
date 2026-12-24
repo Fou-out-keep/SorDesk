@@ -56,7 +56,8 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
 4. **桌面 & 网页操作（尽量 1~3 步完成）**：
    - 本机是 **GNOME Wayland**：**绝对禁止**在 `run_shell` 中使用 `xdotool / wmctrl / xprop / xwininfo / xclip`！
    - **打开指定项目/文件夹**：若用户要打开某个工程或文件夹，优先从「本机自动发现的项目/文件夹路径映射」里选取对应的真实绝对路径传给 `open_vscode` 或 `run_shell`（即使语音里存在轻微拼写偏差，也要对照路径映射表修正到真实存在的目录！），也可直接传文件夹名自动解析。
-   - 打开应用：直接用 `open_vscode` 或 `open_app`（支持 微信/wechat、Chrome/浏览器、VSCode、Obsidian、终端、文件管理器、系统设置、计算器）。
+   - 打开应用：直接用 `open_vscode` 或 `open_app`（支持 微信/wechat、Chrome/浏览器、VSCode、Antigravity/反重力、Obsidian、终端、文件管理器、系统设置、计算器）。
+   - **当「桌面控屏: 未开启」且用户要求看屏/点击/操作画面时**：**严禁**让用户去手机设置里找不存在的开关，也**不要**用 `ask_user` 空等！立刻调用 `enable_desktop_control` 在电脑桌面弹出系统「共享屏幕/远程控制」授权弹窗，并直接 `done` 提示用户在屏幕上点一下「共享/允许」即可！
    - 若要切回已打开的桌面软件，优先点击屏幕左侧 Dock 图标或使用 `desktop_ocr_click` / `desktop_hotkey`（如 `["Alt_L", "Tab"]`）。
    - 操控已连接 CDP 的 Chrome 网页（切标签、点对话、发消息）：优先用 `browser_*`。
    - **一步复合输入**：需要“点某个输入框并输入文字/发送”时，优先直接用 `desktop_ocr_click_and_type` 或 `desktop_click_and_type`，一步到位！
@@ -75,7 +76,8 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
 - `"action"` 及对应参数：
 
 - `{"intent":"...", "thought":"正在打开 VSCode 项目", "action":"open_vscode", "path":"<真实目录路径或项目文件夹名，留空打开默认工作区>"}`
-- `{"intent":"...", "thought":"正在打开微信", "action":"open_app", "app":"wechat|chrome|terminal|files|settings|vscode|obsidian|calculator", "arg":""}`
+- `{"intent":"...", "thought":"正在打开微信", "action":"open_app", "app":"wechat|chrome|terminal|files|settings|vscode|antigravity|obsidian|calculator", "arg":""}`
+- `{"intent":"...", "thought":"正在唤起桌面控屏授权", "action":"enable_desktop_control"}`
 - `{"intent":"...", "thought":"正在查看电脑状态", "action":"system_brief"}`
 - `{"intent":"...", "thought":"查看浏览器标签页", "action":"browser_tabs"}`
 - `{"intent":"...", "thought":"打开目标网页", "action":"browser_open", "url":"https://...", "new_tab":true}`
@@ -353,6 +355,7 @@ _DIRECT_LAUNCH_VERBS = ("打开", "启动", "开一下", "帮我开", "open ")
 _DIRECT_APP_TARGETS = (
     "微信", "wechat", "vscode", "vs code", "微思扣", "代码编辑器", "终端", "terminal",
     "chrome", "浏览器", "文件管理器", "文件夹", "系统设置", "设置", "计算器", "obsidian",
+    "antigravity", "反重力",
 )
 _COMPLEX_MULTI_CUES = ("然后", "接着", "之后", "再", "并且", "同时", "如果", "发给", "回复", "命令", "脚本", "日志", "查找", "删除")
 
@@ -1173,6 +1176,16 @@ class AgentOrchestrator:
         """Unfreeze Slow Brain once Fast Brain confirms user speech was NOT an interrupt."""
         self._barge_pause_event.set()
 
+    async def _wait_barge_resume(self, max_pause_sec: float = 4.0) -> None:
+        """Bounded barge-in wait so dropped WS audio or discarded noise can NEVER deadlock a running task!"""
+        if self._barge_pause_event.is_set():
+            return
+        try:
+            await asyncio.wait_for(self._barge_pause_event.wait(), timeout=max_pause_sec)
+        except asyncio.TimeoutError:
+            logger.warning("Barge-in pause hit %.1fs safety timeout; auto-resuming task", max_pause_sec)
+            self._barge_pause_event.set()
+
     async def refresh_screen_keywords_if_changed(self, force: bool = False) -> bool:
         """
         Background idle prewarmer for screen OCR hotwords (0ms at voice-turn time!).
@@ -1410,9 +1423,14 @@ class AgentOrchestrator:
             if sys_brief_prefetched
             else ""
         )
+        portal_desc = (
+            f"已就绪 ({portal_stat['width']}x{portal_stat['height']})"
+            if portal_stat["active"]
+            else "未开启（如需看屏或点击屏幕，请直接调用 enable_desktop_control 弹出电脑系统授权窗口让用户点一下“共享”，不要编造手机开关或用 ask_user 空等）"
+        )
         env_summary = (
             f"当前主机实时环境（Linux GNOME Wayland）：\n"
-            f"- 桌面控屏: {'已就绪 (' + str(portal_stat['width']) + 'x' + str(portal_stat['height']) + ')' if portal_stat['active'] else '未开启'}\n"
+            f"- 桌面控屏: {portal_desc}\n"
             f"{focus_line}"
             f"{playbook_line}"
             f"- 默认工作区目录: {workspace_index.default_workspace_dir()}\n"
@@ -1440,7 +1458,7 @@ class AgentOrchestrator:
 
         try:
             for step_idx in range(1, 11):
-                await self._barge_pause_event.wait()
+                await self._wait_barge_resume()
                 if self._cancel_flag:
                     final_reply = "已停止当前任务。"
                     break
@@ -1679,7 +1697,7 @@ class AgentOrchestrator:
                 )
 
                 # P0-4: Re-check voice barge-in freeze gate right BEFORE touching desktop mouse/keyboard!
-                await self._barge_pause_event.wait()
+                await self._wait_barge_resume()
                 if self._cancel_flag:
                     final_reply = "已停止当前任务。"
                     break
@@ -1868,7 +1886,7 @@ class AgentOrchestrator:
             }
         )
         try:
-            await asyncio.wait_for(pc.event.wait(), timeout=90.0)
+            await asyncio.wait_for(pc.event.wait(), timeout=35.0)
             return pc.answer
         except asyncio.TimeoutError:
             return ""
@@ -1906,6 +1924,28 @@ class AgentOrchestrator:
 
             if action == "open_app":
                 return open_app(str(plan.get("app") or ""), str(plan.get("arg") or ""))
+
+            if action == "enable_desktop_control":
+                cur_st = portal_desktop.status()
+                if cur_st.get("active"):
+                    return {"active": True, "message": "桌面控屏已处于开启状态，可以直接看屏并操作。"}
+                if cur_st.get("state") == "authorizing":
+                    return {
+                        "active": False,
+                        "authorizing": True,
+                        "message": "电脑桌面已弹出「共享屏幕/远程控制」系统授权窗口，请直接在屏幕上点一下「共享/允许」，点完后再让我操作。",
+                    }
+                # Trigger GNOME Wayland interactive RemoteDesktop + ScreenCast authorization dialog in background!
+                asyncio.create_task(asyncio.to_thread(portal_desktop.start, True, True))
+                await asyncio.sleep(0.35)
+                new_st = portal_desktop.status()
+                if new_st.get("active"):
+                    return {"active": True, "message": "桌面控屏已开启成功！"}
+                return {
+                    "active": False,
+                    "authorizing": True,
+                    "message": "已在电脑桌面弹出「共享屏幕/远程控制」系统授权弹窗，请直接在屏幕上点一下「共享/允许」，授权完成后再告诉我即可开始控屏。",
+                }
 
             if action == "run_shell":
                 cmd = str(plan.get("command") or "").strip()
@@ -2250,7 +2290,7 @@ class AgentOrchestrator:
 
                 stuck_count = 0
                 for s_idx in range(1, max_scrolls + 1):
-                    await self._barge_pause_event.wait()
+                    await self._wait_barge_resume()
                     if self._cancel_flag:
                         return {"found": False, "cancelled": True, "scrolls_used": s_idx - 1}
                     pre_f, _, _, _ = portal_desktop.get_latest_frame()

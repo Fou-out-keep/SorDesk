@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import secrets
 import struct
 import subprocess
@@ -172,6 +173,7 @@ class PortalDesktopController:
         self._gtk_ready = False
         self._gi_error: str = ""
         self._retry_thread: threading.Thread | None = None
+        self._needs_reauth: bool = False
 
         self._init_gi()
 
@@ -227,10 +229,20 @@ class PortalDesktopController:
             try:
                 import gi
 
-                # MUST set GDK_BACKEND=x11 BEFORE importing Gdk/Gtk so PyGObject
-                # attaches to XWayland (:0) and GNOME Mutter bridges clipboard seamlessly.
+                # MUST set GDK_BACKEND=x11 and live XAUTHORITY BEFORE importing Gdk/Gtk so PyGObject
+                # attaches to XWayland (:0) and GNOME Mutter bridges clipboard seamlessly after reboot!
                 os.environ["GDK_BACKEND"] = "x11"
                 os.environ.setdefault("DISPLAY", ":0")
+                rt_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+                cur_xauth = os.environ.get("XAUTHORITY", "")
+                if not cur_xauth or not Path(cur_xauth).exists():
+                    cands = sorted(
+                        rt_dir.glob(".mutter-Xwaylandauth.*"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if cands:
+                        os.environ["XAUTHORITY"] = str(cands[0])
                 gi.require_version("Gdk", "3.0")
                 gi.require_version("Gtk", "3.0")
                 from gi.repository import Gdk, Gtk
@@ -282,9 +294,17 @@ class PortalDesktopController:
                 "h264_fps": round(self._fmp4_fps, 1),
                 "h264_seq": self._fmp4_seq,
                 "has_restore_token": RESTORE_TOKEN_PATH.exists(),
+                "needs_reauth": self._needs_reauth,
                 "fps": self._enc_fps,
                 "quality": 75,
             }
+
+    def _clear_restore_token(self) -> None:
+        try:
+            if RESTORE_TOKEN_PATH.exists():
+                RESTORE_TOKEN_PATH.unlink()
+        except Exception:
+            pass
 
     def _load_restore_token(self) -> str:
         if RESTORE_TOKEN_PATH.exists():
@@ -355,7 +375,7 @@ class PortalDesktopController:
         finally:
             bus.signal_unsubscribe(sub_id)
 
-    def start(self, force_reprompt: bool = False) -> dict[str, Any]:
+    def start(self, force_reprompt: bool = False, auto_reprompt_on_stale: bool = False) -> dict[str, Any]:
         if not self._gst_ready:
             with self._lock:
                 self.state = "error"
@@ -368,6 +388,8 @@ class PortalDesktopController:
             self.state = "authorizing"
             self.error_message = ""
 
+        used_restore_token = False
+        stale_token_retry = False
         try:
             from gi.repository import Gio, GLib
 
@@ -397,6 +419,9 @@ class PortalDesktopController:
             if code != 0 or "session_handle" not in res:
                 raise RuntimeError(f"CreateSession 失败 (code={code})")
             session_handle = str(res["session_handle"])
+            # Register session_handle IMMEDIATELY so any subsequent error closes it cleanly (0 Mutter leaks!)
+            with self._lock:
+                self.session_handle = session_handle
 
             # 2. SelectDevices
             ht2 = f"tr_sd_{secrets.token_hex(6)}"
@@ -407,6 +432,7 @@ class PortalDesktopController:
             }
             restore_token = "" if force_reprompt else self._load_restore_token()
             if restore_token:
+                used_restore_token = True
                 dev_opts["restore_token"] = GLib.Variant("s", restore_token)
 
             try:
@@ -419,6 +445,7 @@ class PortalDesktopController:
                     timeout=20.0,
                 )
             except Exception:
+                used_restore_token = False
                 ht2_fb = f"tr_sd_{secrets.token_hex(6)}"
                 code, _ = self._portal_request(
                     bus,
@@ -475,16 +502,21 @@ class PortalDesktopController:
             )
             if code != 0:
                 if code == 1:
+                    self._needs_reauth = True
                     raise RuntimeError("用户在 Ubuntu 桌面取消了屏幕共享授权弹窗")
                 raise RuntimeError(f"RemoteDesktop.Start 失败 (code={code})")
 
-            new_token = start_res.get("restore_token")
-            if isinstance(new_token, str) and new_token:
-                self._save_restore_token(new_token)
-
             streams = start_res.get("streams") or []
             if not streams:
-                raise RuntimeError("未获取到任何屏幕视频流")
+                if used_restore_token:
+                    # GNOME 46 post-reboot / monitor-change stale token returns devices without streams!
+                    # NEVER overwrite disk with a broken stream-less token; purge it and request fresh auth!
+                    logger.warning("Portal restore_token returned 0 streams (stale post-reboot token); purging token")
+                    self._clear_restore_token()
+                    self._needs_reauth = True
+                    if auto_reprompt_on_stale:
+                        stale_token_retry = True
+                raise RuntimeError("桌面屏幕共享授权已失效（系统重启后需重新点一次「共享」授权）")
 
             node_id, props = streams[0]
             node_id = int(node_id)
@@ -508,26 +540,35 @@ class PortalDesktopController:
             raw_fd = fd_list.get(fd_index)
             pw_fd = os.dup(raw_fd)
 
+            # Save restore_token ONLY AFTER verifying both streams AND PipeWire FD succeeded!
+            new_token = start_res.get("restore_token")
+            if isinstance(new_token, str) and new_token:
+                self._save_restore_token(new_token)
+
             with self._lock:
                 self.session_handle = session_handle
                 self.stream_node = node_id
                 self.width = width
                 self.height = height
                 self._pw_fd = pw_fd
+                self._needs_reauth = False
 
-            # 6. Start lightweight AI-snapshot GStreamer pipeline (no 24/7 FFmpeg VAAPI
-            #    contention with RustDesk; H.264 fMP4 only starts on demand if /ws/video is used).
+            # 6. Start lightweight 10fps AI-snapshot GStreamer pipeline
             self._fmp4_codec_name = "jpeg-ondemand"
             self._start_gstreamer(pw_fd, node_id)
 
             with self._lock:
                 self.state = "active"
                 self.error_message = ""
-            logger.info("Portal desktop active (low-overhead 4fps AI snapshot): node=%s size=%sx%s", node_id, width, height)
+            logger.info("Portal desktop active (low-overhead 10fps AI snapshot): node=%s size=%sx%s", node_id, width, height)
             return self.status()
         except Exception as exc:
-            logger.exception("Failed to start portal desktop session")
+            if not stale_token_retry:
+                logger.exception("Failed to start portal desktop session")
             self.stop()
+            if stale_token_retry:
+                logger.info("Retrying portal start with fresh interactive authorization dialog")
+                return self.start(force_reprompt=True, auto_reprompt_on_stale=False)
             err_s = str(exc)
             with self._lock:
                 self.state = "error"

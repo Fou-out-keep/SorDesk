@@ -205,7 +205,14 @@ class StreamingTurnTracker:
           - turn_info: dict | None (Smart Turn probability & latency when evaluated)
         """
         if not pcm16_bytes:
-            return {"barge_in": False, "speaking": self.in_speech, "vad_prob": 0.0, "utterance_f32": None, "turn_info": None}
+            return {
+                "barge_in": False,
+                "speaking": self.in_speech,
+                "speech_discarded": False,
+                "vad_prob": 0.0,
+                "utterance_f32": None,
+                "turn_info": None,
+            }
 
         f32 = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
         buf = np.concatenate([self._pcm_remainder, f32]) if self._pcm_remainder.size else f32
@@ -214,6 +221,7 @@ class StreamingTurnTracker:
 
         max_prob = 0.0
         barge_in = False
+        speech_discarded = False
         finished_audio: np.ndarray | None = None
         turn_info: dict[str, Any] | None = None
 
@@ -226,7 +234,7 @@ class StreamingTurnTracker:
 
             if prob >= self.barge_in_threshold and frame_rms >= self.min_frame_rms:
                 self._barge_in_streak += 1
-                if self._barge_in_streak == 3:  # ~96ms sustained voice -> real user barge-in (ignores clicks)
+                if self._barge_in_streak == 5:  # ~160ms sustained voice -> real user barge-in (ignores breaths/clicks)
                     barge_in = True
             else:
                 self._barge_in_streak = 0
@@ -248,6 +256,8 @@ class StreamingTurnTracker:
                     if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) >= self.min_utterance_rms:
                         finished_audio = candidate
                         turn_info = {"complete": True, "probability": 1.0, "reason": "max_length"}
+                    else:
+                        speech_discarded = True
                     self.in_speech = False
                     self._utterance_chunks.clear()
                     break
@@ -259,9 +269,10 @@ class StreamingTurnTracker:
                     speech_ms = self._speech_frames * 32
 
                     if speech_ms < self.min_speech_ms and silence_ms >= 320:
-                        # Short cough/click noise -> discard
+                        # Short cough/click noise -> discard & signal caller to unfreeze any barge-in pause!
                         self.in_speech = False
                         self._utterance_chunks.clear()
+                        speech_discarded = True
                         continue
 
                     if silence_ms >= self.max_pause_ms:
@@ -269,6 +280,8 @@ class StreamingTurnTracker:
                         if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) >= self.min_utterance_rms:
                             finished_audio = candidate
                             turn_info = {"complete": True, "probability": 1.0, "reason": "max_pause"}
+                        else:
+                            speech_discarded = True
                         self.in_speech = False
                         self._utterance_chunks.clear()
                         break
@@ -295,6 +308,7 @@ class StreamingTurnTracker:
                         if float(np.sqrt(np.mean(candidate * candidate) + 1e-12)) < self.min_utterance_rms:
                             self.in_speech = False
                             self._utterance_chunks.clear()
+                            speech_discarded = True
                             continue
                         turn_info = predict_turn_complete(candidate, threshold=active_thresh)
                         if turn_info["complete"]:
@@ -310,6 +324,7 @@ class StreamingTurnTracker:
         return {
             "barge_in": barge_in,
             "speaking": self.in_speech,
+            "speech_discarded": speech_discarded,
             "vad_prob": round(max_prob, 3),
             "utterance_f32": finished_audio,
             "turn_info": turn_info,
