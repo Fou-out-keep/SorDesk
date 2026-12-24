@@ -443,26 +443,17 @@ async def upload_voice(
     recent_ctx = orchestrator.recent_context_summary(max_turns=5)
     screen_kw = await orchestrator.get_live_screen_keywords()
     try:
-        # Parallel ASR + desktop visual/env prefetch (~210ms overlap -> 0ms Step-1 preflight!)
+        # Non-blocking background visual prefetch: NEVER blocks fast 57ms built-in CPU SenseVoice
+        # or Smart Vision-Skip non-visual tasks, while still warming OCR/AT-SPI for visual commands!
         if auto_run:
-            tr, _ = await asyncio.gather(
-                asr_service.transcribe_bytes_async(
-                    data,
-                    suffix,
-                    recent_ctx,
-                    screen_kw,
-                    False,
-                ),
-                orchestrator.prefetch_visual_context(),
-            )
-        else:
-            tr = await asr_service.transcribe_bytes_async(
-                data,
-                suffix,
-                recent_ctx,
-                screen_kw,
-                False,
-            )
+            orchestrator.start_visual_prefetch()
+        tr = await asr_service.transcribe_bytes_async(
+            data,
+            suffix,
+            recent_ctx,
+            screen_kw,
+            False,
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -582,16 +573,16 @@ async def ws_voice_stream(ws: WebSocket):
         jpeg, _, _, _ = portal_desktop.get_latest_frame()
         live_kw = await orchestrator.get_live_screen_keywords()
         recent_ctx = orchestrator.recent_context_summary(max_turns=5)
-        decision, _ = await asyncio.gather(
-            omni_front_brain.process_turn(
-                audio_f32,
-                screenshot_jpeg=jpeg,
-                screen_keywords=live_kw,
-                recent_context=recent_ctx,
-                mode=stream_mode,
-                cancel_event=turn_cancel,
-            ),
-            orchestrator.prefetch_visual_context(),
+        # Ensure non-blocking background visual prefetch is warmed (already launched on speech onset!)
+        # without ever blocking fast built-in CPU SenseVoice behind OCR!
+        orchestrator.start_visual_prefetch()
+        decision = await omni_front_brain.process_turn(
+            audio_f32,
+            screenshot_jpeg=jpeg,
+            screen_keywords=live_kw,
+            recent_context=recent_ctx,
+            mode=stream_mode,
+            cancel_event=turn_cancel,
         )
         kind = decision.get("kind", "empty")
         transcript = str(decision.get("transcript") or decision.get("task_instruction") or "").strip()
@@ -633,6 +624,7 @@ async def ws_voice_stream(ws: WebSocket):
 
     utterance_task: asyncio.Task | None = None
     feed_lock = asyncio.Lock()
+    was_speaking = False
     try:
         await safe_send({"type": "voice_stream_ready", "turn_detector": turn_detector_status()})
         while True:
@@ -643,6 +635,7 @@ async def ws_voice_stream(ws: WebSocket):
                 stream_mode = str(msg.get("mode") or config.omni_front_mode or "precision")
                 brain_mode = str(msg.get("brain_mode") or config.default_brain_mode or "local")
                 tracker.reset()
+                was_speaking = False
                 orchestrator.resume_after_barge_in()
                 await safe_send({"type": "stream_started", "mode": stream_mode, "brain_mode": brain_mode})
 
@@ -653,11 +646,17 @@ async def ws_voice_stream(ws: WebSocket):
                 pcm_bytes = base64.b64decode(b64)
                 async with feed_lock:
                     ev = await asyncio.to_thread(tracker.feed_pcm16, pcm_bytes)
+                now_speaking = bool(ev.get("speaking"))
+                if (now_speaking and not was_speaking) or ev["barge_in"]:
+                    # Speech onset: start non-blocking visual prefetch 1-3s BEFORE user finishes speaking!
+                    orchestrator.start_visual_prefetch()
+                was_speaking = now_speaking
                 if ev["barge_in"]:
                     turn_cancel.set()
                     orchestrator.pause_for_barge_in()
                     await safe_send({"type": "barge_in_ack"})
                 if ev["utterance_f32"] is not None:
+                    was_speaking = False
                     if utterance_task and not utterance_task.done():
                         turn_cancel.set()
                         utterance_task.cancel()

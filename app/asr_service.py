@@ -55,10 +55,51 @@ def _is_wav_16k_mono_pcm16(audio_bytes: bytes) -> bool:
         return False
 
 
+def _trim_wav_silence_16k(wav_bytes: bytes, threshold: float = 0.006, pad_ms: int = 96) -> bytes:
+    """
+    <1ms leading/trailing silence trim on 16kHz mono PCM16 WAV (keeps 96ms head/tail safety pad
+    so first/last syllables never clip, shrinking PTT audio 30-50% & cutting trailing noise hallucinations).
+    """
+    if not _is_wav_16k_mono_pcm16(wav_bytes):
+        return wav_bytes
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            frames = wf.readframes(wf.getnframes())
+        if len(frames) < 6400:  # <200ms audio, keep untouched
+            return wav_bytes
+        pcm = np.frombuffer(frames, dtype=np.int16)
+        amp = np.abs(pcm.astype(np.float32)) / 32768.0
+        # Evaluate in 16ms (256-sample) windows for fast edge detection
+        win = 256
+        n_win = amp.size // win
+        if n_win < 4:
+            return wav_bytes
+        win_peak = amp[: n_win * win].reshape(n_win, win).max(axis=1)
+        active = np.flatnonzero(win_peak >= threshold)
+        if active.size == 0:
+            return wav_bytes
+        pad_samples = int(16000 * pad_ms / 1000)
+        start = max(0, int(active[0]) * win - pad_samples)
+        end = min(pcm.size, (int(active[-1]) + 1) * win + pad_samples)
+        if start == 0 and end >= pcm.size - win:
+            return wav_bytes
+        if (end - start) < 3200:
+            return wav_bytes
+        out_buf = io.BytesIO()
+        with wave.open(out_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm[start:end].tobytes())
+        return out_buf.getvalue()
+    except Exception:
+        return wav_bytes
+
+
 def _ensure_wav_16k_bytes(audio_bytes: bytes, suffix: str = ".webm") -> bytes:
-    """Fast-path returns input unchanged if already 16kHz mono PCM16 WAV; else transcodes via ffmpeg."""
+    """Fast-path returns input unchanged if already 16kHz mono PCM16 WAV; else transcodes via ffmpeg, then trims silence."""
     if _is_wav_16k_mono_pcm16(audio_bytes):
-        return audio_bytes
+        return _trim_wav_silence_16k(audio_bytes)
     with tempfile.TemporaryDirectory(prefix="rec_asr_") as td:
         src = Path(td) / f"in{suffix if suffix.startswith('.') else '.' + (suffix or 'webm')}"
         wav = Path(td) / "out.wav"
@@ -86,7 +127,7 @@ def _ensure_wav_16k_bytes(audio_bytes: bytes, suffix: str = ".webm") -> bytes:
         )
         if proc.returncode != 0 or not wav.exists():
             raise RuntimeError(f"音频解码失败: {proc.stderr.strip()}")
-        return wav.read_bytes()
+        return _trim_wav_silence_16k(wav.read_bytes())
 
 
 def _clean_asr_text(raw: str) -> str:

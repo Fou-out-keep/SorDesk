@@ -771,11 +771,11 @@ class PortalDesktopController:
 
         w, h = self._enc_w, self._enc_h
 
-        # Single-track ultra-low-overhead 4fps 1280x720 JPEG pipeline for AI Vision / OCR:
-        # Leaves 100% of AMD 8060S VAAPI video encoder headroom exclusively for RustDesk!
+        # Single-track ultra-low-overhead 10fps 1280x720 JPEG pipeline for AI Vision / OCR:
+        # 100ms frame freshness keeps settle-polling & desktop_scroll_find crisp while using 0% GPU encoder!
         pipe_desc = (
             f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=250 ! "
-            f"videorate drop-only=true ! video/x-raw,framerate=4/1 ! "
+            f"videorate drop-only=true ! video/x-raw,framerate=10/1 ! "
             f"videoscale ! video/x-raw,width={w},height={h} ! "
             f"videoconvert ! jpegenc quality=72 ! "
             f"appsink name=jpeg_sink emit-signals=true max-buffers=1 drop=true sync=false"

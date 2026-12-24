@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -129,6 +130,27 @@ def _extract_json(raw: str) -> dict[str, Any]:
         except Exception:
             pass
     return {"action": "done", "reply": text[:500] or "已完成处理"}
+
+
+_STREAM_THOUGHT_RE = re.compile(r'"thought"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _extract_streaming_thought(buf: str) -> str | None:
+    """
+    Extract completed `"thought": "..."` field from an in-progress SSE JSON stream
+    so the phone receives live progress in ~0.5-0.8s instead of waiting for full completion.
+    """
+    if not buf or '"thought"' not in buf:
+        return None
+    m = _STREAM_THOUGHT_RE.search(buf)
+    if not m:
+        return None
+    try:
+        val = json.loads(f'"{m.group(1)}"')
+    except Exception:
+        val = m.group(1)
+    s = str(val or "").strip()
+    return s if len(s) >= 2 else None
 
 
 def _resize_for_vlm(jpeg_bytes: bytes | None, max_width: int = 1280, quality: int = 78) -> bytes | None:
@@ -477,6 +499,21 @@ def _cloud_proxy() -> str | None:
     return proxy or None
 
 
+def _adjust_volume(op: str) -> str:
+    """Fast local PulseAudio/PipeWire volume control via pactl (0 LLM, <20ms)."""
+    cmds = {
+        "mute": (["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"], "已切换静音状态"),
+        "up": (["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"], "已调大音量"),
+        "down": (["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"], "已调小音量"),
+    }
+    argv, ok_msg = cmds[op]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=1.5)
+        return ok_msg if r.returncode == 0 else f"音量调节失败：{(r.stderr or '').strip()[:80]}"
+    except Exception as exc:
+        return f"音量调节不可用：{exc}"
+
+
 def _try_instant_command(instruction: str) -> tuple[str, Callable[[], str]] | None:
     """1ms Zero-LLM instant grammar ONLY for unmistakable single micro-controls."""
     s = re.sub(r"[，。！？、,.!?\s]+", "", instruction).lower()
@@ -496,6 +533,26 @@ def _try_instant_command(instruction: str) -> tuple[str, Callable[[], str]] | No
         return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "a"]), "已全选")[1]
     if s in ("撤销", "撤回", "undo"):
         return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "z"]), "已撤销")[1]
+    if s in ("保存", "保存一下", "保存文件", "save"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "s"]), "已保存")[1]
+    if s in ("刷新", "刷新页面", "重新加载", "refresh"):
+        return "desktop_hotkey", lambda: (portal_desktop.tap_key("F5"), "已刷新")[1]
+    if s in ("返回上一页", "后退", "上一页", "回退", "goback"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Alt_L", "Left"]), "已返回上一页")[1]
+    if s in ("前进", "下一页", "goforward"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Alt_L", "Right"]), "已前进下一页")[1]
+    if s in ("放大", "放大一点", "zoomin"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "plus"]), "已放大")[1]
+    if s in ("缩小", "缩小一点", "zoomout"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "minus"]), "已缩小")[1]
+    if s in ("恢复缩放", "重置缩放", "resetzoom"):
+        return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Control_L", "0"]), "已恢复默认缩放")[1]
+    if s in ("静音", "取消静音", "切换静音", "mute", "unmute"):
+        return "system_volume", lambda: _adjust_volume("mute")
+    if s in ("音量大一点", "调大音量", "增大音量", "声音大一点", "volumeup"):
+        return "system_volume", lambda: _adjust_volume("up")
+    if s in ("音量小一点", "调小音量", "减小音量", "声音小一点", "volumedown"):
+        return "system_volume", lambda: _adjust_volume("down")
     if s in ("切窗口", "切换窗口", "下一个窗口"):
         return "desktop_hotkey", lambda: (portal_desktop.press_combo(["Alt_L", "Tab"]), "已切换窗口")[1]
     if s in ("下一个标签", "切标签", "下个标签", "nexttab"):
@@ -577,6 +634,8 @@ async def _call_openai_compat(
     label: str,
     extra_body: dict[str, Any] | None = None,
     pre_resized_jpeg: bytes | None = None,
+    on_thought: Callable[[str], Awaitable[None]] | None = None,
+    stream_enabled: bool = True,
 ) -> tuple[str, str]:
     vlm_jpeg = pre_resized_jpeg if pre_resized_jpeg is not None else _resize_for_vlm(screenshot_jpeg, max_width=896, quality=68)
     api_messages = []
@@ -600,27 +659,83 @@ async def _call_openai_compat(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    want_stream = bool(stream_enabled and on_thought is not None)
     payload: dict[str, Any] = {
         "model": model,
         "messages": api_messages,
         "temperature": 0.15,
         "max_tokens": 900,
-        "stream": False,
+        "stream": want_stream,
     }
     if extra_body:
         payload.update(extra_body)
 
     client = _get_cloud_http() if use_proxy else _get_local_http()
-    r = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-    r.raise_for_status()
-    data = r.json()
-    msg_obj = data["choices"][0]["message"]
-    content = (msg_obj.get("content") or "").strip()
+    content = ""
+    reasoning = ""
+
+    if want_stream:
+        async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as r:
+            if r.status_code >= 400:
+                await r.aread()
+                r.raise_for_status()
+            ctype = (r.headers.get("content-type") or "").lower()
+            if "text/event-stream" in ctype:
+                content_parts: list[str] = []
+                reasoning_parts: list[str] = []
+                thought_sent = False
+                async for line in r.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str:
+                        continue
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except Exception:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or choices[0].get("message") or {}
+                    dc = delta.get("content")
+                    if dc:
+                        content_parts.append(str(dc))
+                        if not thought_sent and on_thought is not None:
+                            th = _extract_streaming_thought("".join(content_parts))
+                            if th:
+                                thought_sent = True
+                                try:
+                                    await on_thought(th)
+                                except Exception:
+                                    pass
+                    dr = delta.get("reasoning_content")
+                    if dr:
+                        reasoning_parts.append(str(dr))
+                content = "".join(content_parts).strip()
+                reasoning = "".join(reasoning_parts).strip()
+            else:
+                await r.aread()
+                data = r.json()
+                msg_obj = data["choices"][0]["message"]
+                content = (msg_obj.get("content") or "").strip()
+                reasoning = (msg_obj.get("reasoning_content") or "").strip()
+    else:
+        r = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+        r.raise_for_status()
+        data = r.json()
+        msg_obj = data["choices"][0]["message"]
+        content = (msg_obj.get("content") or "").strip()
+        reasoning = (msg_obj.get("reasoning_content") or "").strip()
+
     # P0-1 Guard: if thinking budget overflowed leaving content empty + raw reasoning_content,
     # NEVER speak inner monologue as action="done"; retry ONCE with thinking disabled!
-    if not content and msg_obj.get("reasoning_content"):
+    if not content and reasoning:
         logger.warning("%s returned empty content (reasoning_content only); retrying once without thinking", label)
         retry_payload = dict(payload)
+        retry_payload["stream"] = False
         retry_payload["enable_thinking"] = False
         retry_payload["chat_template_kwargs"] = {"enable_thinking": False}
         retry_payload.pop("max_thinking_tokens", None)
@@ -636,6 +751,7 @@ async def _call_local_llm(
     screenshot_jpeg: bytes | None = None,
     pre_resized_jpeg: bytes | None = None,
     thinking_budget: int | None = None,
+    on_thought: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[str, str]:
     is_kllmq = _is_kllmq_local_endpoint(config.local_llm_base_url)
     use_proxy = not _is_local_or_lan_url(config.local_llm_base_url)
@@ -663,6 +779,7 @@ async def _call_local_llm(
             label=label,
             extra_body=extra,
             pre_resized_jpeg=pre_resized_jpeg,
+            on_thought=on_thought,
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
@@ -679,6 +796,7 @@ async def _call_local_llm(
                 label=f"主大脑 {config.local_llm_model}",
                 extra_body=None,
                 pre_resized_jpeg=pre_resized_jpeg,
+                on_thought=on_thought,
             )
         # Auto-discover renamed primary model ID on HTTP 404 (Ollama / LM Studio / vLLM / gateways)
         if isinstance(exc, httpx.HTTPStatusError) and status_code == 404:
@@ -709,6 +827,7 @@ async def _call_local_llm(
                             label=f"主大脑 {picked}" + (" (短思考)" if think_on else ""),
                             extra_body=extra,
                             pre_resized_jpeg=pre_resized_jpeg,
+                            on_thought=on_thought,
                         )
             except Exception:
                 pass
@@ -723,7 +842,10 @@ async def _call_local_llm(
         if config.openai_api_key:
             try:
                 content, _ = await _call_openai_relay(
-                    messages, screenshot_jpeg=screenshot_jpeg, pre_resized_jpeg=pre_resized_jpeg
+                    messages,
+                    screenshot_jpeg=screenshot_jpeg,
+                    pre_resized_jpeg=pre_resized_jpeg,
+                    on_thought=on_thought,
                 )
                 return content, f"备用云端 {config.openai_model} (主大脑离线接管)"
             except Exception as cloud_exc:
@@ -735,6 +857,7 @@ async def _call_openai_relay(
     messages: list[dict[str, Any]],
     screenshot_jpeg: bytes | None = None,
     pre_resized_jpeg: bytes | None = None,
+    on_thought: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[str, str]:
     if not config.openai_api_key:
         raise RuntimeError("未配置 OpenAI / 中转站 API Key，请先在右上角「设置」中填入 Base URL 与 Key")
@@ -747,6 +870,7 @@ async def _call_openai_relay(
         use_proxy=True,
         label=f"OpenAI {config.openai_model}",
         pre_resized_jpeg=pre_resized_jpeg,
+        on_thought=on_thought,
     )
 
 
@@ -938,15 +1062,63 @@ class AgentOrchestrator:
         self._kw_cache_ts: float = 0.0
         self._kw_lock = asyncio.Lock()
         self._prefetched_ctx: dict[str, Any] | None = None
+        self._prefetch_task: asyncio.Task | None = None
 
     def clear_session(self) -> None:
         self.session_memory.clear()
 
+    def start_visual_prefetch(self, force: bool = False) -> asyncio.Task | None:
+        """
+        Non-blocking background prefetch launcher (0ms on caller!):
+          - In Hands-Free WS: called the instant user starts speaking (1-3s ahead of ASR!)
+          - In PTT (/api/voice): called right before ASR without blocking 57ms built-in CPU SenseVoice
+        """
+        if self._prefetch_task is not None and not self._prefetch_task.done():
+            return self._prefetch_task
+        if not force and self._prefetched_ctx is not None:
+            age = time.monotonic() - float(self._prefetched_ctx.get("ts", 0.0))
+            if age <= 0.65:
+                portal_stat = portal_desktop.status()
+                _, fseq, _, _ = portal_desktop.get_latest_frame() if portal_stat.get("active") else (None, 0, 0, 0)
+                if fseq == self._prefetched_ctx.get("fseq"):
+                    return None
+        try:
+            self._prefetch_task = asyncio.create_task(self.prefetch_visual_context())
+            return self._prefetch_task
+        except RuntimeError:
+            return None
+
+    async def consume_visual_prefetch(
+        self,
+        need_vision: bool,
+        max_age_sec: float = 3.2,
+        wait_timeout_sec: float = 0.45,
+    ) -> dict[str, Any] | None:
+        """
+        Consume prefetched visual/env snapshot:
+          - Visual tasks: wait up to wait_timeout_sec if a background prefetch is already almost done (0ms when started on speech onset!).
+          - Non-visual tasks (Smart Vision-Skip): NEVER block on in-flight OCR; only reuse if already completed!
+        """
+        task = self._prefetch_task
+        if need_vision and task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait_timeout_sec)
+            except Exception:
+                pass
+        pf = self._prefetched_ctx
+        if pf is None:
+            return None
+        age = time.monotonic() - float(pf.get("ts", 0.0))
+        if age <= max_age_sec:
+            self._prefetched_ctx = None
+            return pf
+        self._prefetched_ctx = None
+        return None
+
     async def prefetch_visual_context(self) -> None:
         """
-        Zero-overhead parallel prefetch launched AT THE EXACT MILLISECOND audio goes to ASR (~210ms):
-        while GPU transcribes speech, host CPU captures environment + latest desktop frame + AT-SPI + OCR
-        so Step-1 visual tasks start with 0ms preflight delay!
+        Single-pass parallel prefetch of host environment + latest desktop frame + serialized AT-SPI snapshot + OCR.
+        Uses ONE `atspi_ctl.snapshot_active_window` call (never two concurrent D-Bus walks).
         """
         try:
             portal_stat = portal_desktop.status()
@@ -959,18 +1131,18 @@ class AgentOrchestrator:
             async def _none_val() -> Any:
                 return None
 
-            cdp_stat, running_apps, active_win, sat_info, atspi_ctrls, ocr_items, vlm_resized, before_sig = (
+            cdp_stat, running_apps, atspi_snap, sat_info, ocr_items, vlm_resized, before_sig = (
                 await asyncio.gather(
                     chrome_ctl.status(),
                     asyncio.to_thread(list_running_gui_apps),
-                    asyncio.to_thread(get_active_window_info),
+                    asyncio.to_thread(atspi_ctl.snapshot_active_window, w or 1920, h or 1080, bool(frame)),
                     _is_local_llm_saturated(),
-                    asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080) if frame else _empty_list(),
                     _ocr_scan_items(frame, w, h, frame_seq=fseq) if frame else _empty_list(),
                     asyncio.to_thread(_resize_for_vlm, frame, 896, 68) if frame else _none_val(),
                     asyncio.to_thread(_frame_signature, frame) if frame else _none_val(),
                 )
             )
+            active_win, atspi_ctrls = atspi_snap
             self._prefetched_ctx = {
                 "ts": time.monotonic(),
                 "cdp_stat": cdp_stat,
@@ -1004,7 +1176,7 @@ class AgentOrchestrator:
     async def refresh_screen_keywords_if_changed(self, force: bool = False) -> bool:
         """
         Background idle prewarmer for screen OCR hotwords (0ms at voice-turn time!).
-        Runs only when desktop frame changed and no foreground task is competing for CPU.
+        Plan A (AT-SPI Crash Fix): runs PURE CPU PP-OCRv6 Small ONLY while idle — ZERO idle D-Bus/AT-SPI calls!
         """
         if not force and self.is_running():
             return False
@@ -1019,31 +1191,15 @@ class AgentOrchestrator:
             return False
         async with self._kw_lock:
             try:
-                active_win, atspi_ctrls, items = await asyncio.gather(
-                    asyncio.to_thread(get_active_window_info),
-                    asyncio.to_thread(atspi_ctl.scan_active_window, w or 1920, h or 1080),
-                    _ocr_scan_items(frame, w, h, frame_seq=fseq),
-                )
-                # Prioritize high-signal ASR hotwords: active window title -> AT-SPI UI controls -> PP-OCRv6 text
+                items = await _ocr_scan_items(frame, w, h, frame_seq=fseq)
                 kw_terms: list[str] = []
                 seen_kw: set[str] = set()
-
-                def _push_kw(raw: str, max_len: int = 20) -> None:
-                    t = (raw or "").strip()[:max_len]
+                for _, _, raw in (items or [])[:36]:
+                    t = (raw or "").strip()[:20]
                     kl = t.lower()
                     if len(t) >= 2 and kl not in seen_kw:
                         seen_kw.add(kl)
                         kw_terms.append(t)
-
-                if active_win.get("app"):
-                    _push_kw(str(active_win["app"]), 24)
-                if active_win.get("title"):
-                    for seg in re.split(r"[\s\-–—|/]+", str(active_win["title"]))[:4]:
-                        _push_kw(seg, 24)
-                for c in (atspi_ctrls or [])[:12]:
-                    _push_kw(str(c.get("name") or ""), 18)
-                for _, _, t in (items or [])[:28]:
-                    _push_kw(t, 18)
 
                 if kw_terms:
                     self.last_screen_keywords = " ".join(kw_terms[:32])
@@ -1178,6 +1334,7 @@ class AgentOrchestrator:
         portal_stat = portal_desktop.status()
         want_ws_hint = _needs_workspace_hint(instruction)
         want_sys_brief = _needs_system_brief_prefetch(instruction)
+        step1_need_vision = bool(include_screen) and _instruction_needs_initial_vision(instruction)
 
         async def _empty_str() -> str:
             return ""
@@ -1185,10 +1342,17 @@ class AgentOrchestrator:
         async def _none_dict() -> dict[str, Any] | None:
             return None
 
-        # Consume zero-latency parallel prefetch captured during ASR (~210ms) if fresh (<=2.2s)!
-        pf = self._prefetched_ctx
-        self._prefetched_ctx = None
-        pf_fresh = pf is not None and (time.monotonic() - float(pf.get("ts", 0.0))) <= 2.2
+        async def _empty_list() -> list[Any]:
+            return []
+
+        async def _none_val() -> Any:
+            return None
+
+        # Non-blocking prefetch consumption:
+        # - Visual tasks reuse early speech-onset / ASR-overlap prefetch in 0ms!
+        # - Non-visual Smart Vision-Skip tasks NEVER block waiting on OCR!
+        pf = await self.consume_visual_prefetch(need_vision=step1_need_vision)
+        pf_fresh = pf is not None
 
         if pf_fresh and pf is not None:
             cdp_stat = pf["cdp_stat"]
@@ -1200,15 +1364,43 @@ class AgentOrchestrator:
                 asyncio.to_thread(get_system_brief) if want_sys_brief else _none_dict(),
             )
         else:
-            # Run ALL preflight environment, optional 8ms system_brief prefetch & slot checks in ONE parallel gather!
-            cdp_stat, running_apps, active_win, ws_hint, sys_brief_prefetched, sat_info = await asyncio.gather(
+            # Unified single-pass preflight: ONE serialized AT-SPI snapshot + optional Step-1 OCR/VLM resize in ONE gather!
+            pf_frame, pf_fseq, pf_w, pf_h = (
+                portal_desktop.get_latest_frame() if (step1_need_vision and portal_stat.get("active")) else (None, 0, 0, 0)
+            )
+            (
+                cdp_stat,
+                running_apps,
+                atspi_snap,
+                ws_hint,
+                sys_brief_prefetched,
+                sat_info,
+                pf_ocr_items,
+                pf_vlm_resized,
+                pf_before_sig,
+            ) = await asyncio.gather(
                 chrome_ctl.status(),
                 asyncio.to_thread(list_running_gui_apps),
-                asyncio.to_thread(get_active_window_info),
+                asyncio.to_thread(atspi_ctl.snapshot_active_window, pf_w or 1920, pf_h or 1080, bool(step1_need_vision and pf_frame)),
                 asyncio.to_thread(workspace_index.build_llm_workspace_hint, instruction, 16) if want_ws_hint else _empty_str(),
                 asyncio.to_thread(get_system_brief) if want_sys_brief else _none_dict(),
                 _is_local_llm_saturated(),
+                _ocr_scan_items(pf_frame, pf_w, pf_h, frame_seq=pf_fseq) if (step1_need_vision and pf_frame) else _empty_list(),
+                asyncio.to_thread(_resize_for_vlm, pf_frame, 896, 68) if (step1_need_vision and pf_frame) else _none_val(),
+                asyncio.to_thread(_frame_signature, pf_frame) if (step1_need_vision and pf_frame) else _none_val(),
             )
+            active_win, pf_atspi_ctrls = atspi_snap
+            if step1_need_vision and pf_frame:
+                pf = {
+                    "ts": time.monotonic(),
+                    "fseq": pf_fseq,
+                    "frame": pf_frame,
+                    "atspi_ctrls": pf_atspi_ctrls,
+                    "ocr_items": pf_ocr_items,
+                    "vlm_resized": pf_vlm_resized,
+                    "before_sig": pf_before_sig,
+                }
+                pf_fresh = True
         focus_line = f"- 当前焦点窗口(AT-SPI): {active_win['summary']}\n" if active_win.get("summary") else ""
         playbook_hint = get_app_playbook_hint(active_win)
         playbook_line = f"- [当前应用捷径]: {playbook_hint}\n" if playbook_hint else ""
@@ -1274,14 +1466,18 @@ class AgentOrchestrator:
                     frame, fseq, w, h = portal_desktop.get_latest_frame()
                     if frame:
                         jpeg_bytes = frame
-                        # Reuse ASR-parallel prefetched AT-SPI + OCR + VLM resize in 0ms if frame_seq matches!
-                        if (
-                            step_idx == 1
-                            and pf_fresh
-                            and pf is not None
-                            and pf.get("frame")
-                            and (fseq == pf.get("fseq") or (time.monotonic() - float(pf.get("ts", 0.0))) <= 0.8)
-                        ):
+                        # Reuse speech-onset / ASR-overlap prefetched AT-SPI + OCR + VLM resize in ~1ms
+                        # if frame_seq matches OR (under 10fps) visual frame diff < 1.2!
+                        pf_reuse = False
+                        if step_idx == 1 and pf_fresh and pf is not None and pf.get("frame"):
+                            pf_age = time.monotonic() - float(pf.get("ts", 0.0))
+                            if fseq == pf.get("fseq") or pf_age <= 0.8:
+                                pf_reuse = True
+                            elif pf_age <= 3.2 and pf.get("before_sig"):
+                                cur_sig = await asyncio.to_thread(_frame_signature, frame)
+                                if _frame_diff_score(pf.get("before_sig"), cur_sig) < 1.2:
+                                    pf_reuse = True
+                        if pf_reuse and pf is not None:
                             atspi_ctrls = pf.get("atspi_ctrls") or []
                             ocr_items = pf.get("ocr_items") or []
                             vlm_resized = pf.get("vlm_resized")
@@ -1360,6 +1556,25 @@ class AgentOrchestrator:
                             logger.info("Local LLM slots saturated; hybrid auto-failing over to OpenAI")
                             effective_mode = "openai"
 
+                streamed_thought_sent = False
+
+                async def _on_stream_thought(th_txt: str) -> None:
+                    nonlocal streamed_thought_sent
+                    if not streamed_thought_sent and th_txt:
+                        streamed_thought_sent = True
+                        await emit(
+                            {
+                                "type": "step",
+                                "task_id": task_id,
+                                "step": step_idx,
+                                "brain": effective_mode,
+                                "action": "thinking",
+                                "thought": th_txt,
+                                "detail": th_txt,
+                                "status": "thinking",
+                            }
+                        )
+
                 if effective_mode == "openai":
                     raw_out, last_brain = await _call_openai_compat(
                         base_url=config.openai_base_url,
@@ -1370,6 +1585,7 @@ class AgentOrchestrator:
                         use_proxy=True,
                         label=f"云端 {config.openai_model}",
                         pre_resized_jpeg=vlm_resized,
+                        on_thought=_on_stream_thought,
                     )
                 elif effective_mode == "gemini":
                     raw_out, last_brain = await _call_gemini(call_messages, screenshot_jpeg=vlm_resized or jpeg_bytes)
@@ -1394,6 +1610,7 @@ class AgentOrchestrator:
                         screenshot_jpeg=jpeg_bytes,
                         pre_resized_jpeg=vlm_resized,
                         thinking_budget=thinking_budget,
+                        on_thought=_on_stream_thought,
                     )
 
                 plan = _extract_json(raw_out)

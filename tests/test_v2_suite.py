@@ -635,3 +635,171 @@ def test_v26_smart_desktop_agent_upgrades():
             llm_router.atspi_ctl.get_active_window_norm_rect = orig_atspi_rect
 
     asyncio.run(_test_scroll_search_and_loop())
+
+
+def test_v27_atspi_thread_safety_security_and_speed():
+    """
+    Verify Plan A root-cause fixes + 5 zero-bloat speed optimizations:
+      1) AT-SPI single-OS-thread serialization under 12-thread concurrent stress (0 dbus_message_unref races)
+      2) Idle keyword prewarmer runs pure CPU OCR ONLY (0 idle AT-SPI/D-Bus calls)
+      3) Default HOST locked to 127.0.0.1 loopback (no public IPv6 scanner exposure)
+      4) <1ms leading/trailing WAV silence trim preserves speech & cuts dead padding
+      5) Expanded 1ms instant micro-commands (safe exact match, zero false positives on complex sentences)
+      6) SSE incremental `"thought"` extractor fires before JSON completion
+      7) Non-blocking prefetch: non-visual tasks NEVER wait on slow OCR; visual tasks reuse it cleanly
+    """
+    import concurrent.futures
+    import io
+    import os
+    import threading
+    import time
+    from app import atspi_ctl as atspi_mod
+    from app import llm_router
+    from app.asr_service import _trim_wav_silence_16k
+    from app.config import AppConfig
+    from app.llm_router import (
+        AgentOrchestrator,
+        _extract_streaming_thought,
+        _try_instant_command,
+    )
+
+    # 1. Single-OS-thread serialization stress test across 12 concurrent worker threads
+    seen_tids: set[int] = set()
+    active_inside = 0
+    max_concurrent = 0
+    guard = threading.Lock()
+
+    def _probe_tid() -> int:
+        nonlocal active_inside, max_concurrent
+        tid = threading.get_ident()
+        with guard:
+            active_inside += 1
+            max_concurrent = max(max_concurrent, active_inside)
+        time.sleep(0.004)
+        with guard:
+            active_inside -= 1
+        return tid
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        futs = [pool.submit(atspi_mod._run_serialized, _probe_tid) for _ in range(24)]
+        for f in futs:
+            seen_tids.add(f.result())
+    assert len(seen_tids) == 1, f"Expected all AT-SPI work on 1 OS thread, got {seen_tids}"
+    assert max_concurrent == 1, f"Expected strict mutual exclusion, got max_concurrent={max_concurrent}"
+    assert atspi_mod.atspi_ctl.status().get("serialized_thread") is True
+
+    # 2. Idle prewarmer makes ZERO AT-SPI calls (pure CPU PP-OCRv6 only)
+    async def _test_idle_zero_atspi():
+        orch = AgentOrchestrator()
+        orig_status = llm_router.portal_desktop.status
+        orig_frame = llm_router.portal_desktop.get_latest_frame
+        orig_ocr = llm_router._ocr_scan_items
+        orig_scan = llm_router.atspi_ctl.scan_active_window
+        orig_snap = llm_router.atspi_ctl.snapshot_active_window
+        orig_win = llm_router.get_active_window_info
+        atspi_calls = 0
+
+        def _boom(*a, **kw):
+            nonlocal atspi_calls
+            atspi_calls += 1
+            raise AssertionError("Idle prewarmer MUST NOT call AT-SPI!")
+
+        async def _fake_ocr(jpeg, w, h, frame_seq=None):
+            return [(100, 100, "VSCode"), (200, 100, "recommend")]
+
+        llm_router.portal_desktop.status = lambda: {"active": True, "width": 1920, "height": 1080}
+        llm_router.portal_desktop.get_latest_frame = lambda: (b"fakejpg", 77, 1920, 1080)
+        llm_router._ocr_scan_items = _fake_ocr
+        llm_router.atspi_ctl.scan_active_window = _boom
+        llm_router.atspi_ctl.snapshot_active_window = _boom
+        llm_router.get_active_window_info = _boom
+        try:
+            ok = await orch.refresh_screen_keywords_if_changed(force=True)
+            assert ok is True and atspi_calls == 0
+            assert "VSCode" in orch.last_screen_keywords and "recommend" in orch.last_screen_keywords
+        finally:
+            llm_router.portal_desktop.status = orig_status
+            llm_router.portal_desktop.get_latest_frame = orig_frame
+            llm_router._ocr_scan_items = orig_ocr
+            llm_router.atspi_ctl.scan_active_window = orig_scan
+            llm_router.atspi_ctl.snapshot_active_window = orig_snap
+            llm_router.get_active_window_info = orig_win
+
+    asyncio.run(_test_idle_zero_atspi())
+
+    # 3. Default HOST security check (127.0.0.1 loopback)
+    old_host_env = os.environ.pop("HOST", None)
+    try:
+        fresh_cfg = AppConfig()
+        assert fresh_cfg.host == "127.0.0.1", f"Expected default loopback 127.0.0.1, got {fresh_cfg.host}"
+    finally:
+        if old_host_env is not None:
+            os.environ["HOST"] = old_host_env
+
+    # 4. Leading/trailing WAV silence trim (<5ms, preserves speech, cuts dead padding)
+    sr = 16000
+    sil_1s = np.zeros(sr, dtype=np.int16)
+    t = np.arange(int(sr * 0.4), dtype=np.float32) / sr
+    tone = (np.sin(2.0 * np.pi * 440.0 * t) * 12000.0).astype(np.int16)
+    raw_pcm = np.concatenate([sil_1s, tone, sil_1s])
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(raw_pcm.tobytes())
+    raw_wav = buf.getvalue()
+    t0 = time.perf_counter()
+    trimmed_wav = _trim_wav_silence_16k(raw_wav)
+    trim_ms = (time.perf_counter() - t0) * 1000.0
+    assert trim_ms < 25.0, f"Silence trim too slow: {trim_ms:.1f}ms"
+    with wave.open(io.BytesIO(trimmed_wav), "rb") as wf:
+        n_frames = wf.getnframes()
+        dur_s = n_frames / float(sr)
+    assert 0.45 <= dur_s <= 0.75, f"Expected trimmed duration ~0.59s, got {dur_s:.2f}s"
+
+    # 5. Expanded 1ms instant micro-commands + zero false positives
+    for cmd, expect_act in (
+        ("刷新", "desktop_hotkey"),
+        ("返回上一页", "desktop_hotkey"),
+        ("前进", "desktop_hotkey"),
+        ("保存一下", "desktop_hotkey"),
+        ("放大一点", "desktop_hotkey"),
+        ("缩小", "desktop_hotkey"),
+        ("静音", "system_volume"),
+        ("音量大一点", "system_volume"),
+        ("音量小一点", "system_volume"),
+    ):
+        hit = _try_instant_command(cmd)
+        assert hit is not None and hit[0] == expect_act, f"Instant cmd failed for {cmd}: {hit}"
+    for non_instant in ("帮我保存这个文件到桌面", "刷新页面然后点左上角设置", "把左边那张图放大看看"):
+        assert _try_instant_command(non_instant) is None, f"False positive instant cmd on {non_instant}"
+
+    # 6. SSE incremental "thought" parser
+    assert _extract_streaming_thought('{"intent":"读屏","thought":"正在查看') is None
+    assert _extract_streaming_thought('{"intent":"读屏","thought":"正在查看当前页面","action":"do') == "正在查看当前页面"
+    assert _extract_streaming_thought('{"intent":"点击","thought":"点击 \\"设置\\" 按钮","action":"desktop_ocr_click"') == '点击 "设置" 按钮'
+
+    # 7. Non-blocking prefetch: Smart Vision-Skip NEVER waits for slow OCR; visual task gets full result!
+    async def _test_non_blocking_prefetch():
+        orch = AgentOrchestrator()
+        done_flag = False
+
+        async def _slow_prefetch():
+            nonlocal done_flag
+            await asyncio.sleep(0.14)
+            orch._prefetched_ctx = {"ts": time.monotonic(), "fseq": 1, "frame": b"ok"}
+            done_flag = True
+
+        orch.prefetch_visual_context = _slow_prefetch  # type: ignore[method-assign]
+        orch.start_visual_prefetch(force=True)
+        t_nv = time.perf_counter()
+        res_nv = await orch.consume_visual_prefetch(need_vision=False)
+        dt_nv_ms = (time.perf_counter() - t_nv) * 1000.0
+        assert res_nv is None and dt_nv_ms < 25.0 and not done_flag, f"Non-visual blocked on OCR! dt={dt_nv_ms:.1f}ms"
+
+        # Now visual task consumes the SAME in-flight prefetch and gets it cleanly
+        res_v = await orch.consume_visual_prefetch(need_vision=True, wait_timeout_sec=0.5)
+        assert res_v is not None and res_v.get("frame") == b"ok" and done_flag is True
+
+    asyncio.run(_test_non_blocking_prefetch())

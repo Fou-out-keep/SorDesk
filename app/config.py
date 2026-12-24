@@ -42,7 +42,9 @@ class AppConfig:
         def get(key: str, default: str = "") -> str:
             return os.environ.get(key, env_file.get(key, default))
 
-        self.host: str = get("HOST", "0.0.0.0")
+        # Default to loopback 127.0.0.1 for security (RustDesk host forwards encrypted __RDAI__ locally;
+        # avoids exposing :8770 to public IPv6/LAN scanners). Override HOST=0.0.0.0 only if intentionally needed.
+        self.host: str = get("HOST", "127.0.0.1")
         self.port: int = int(get("PORT", "8770"))
 
         # 1. Primary Vision-Language Brain (OpenAI-compatible URL + Key + Model)

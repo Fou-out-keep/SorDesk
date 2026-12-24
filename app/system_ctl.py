@@ -111,43 +111,15 @@ def list_running_gui_apps() -> list[str]:
 
 def get_active_window_info() -> dict[str, str]:
     """
-    Lightweight (~15ms) Wayland-native active/focused window detector via GNOME AT-SPI.
-    Returns {'app': ..., 'title': ..., 'summary': ...}; never raises if AT-SPI is unavailable.
+    Thread-safe Wayland-native active/focused window detector via serialized GNOME AT-SPI.
+    Delegates to `atspi_ctl` so libatspi/libdbus is NEVER accessed from multiple threads.
     """
     try:
-        import gi
+        from .atspi_ctl import atspi_ctl
 
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-
-        desktop = Atspi.get_desktop(0)
-        if not desktop:
-            return {"app": "", "title": "", "summary": ""}
-        active_windows: list[tuple[str, str]] = []
-        n_apps = min(desktop.get_child_count(), 64)
-        for i in range(n_apps):
-            app = desktop.get_child_at_index(i)
-            if not app:
-                continue
-            app_name = (app.get_name() or "").strip()
-            if app_name.lower() in ("gnome-shell", "token-monitor", "xdg-desktop-portal-gnome"):
-                continue
-            n_wins = min(app.get_child_count(), 16)
-            for j in range(n_wins):
-                win = app.get_child_at_index(j)
-                if not win:
-                    continue
-                st = win.get_state_set()
-                if st and st.contains(Atspi.StateType.ACTIVE):
-                    win_title = (win.get_name() or "").strip()
-                    active_windows.append((app_name, win_title))
-        if active_windows:
-            app_name, win_title = active_windows[0]
-            summary = f"{app_name} | {win_title[:80]}" if win_title else app_name
-            return {"app": app_name, "title": win_title[:120], "summary": summary}
+        return atspi_ctl.get_active_window_info()
     except Exception:
-        pass
-    return {"app": "", "title": "", "summary": ""}
+        return {"app": "", "title": "", "summary": ""}
 
 
 _MESSAGING_WINDOW_RE = re.compile(

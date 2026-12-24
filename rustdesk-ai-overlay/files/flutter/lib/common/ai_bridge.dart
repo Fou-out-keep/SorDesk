@@ -592,7 +592,7 @@ class AiBridge {
     });
     isSending.value = false;
     isRunning.value = true;
-    statusHint.value = 'Qwen3-ASR 识别中...';
+    statusHint.value = '语音识别中...';
   }
 
   Future<void> speak(String text) async {
@@ -713,9 +713,7 @@ class AiBridge {
       return;
     }
     if (type == 'turn_end') {
-      statusHint.value = duplexMode.value == 'duplex'
-          ? 'Omni 理解中...'
-          : 'Qwen3-ASR 1.7B 识别中...';
+      statusHint.value = '语音识别中...';
       return;
     }
     if (type == 'task_done') {
