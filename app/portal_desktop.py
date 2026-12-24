@@ -1013,16 +1013,73 @@ class PortalDesktopController:
             GLib.Variant("(oa{sv}iu)", (self.session_handle, {}, int(code), int(state))),
         )
 
-    def click_norm(self, nx: float, ny: float, button: str = "left", double: bool = False) -> tuple[float, float]:
+    def click_norm(
+        self,
+        nx: float,
+        ny: float,
+        button: str = "left",
+        double: bool = False,
+        clicks: int | None = None,
+    ) -> tuple[float, float]:
         x, y = self.move_mouse_norm(nx, ny)
         time.sleep(0.015)
-        times = 2 if double else 1
+        times = max(1, min(3, int(clicks))) if clicks is not None else (2 if double else 1)
         for i in range(times):
             self.mouse_button(button, True)
             time.sleep(0.025)
             self.mouse_button(button, False)
-            if i == 0 and double:
-                time.sleep(0.06)
+            if i < times - 1:
+                time.sleep(0.055)
+        return x, y
+
+    def hover_norm(self, nx: float, ny: float) -> tuple[float, float]:
+        """Move pointer to normalized (nx, ny) without clicking (reveals hover menus/tooltips)."""
+        return self.move_mouse_norm(nx, ny)
+
+    def drag_norm(
+        self,
+        nx1: float,
+        ny1: float,
+        nx2: float,
+        ny2: float,
+        button: str = "left",
+        duration: float = 0.25,
+        steps: int = 12,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """
+        Smooth pointer drag from (nx1, ny1) to (nx2, ny2) with guaranteed button release
+        inside `finally` so the mouse can NEVER get stuck held down on error.
+        """
+        sx, sy = self.move_mouse_norm(nx1, ny1)
+        time.sleep(0.03)
+        n_steps = max(4, min(30, int(steps)))
+        step_dt = max(0.008, min(0.04, float(duration) / float(n_steps)))
+        ex, ey = sx, sy
+        pressed = False
+        try:
+            self.mouse_button(button, True)
+            pressed = True
+            time.sleep(0.025)
+            for i in range(1, n_steps + 1):
+                t = i / float(n_steps)
+                cx = nx1 + (nx2 - nx1) * t
+                cy = ny1 + (ny2 - ny1) * t
+                ex, ey = self.move_mouse_norm(cx, cy)
+                time.sleep(step_dt)
+            time.sleep(0.025)
+        finally:
+            if pressed:
+                try:
+                    self.mouse_button(button, False)
+                except Exception:
+                    pass
+        return (sx, sy), (ex, ey)
+
+    def scroll_at_norm(self, nx: float, ny: float, dx: float = 0.0, dy: float = 0.0) -> tuple[float, float]:
+        """Move pointer to target pane (nx, ny) before scrolling so multi-pane apps always scroll the right pane."""
+        x, y = self.move_mouse_norm(nx, ny)
+        time.sleep(0.025)
+        self.scroll(dx=dx, dy=dy)
         return x, y
 
     def click_here(self, button: str = "left", double: bool = False) -> None:

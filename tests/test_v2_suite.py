@@ -435,3 +435,203 @@ def test_v25_pipeline_speed_and_accuracy():
     # 6. Smart Turn two-stage early-exit settings
     tr = StreamingTurnTracker()
     assert tr.early_pause_ms == 384 and tr.min_pause_ms == 520 and tr.recheck_interval_ms == 160
+
+
+def test_v26_smart_desktop_agent_upgrades():
+    import io
+    from PIL import Image, ImageDraw
+    from app import llm_router
+    from app.app_playbooks import detect_focus_shift_note, get_app_playbook_hint, is_modal_or_popup_window
+    from app.llm_router import (
+        AgentOrchestrator,
+        _annotate_som_badges,
+        _choose_thinking_budget,
+        _find_duplicate_ocr_candidates,
+        _frame_diff_score,
+        _frame_signature,
+        _has_direct_target_hit,
+        _local_patch_signature,
+    )
+    from app.portal_desktop import PortalDesktopController
+
+    # 1. Dynamic App Playbooks (2-line per-app hints, 0 prompt bloat) + popup hijack detector
+    assert "Ctrl+P" in get_app_playbook_hint({"app": "code", "title": "recommend - Visual Studio Code"})
+    assert "Ctrl+F" in get_app_playbook_hint({"app": "wechat", "title": "微信"})
+    assert "CDP" in get_app_playbook_hint({"app": "google-chrome", "title": "GitHub"})
+    assert get_app_playbook_hint({"app": "unknown_xyz", "title": "foo"}) == ""
+    assert is_modal_or_popup_window({"app": "polkit", "title": "身份验证需要密码"}) is True
+    changed, note = detect_focus_shift_note(
+        {"app": "code", "title": "main.py", "summary": "code — main.py"},
+        {"app": "gnome-shell", "title": "软件更新确认", "summary": "gnome-shell — 软件更新确认"},
+        "desktop_ocr_click",
+    )
+    assert changed is True and "焦点突变/弹窗提示" in note, note
+
+    # 2. Localized 160x120 click-patch diff catches tiny 36x36 checkbox toggle missed by whole-screen diff!
+    img_before = Image.new("RGB", (1920, 1080), (24, 26, 32))
+    img_after = img_before.copy()
+    ImageDraw.Draw(img_after).rectangle((942, 522, 978, 558), fill=(0, 180, 255))
+    b1, b2 = io.BytesIO(), io.BytesIO()
+    img_before.save(b1, format="JPEG", quality=82)
+    img_after.save(b2, format="JPEG", quality=82)
+    j1, j2 = b1.getvalue(), b2.getvalue()
+    whole_d = _frame_diff_score(_frame_signature(j1), _frame_signature(j2))
+    local_d = _frame_diff_score(_local_patch_signature(j1, 0.5, 0.5), _local_patch_signature(j2, 0.5, 0.5))
+    assert whole_d < 1.5 and local_d >= 3.5, f"Expected tiny toggle caught by local patch: whole={whole_d}, local={local_d}"
+
+    # 3. On-Demand Set-of-Mark (#1 #2) duplicate-button disambiguation + direct-hit thinking drop
+    ocr_dups = [(200, 300, "删除"), (200, 500, "删除"), (800, 100, "设置")]
+    dups_hit = _find_duplicate_ocr_candidates(ocr_dups, "点击下面那个删除按钮")
+    assert len(dups_hit) == 2 and dups_hit[0][0] == 1 and dups_hit[1][0] == 2, dups_hit
+    assert _find_duplicate_ocr_candidates(ocr_dups, "点击设置") == []
+    annotated = _annotate_som_badges(j1, dups_hit)
+    assert annotated and annotated != j1 and len(annotated) > 1000
+
+    assert _has_direct_target_hit("点一下设置", [], ocr_dups, has_duplicates=False) is True
+    assert _has_direct_target_hit("点一下删除", [], ocr_dups, has_duplicates=True) is False
+    assert _choose_thinking_budget("点一下设置", 1, True, False, "", direct_target_hit=True) == 0
+    assert _choose_thinking_budget("点一下打开", 1, True, False, "", direct_target_hit=False) == 64
+    assert _choose_thinking_budget("点一下删除", 1, True, False, "", direct_target_hit=False) == 128
+
+    # 4. Portal drag_norm guarantees button release in `finally` even on mid-drag error!
+    ctrl = PortalDesktopController.__new__(PortalDesktopController)
+    btn_events: list[tuple[str, bool]] = []
+    move_calls = 0
+
+    def fake_move(nx, ny):
+        nonlocal move_calls
+        move_calls += 1
+        if move_calls == 4:
+            raise RuntimeError("simulated dbus error mid-drag")
+        return nx * 1920, ny * 1080
+
+    ctrl.move_mouse_norm = fake_move  # type: ignore[method-assign]
+    ctrl.mouse_button = lambda btn, pressed: btn_events.append((btn, pressed))  # type: ignore[method-assign]
+    try:
+        ctrl.drag_norm(0.2, 0.5, 0.8, 0.5, duration=0.05, steps=6)
+        assert False, "Expected simulated drag error"
+    except RuntimeError:
+        pass
+    assert btn_events == [("left", True), ("left", False)], f"Mouse button stuck held down! events={btn_events}"
+
+    # 5. Chunked KV-cache-friendly session_memory eviction
+    orch_mem = AgentOrchestrator()
+    for i in range(12):
+        orch_mem._record_memory(f"u{i}", f"a{i}", [])
+    assert len(orch_mem.session_memory) == 24 and orch_mem.session_memory[0]["content"] == "u0"
+    orch_mem._record_memory("u12", "a12", [])
+    assert len(orch_mem.session_memory) == 16 and orch_mem.session_memory[0]["content"] == "u5"
+
+    # 6. Local 0-LLM desktop_scroll_find (finds target on 3rd scroll & stops early at bottom)
+    #    + app_search safety guard + fixed smart repeat_count loop-breaker!
+    async def _test_scroll_search_and_loop():
+        orch = AgentOrchestrator()
+        orig_status = llm_router.portal_desktop.status
+        orig_frame = llm_router.portal_desktop.get_latest_frame
+        orig_scroll_at = llm_router.portal_desktop.scroll_at_norm
+        orig_click = llm_router.portal_desktop.click_norm
+        orig_combo = llm_router.portal_desktop.press_combo
+        orig_type = llm_router.portal_desktop.type_text
+        orig_ocr = llm_router._ocr_scan_items
+        orig_atspi_find = llm_router.atspi_ctl.find_control
+        orig_atspi_rect = llm_router.atspi_ctl.get_active_window_norm_rect
+
+        # Make 4 distinct JPEG frames simulating scrolling down a long list
+        frames = []
+        for idx in range(4):
+            im = Image.new("RGB", (640, 360), (20 + idx * 45, 30 + idx * 35, 40 + idx * 25))
+            bb = io.BytesIO()
+            im.save(bb, format="JPEG", quality=75)
+            frames.append(bb.getvalue())
+
+        scroll_idx = 0
+        clicked_pts = []
+        typed_strs = []
+
+        def fake_frame():
+            return frames[min(scroll_idx, len(frames) - 1)], scroll_idx + 1, 1920, 1080
+
+        def fake_scroll_at(nx, ny, dx=0.0, dy=0.0):
+            nonlocal scroll_idx
+            scroll_idx += 1
+            return nx * 1920, ny * 1080
+
+        async def fake_ocr(jpeg, w, h, frame_seq=None):
+            if scroll_idx == 2:
+                return [(400, 600, "高级代理设置")]
+            return [(400, 200, f"普通条目{scroll_idx}")]
+
+        llm_router.portal_desktop.status = lambda: {"active": True, "width": 1920, "height": 1080}
+        llm_router.portal_desktop.get_latest_frame = fake_frame
+        llm_router.portal_desktop.scroll_at_norm = fake_scroll_at
+        llm_router.portal_desktop.click_norm = lambda nx, ny, **kw: (clicked_pts.append((nx, ny)), (nx * 1920, ny * 1080))[1]
+        llm_router.portal_desktop.press_combo = lambda keys: None
+        llm_router.portal_desktop.type_text = lambda s: typed_strs.append(s)
+        llm_router._ocr_scan_items = fake_ocr
+        llm_router.atspi_ctl.find_control = lambda *a, **kw: None
+        llm_router.atspi_ctl.get_active_window_norm_rect = lambda *a, **kw: (0.1, 0.1, 0.9, 0.9)
+
+        try:
+            # 6a) desktop_scroll_find finds target after 2 scrolls and clicks it with 0 extra LLM calls
+            res_hit = await orch._execute_action(
+                "t_sf",
+                {"action": "desktop_scroll_find", "text": "高级代理设置", "max_scrolls": 5, "click": True},
+                lambda e: asyncio.sleep(0),
+            )
+            assert res_hit["found"] is True and res_hit["scrolls_used"] == 2 and res_hit["clicked"] is True, res_hit
+            assert len(clicked_pts) == 1
+
+            # 6b) desktop_scroll_find stops early at bottom (2 unchanged frames)
+            scroll_idx = 3  # stuck at last frame
+            res_edge = await orch._execute_action(
+                "t_sf2",
+                {"action": "desktop_scroll_find", "text": "不存在的条目", "max_scrolls": 5, "click": False},
+                lambda e: asyncio.sleep(0),
+            )
+            assert res_edge["found"] is False and res_edge.get("reached_edge") is True and res_edge["scrolls_used"] == 2, res_edge
+
+            # 6c) app_search refuses to blindly type when Ctrl+F didn't change the screen!
+            typed_strs.clear()
+            res_srch = await orch._execute_action(
+                "t_srch",
+                {"action": "app_search", "query": "hello"},
+                lambda e: asyncio.sleep(0),
+            )
+            assert res_srch["ok"] is False and res_srch.get("opened") is False and len(typed_strs) == 0, res_srch
+
+            # 6d) Smart loop-breaker: 3 consecutive scrolls WITH screen change must NOT be killed early!
+            orig_local = llm_router._call_local_llm
+            orig_wait = llm_router._wait_for_gui_settle
+            step_calls = 0
+
+            async def fake_llm_3scrolls(*a, **kw):
+                nonlocal step_calls
+                step_calls += 1
+                if step_calls <= 3:
+                    return '{"intent":"翻页","thought":"向下滚动","action":"desktop_scroll","x":500,"y":500,"dy":5}', "mock"
+                return '{"intent":"完成","thought":"完成","action":"done","reply":"翻页完成"}', "mock"
+
+            async def fake_wait_changed(*a, **kw):
+                return 12.0, 0.0
+
+            llm_router._call_local_llm = fake_llm_3scrolls
+            llm_router._wait_for_gui_settle = fake_wait_changed
+            scroll_idx = 0
+            try:
+                rec = await orch.run_instruction("帮我往下翻三页看看下面内容", "local", lambda e: asyncio.sleep(0), include_screen=True)
+                assert step_calls == 4 and rec["reply"] == "翻页完成", f"Loop-breaker falsely killed scrolling: calls={step_calls} rec={rec}"
+            finally:
+                llm_router._call_local_llm = orig_local
+                llm_router._wait_for_gui_settle = orig_wait
+        finally:
+            llm_router.portal_desktop.status = orig_status
+            llm_router.portal_desktop.get_latest_frame = orig_frame
+            llm_router.portal_desktop.scroll_at_norm = orig_scroll_at
+            llm_router.portal_desktop.click_norm = orig_click
+            llm_router.portal_desktop.press_combo = orig_combo
+            llm_router.portal_desktop.type_text = orig_type
+            llm_router._ocr_scan_items = orig_ocr
+            llm_router.atspi_ctl.find_control = orig_atspi_find
+            llm_router.atspi_ctl.get_active_window_norm_rect = orig_atspi_rect
+
+    asyncio.run(_test_scroll_search_and_loop())

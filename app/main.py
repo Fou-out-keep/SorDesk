@@ -443,13 +443,26 @@ async def upload_voice(
     recent_ctx = orchestrator.recent_context_summary(max_turns=5)
     screen_kw = await orchestrator.get_live_screen_keywords()
     try:
-        tr = await asr_service.transcribe_bytes_async(
-            data,
-            suffix,
-            recent_ctx,
-            screen_kw,
-            False,
-        )
+        # Parallel ASR + desktop visual/env prefetch (~210ms overlap -> 0ms Step-1 preflight!)
+        if auto_run:
+            tr, _ = await asyncio.gather(
+                asr_service.transcribe_bytes_async(
+                    data,
+                    suffix,
+                    recent_ctx,
+                    screen_kw,
+                    False,
+                ),
+                orchestrator.prefetch_visual_context(),
+            )
+        else:
+            tr = await asr_service.transcribe_bytes_async(
+                data,
+                suffix,
+                recent_ctx,
+                screen_kw,
+                False,
+            )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -569,13 +582,16 @@ async def ws_voice_stream(ws: WebSocket):
         jpeg, _, _, _ = portal_desktop.get_latest_frame()
         live_kw = await orchestrator.get_live_screen_keywords()
         recent_ctx = orchestrator.recent_context_summary(max_turns=5)
-        decision = await omni_front_brain.process_turn(
-            audio_f32,
-            screenshot_jpeg=jpeg,
-            screen_keywords=live_kw,
-            recent_context=recent_ctx,
-            mode=stream_mode,
-            cancel_event=turn_cancel,
+        decision, _ = await asyncio.gather(
+            omni_front_brain.process_turn(
+                audio_f32,
+                screenshot_jpeg=jpeg,
+                screen_keywords=live_kw,
+                recent_context=recent_ctx,
+                mode=stream_mode,
+                cancel_event=turn_cancel,
+            ),
+            orchestrator.prefetch_visual_context(),
         )
         kind = decision.get("kind", "empty")
         transcript = str(decision.get("transcript") or decision.get("task_instruction") or "").strip()
