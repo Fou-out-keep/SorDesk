@@ -19,7 +19,7 @@ _APP_PLAYBOOKS: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("chrome", "chromium", "google-chrome", "brave", "edge", "firefox"),
-        "浏览器捷径：已连 CDP 时优先 browser_* 工具（自动把屏外元素滚入视野）；无 CDP 时用 app_search(Ctrl+F) 搜页内文字，Ctrl+L 输网址，长页面用 desktop_scroll_find。",
+        "浏览器捷径：已连 CDP 时优先 browser_* 工具；无 CDP 时用 app_search(Ctrl+F) 搜页内文字，Ctrl+L 输网址，长页面用 desktop_scroll_find；视频快进/退回/跳转指定分钟秒数一律用 desktop_video_seek（自动读进度并校准，严禁盲点进度条！）。",
     ),
     (
         ("nautilus", "files", "nemo", "dolphin", "thunar", "文件"),

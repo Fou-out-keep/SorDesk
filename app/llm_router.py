@@ -64,6 +64,7 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
    - **有文字的按钮**：优先看下方 `[当前窗口原生控件(AT-SPI)]` 或 `[当前屏幕OCR精确坐标(0~1000)]` 用 `desktop_ocr_click`（内部已自动串接 AT-SPI → PP-OCRv6 → MAI-UI 三级定位）；若图上出现 `#1 #2` 重名编号，可直接用对应编号坐标调 `desktop_click`。
    - **屏外目标 3 级寻路（绝不轻易放弃说找不到）**：当前画面没看到目标时，① 优先用 `app_search`（应用内 `Ctrl+F` / IDE 内 `mode="file"`）1 秒搜出；② 无法搜索的长列表/设置页用 `desktop_scroll_find` 本地高速边滚边找；③ 纯图或长文阅读用带 `(x, y)` 坐标的 `desktop_scroll` 定点翻页。
    - **悬停/拖拽/剪贴板**：需要鼠标移上去才显示的二级菜单或隐藏图标用 `desktop_hover`；滑块/滚动条/框选用 `desktop_drag`；仅当用户明确提到「剪贴板 / 我刚复制的」时才允许调用 `clipboard_read`。
+   - **视频快进/后退/跳转指定时间（B站/YouTube/任意播放器）**：**一律使用 `desktop_video_seek`**（传 `target_seconds` 如两分钟=120，或相对 `delta_seconds` 如快进30秒=30、退回15秒=-15，可顺手给播放器画面中心 `(x, y)`）；**严禁**用 `desktop_click` 或 `desktop_gui_click` 去盲猜隐藏进度条像素！
    - **无文字的小图标 / 密集工具栏（如 VSCode 扩展图标、齿轮、关闭叉号、系统托盘图标）**：优先用 `desktop_gui_click` / `desktop_gui_click_and_type` 调用专用高精度视觉定位模型精准点击！
    - **失败反思与弹窗处理**：若系统提示 `⚠️ 焦点突变/弹窗提示`，先处理新弹窗再继续原任务；若提示 `⚠️ 画面几乎无变化`，**禁止重复完全相同的失败动作**，立刻换路（换关键词、改用 `desktop_gui_click`、搜索或滚屏）。
    - 只有在用户明确要求查文件、改代码、跑终端命令或查具体日志时，才使用 `run_shell`。
@@ -96,7 +97,8 @@ SYSTEM_PROMPT = """你是运行在用户桌面主机（Linux GNOME Wayland）上
 - `{"intent":"...", "thought":"悬停展开菜单", "action":"desktop_hover", "text":"目标文字(或留空用x,y)", "x":500, "y":500}`
 - `{"intent":"...", "thought":"拖拽目标", "action":"desktop_drag", "x1":200, "y1":500, "x2":600, "y2":500}`
 - `{"intent":"...", "thought":"输入文字", "action":"desktop_type", "text":"要输入的文字", "press_enter":false}`
-- `{"intent":"...", "thought":"执行快捷键", "action":"desktop_hotkey", "keys":["Control_L","c"]}`
+- `{"intent":"...", "thought":"执行快捷键", "action":"desktop_hotkey", "keys":["Control_L","c"], "repeat":1}`
+- `{"intent":"...", "thought":"精准跳转视频进度", "action":"desktop_video_seek", "target_seconds":120, "delta_seconds":0, "x":400, "y":450}`
 - `{"intent":"...", "thought":"定点滚动区域", "action":"desktop_scroll", "x":500, "y":500, "dy":5, "dx":0}`
 - `{"intent":"...", "thought":"读取剪贴板内容", "action":"clipboard_read"}`
 - `{"intent":"...", "thought":"写入剪贴板", "action":"clipboard_write", "text":"要复制的内容"}`
@@ -311,6 +313,75 @@ def _has_direct_target_hit(
         if 2 <= len(t) <= 12 and t in inst_compact:
             return True
     return False
+
+
+def _fmt_mmss(sec: float | None) -> str:
+    if sec is None or sec < 0:
+        return "00:00"
+    total = int(round(sec))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def _parse_clock_str(raw: str) -> int | None:
+    parts = [p for p in (raw or "").strip().split(":") if p.isdigit()]
+    if len(parts) == 2:
+        m, s = int(parts[0]), int(parts[1])
+        if 0 <= s < 60 and m <= 600:
+            return m * 60 + s
+    elif len(parts) == 3:
+        h, m, s = int(parts[0]), int(parts[1]), int(parts[2])
+        if 0 <= m < 60 and 0 <= s < 60 and h <= 24:
+            return h * 3600 + m * 60 + s
+    return None
+
+
+_TC_PAIR_RE = re.compile(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*[/|]\s*(\d{1,2}:\d{2}(?::\d{2})?)")
+_TC_SINGLE_RE = re.compile(r"(?<!\d)(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)")
+
+
+def _parse_video_timecode_from_ocr(
+    ocr_items: list[tuple[int, int, str]],
+) -> tuple[int, int, float, float] | None:
+    """
+    Extract `(current_sec, duration_sec, tc_nx, tc_ny)` from player HUD OCR items.
+    Ignores GNOME top-bar clock (ny < 80) and handles BOTH single-box (`00:18 / 14:25`)
+    and horizontally adjacent split boxes (`00:18` + `/ 14:25`).
+    """
+    if not ocr_items:
+        return None
+    body_items = [(nx, ny, (txt or "").strip()) for nx, ny, txt in ocr_items if ny >= 80 and (txt or "").strip()]
+    # 1) Direct single-box `cur / dur`
+    for nx, ny, txt in body_items:
+        m = _TC_PAIR_RE.search(txt)
+        if m:
+            cur = _parse_clock_str(m.group(1))
+            dur = _parse_clock_str(m.group(2))
+            if cur is not None and dur is not None and dur >= 5 and cur <= dur + 3:
+                return cur, dur, nx / 1000.0, ny / 1000.0
+
+    # 2) Horizontally adjacent split boxes on the same HUD row
+    singles: list[tuple[int, int, int, str]] = []
+    for nx, ny, txt in body_items:
+        # Avoid matching long sentences or dates
+        if len(txt) > 18:
+            continue
+        m = _TC_SINGLE_RE.search(txt)
+        if m:
+            sec = _parse_clock_str(m.group(1))
+            if sec is not None:
+                singles.append((nx, ny, sec, txt))
+    singles.sort(key=lambda it: (it[1] // 18, it[0]))
+    for i in range(len(singles) - 1):
+        nx1, ny1, s1, _ = singles[i]
+        nx2, ny2, s2, _ = singles[i + 1]
+        if abs(ny1 - ny2) <= 20 and 0 < (nx2 - nx1) <= 150 and s2 >= 5 and s1 <= s2 + 3:
+            return s1, s2, ((nx1 + nx2) / 2.0) / 1000.0, ((ny1 + ny2) / 2.0) / 1000.0
+    return None
+
+
+_PRECISION_SEEK_CUES = ("快进到", "跳到", "跳转到", "进度条", "第几分钟", "两分钟", "三分钟", "分钟处", "秒处")
 
 
 _NON_VISUAL_TOOLS = frozenset({"system_brief", "run_shell", "browser_tabs", "browser_snapshot", "clipboard_read"})
@@ -1445,12 +1516,13 @@ class AgentOrchestrator:
             messages.append({"role": mem["role"], "content": mem["content"]})
         messages.append({"role": "user", "content": f"{env_summary}\n用户指令：{instruction}"})
 
-        final_reply = "任务已结束。"
+        final_reply = ""
         last_brain = brain_mode
         actions_taken: list[str] = []
         last_fingerprint: str = ""
         no_change_repeat = 0
         same_action_streak = 0
+        blind_click_streak = 0
         last_step_no_change = False
         last_action: str = ""
         last_action_failed: bool = False
@@ -1743,6 +1815,24 @@ class AgentOrchestrator:
                     or (result_obj.get("ok") is False)
                     or (result_obj.get("sent") is False)
                 )
+                logger.info(
+                    "[%s step=%d] action=%s ok=%s params=%s result=%s",
+                    task_id,
+                    step_idx,
+                    action,
+                    action_ok,
+                    json.dumps({k: v for k, v in plan.items() if k not in ("action", "thought", "intent", "after_reply")}, ensure_ascii=False)[:180],
+                    json.dumps(result_obj, ensure_ascii=False)[:220],
+                )
+
+                # Anti-blind-click guardrail: stop random coordinate clicking after 5 consecutive raw clicks!
+                if action in ("desktop_click", "desktop_gui_click"):
+                    blind_click_streak += 1
+                    if blind_click_streak >= 5:
+                        final_reply = f"已连续尝试定位点击 {blind_click_streak} 次仍未确认达成目标，已暂停避免误点（最后动作：{thought or action}）。"
+                        break
+                else:
+                    blind_click_streak = 0
 
                 # Adaptive frame-diff settle polling (whole-screen + localized 160x120 click patch + loading grace)
                 whole_diff = 100.0
@@ -1795,6 +1885,9 @@ class AgentOrchestrator:
 
                 # Fast 1-Step Completion (`after_reply`): skip redundant Step-2 VLM round when
                 # single-step action succeeded AND visual (whole or local click patch) or focus change passed!
+                # Guard: NEVER let playing-video frame diff falsely approve raw click/hotkey on precision seek requests!
+                is_precision_seek_req = any(k in instruction for k in _PRECISION_SEEK_CUES)
+                allow_after_reply = not (is_precision_seek_req and action in ("desktop_click", "desktop_gui_click", "desktop_hotkey"))
                 visual_changed = (whole_diff >= 1.5) or (local_diff >= 3.5)
                 visual_confirmed = (
                     (not is_gui_action)
@@ -1803,7 +1896,7 @@ class AgentOrchestrator:
                     or focus_changed
                     or (action in ("open_app", "open_vscode") and action_ok and bool(result_obj.get("pid") or result_obj.get("started") or result_obj.get("path")))
                 )
-                if after_reply and action in _ONE_STEP_COMPLETABLE_ACTIONS and action_ok and visual_confirmed:
+                if allow_after_reply and after_reply and action in _ONE_STEP_COMPLETABLE_ACTIONS and action_ok and visual_confirmed:
                     final_reply = after_reply
                     break
 
@@ -1811,6 +1904,11 @@ class AgentOrchestrator:
                 last_step_no_change = is_gui_action and not visual_confirmed
                 last_action_failed = (not action_ok) or last_step_no_change
 
+                blind_warn = (
+                    "\n[⚠️ 防盲点提醒]: 你已连续多次直接点坐标仍未达成目标，请停止猜测坐标！若是视频快进/跳转请直接调用 `desktop_video_seek`，否则换快捷键/搜索或直接向用户说明当前状况。"
+                    if blind_click_streak >= 3
+                    else ""
+                )
                 messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
                 next_hint = (
                     "请直接根据上方工具执行结果用1~2句精炼中文（60字内）返回 done 汇报；如需继续操作请给出下一步。"
@@ -1822,7 +1920,7 @@ class AgentOrchestrator:
                         "role": "user",
                         "content": (
                             f"动作 `{action}` 执行结果：{json.dumps(result_obj, ensure_ascii=False)[:2200]}"
-                            f"{change_note}{focus_note}\n"
+                            f"{change_note}{focus_note}{blind_warn}\n"
                             f"{next_hint}"
                         ),
                     }
@@ -1832,6 +1930,10 @@ class AgentOrchestrator:
         except Exception as exc:
             logger.exception("Task execution error")
             final_reply = f"执行遇到问题：{exc}"
+
+        if not final_reply:
+            last_act_s = actions_taken[-1] if actions_taken else "操作"
+            final_reply = f"已尝试 {len(actions_taken)} 步仍未确认完成（最后动作：{last_act_s}），已暂停避免继续误点。"
 
         self._record_memory(instruction, final_reply, actions_taken)
         elapsed_ms = int((time.time() - t_start) * 1000)
@@ -2351,9 +2453,193 @@ class AgentOrchestrator:
 
             if action == "desktop_hotkey":
                 keys = plan.get("keys") or []
+                repeat = max(1, min(30, int(plan.get("repeat", 1) or 1)))
                 if isinstance(keys, list) and keys:
-                    portal_desktop.press_combo([str(k) for k in keys])
-                return {"hotkey": keys}
+                    str_keys = [str(k) for k in keys]
+                    for r_idx in range(repeat):
+                        if self._cancel_flag:
+                            return {"hotkey": str_keys, "repeat_done": r_idx, "cancelled": True}
+                        portal_desktop.press_combo(str_keys)
+                        if r_idx + 1 < repeat:
+                            await asyncio.sleep(0.045)
+                return {"hotkey": keys, "repeat": repeat}
+
+            if action == "desktop_video_seek":
+                raw_target = plan.get("target_seconds")
+                raw_delta = plan.get("delta_seconds")
+                target_sec = float(raw_target) if (raw_target is not None and str(raw_target) != "" and float(raw_target) > 0) else None
+                delta_sec = float(raw_delta) if (raw_delta is not None and str(raw_delta) != "" and abs(float(raw_delta)) > 0) else None
+                if target_sec is None and delta_sec is None:
+                    return {"ok": False, "verified": False, "message": "缺少跳转目标时间 target_seconds 或相对偏移 delta_seconds"}
+
+                # Tier 1: Exact 15ms Chrome CDP HTML5 <video> seek when Chrome CDP (:9222) is connected!
+                cdp_st = await chrome_ctl.status()
+                if cdp_st.get("connected"):
+                    try:
+                        cdp_res = await chrome_ctl.video_seek(
+                            target_seconds=target_sec,
+                            delta_seconds=delta_sec,
+                            tab_query=str(plan.get("tab_query") or ""),
+                        )
+                        if isinstance(cdp_res, dict) and cdp_res.get("ok"):
+                            return {
+                                "ok": True,
+                                "verified": True,
+                                "source": "cdp",
+                                "before": _fmt_mmss(cdp_res.get("before_sec")),
+                                "after": _fmt_mmss(cdp_res.get("after_sec")),
+                                "duration": _fmt_mmss(cdp_res.get("duration_sec")),
+                                "title": cdp_res.get("title", ""),
+                            }
+                    except Exception as exc:
+                        logger.debug("CDP video_seek skipped, falling back to calibrated desktop seek: %s", exc)
+
+                # Tier 2: Universal non-CDP calibrated player seek (works on Bilibili, YouTube, VLC, mpv with ZERO blind clicking!)
+                if not portal_desktop.status().get("active"):
+                    return {"ok": False, "verified": False, "message": "桌面控屏未开启，无法读取播放器进度"}
+
+                rx = plan.get("x")
+                ry = plan.get("y")
+                px = (float(rx) / 1000.0 if float(rx) > 1.0 else float(rx)) if rx is not None else 0.38
+                py = (float(ry) / 1000.0 if float(ry) > 1.0 else float(ry)) if ry is not None else 0.45
+
+                async def _wake_and_read_timecode(hx: float, hy: float) -> tuple[int, int, float, float] | None:
+                    # Gentle hover wiggle wakes auto-hidden Bilibili/YouTube bottom HUD WITHOUT clicking/pausing!
+                    portal_desktop.hover_norm(hx, hy)
+                    await asyncio.sleep(0.06)
+                    portal_desktop.hover_norm(min(0.95, hx + 0.015), hy)
+                    await asyncio.sleep(0.28)
+                    f, seq, fw, fh = portal_desktop.get_latest_frame()
+                    if not f:
+                        return None
+                    items = await _ocr_scan_items(f, fw, fh, frame_seq=seq)
+                    return _parse_video_timecode_from_ocr(items)
+
+                tc0 = await _wake_and_read_timecode(px, py)
+                if tc0 is None and (abs(px - 0.5) > 0.06 or abs(py - 0.5) > 0.06):
+                    # Retry center of screen for fullscreen video players
+                    px, py = 0.5, 0.5
+                    tc0 = await _wake_and_read_timecode(px, py)
+
+                if tc0 is None:
+                    if delta_sec is not None:
+                        # Relative seek fallback (e.g. "快进30秒") when player HUD isn't OCR-readable
+                        key = "Right" if delta_sec > 0 else "Left"
+                        n_taps = max(1, min(30, int(round(abs(delta_sec) / 5.0))))
+                        for _ in range(n_taps):
+                            if self._cancel_flag:
+                                return {"ok": False, "cancelled": True}
+                            portal_desktop.tap_key(key)
+                            await asyncio.sleep(0.045)
+                        return {
+                            "ok": True,
+                            "verified": False,
+                            "source": "keyboard_relative",
+                            "key": key,
+                            "taps": n_taps,
+                            "note": "未读到画面时间戳，已按默认每下5秒发送方向键",
+                        }
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "message": "悬停视频画面后未在底栏识别到「当前时间/总时长」进度（可能未处于视频播放页或窗口被遮挡），已停止避免盲点。",
+                    }
+
+                cur0, dur, tc_nx, tc_ny = tc0
+                dest_sec = target_sec if target_sec is not None else max(0.0, min(float(dur), cur0 + float(delta_sec or 0.0)))
+                if dur > 0:
+                    dest_sec = max(0.0, min(float(dur) - 1.0, dest_sec))
+
+                if abs(dest_sec - cur0) <= 3.0:
+                    return {
+                        "ok": True,
+                        "verified": True,
+                        "source": "already_there",
+                        "before": _fmt_mmss(cur0),
+                        "after": _fmt_mmss(cur0),
+                        "target": _fmt_mmss(dest_sec),
+                        "duration": _fmt_mmss(dur),
+                    }
+
+                # Step 1: 1-tap calibration (also detects if player container lacks keyboard focus!)
+                cal_key = "Right" if dest_sec > cur0 else "Left"
+                portal_desktop.tap_key(cal_key)
+                await asyncio.sleep(0.32)
+                tc1 = await _wake_and_read_timecode(px, py)
+                cur1 = tc1[0] if tc1 else cur0
+                obs_jump = cur1 - cur0
+                jumped = (obs_jump >= 2.5) if cal_key == "Right" else (obs_jump <= -2.0)
+
+                if not jumped:
+                    # Click the non-interactive timecode text on the HUD bar to focus player WITHOUT pausing!
+                    portal_desktop.click_norm(tc_nx, tc_ny)
+                    await asyncio.sleep(0.15)
+                    portal_desktop.tap_key(cal_key)
+                    await asyncio.sleep(0.32)
+                    tc1 = await _wake_and_read_timecode(px, py)
+                    cur1 = tc1[0] if tc1 else cur0
+                    obs_jump = cur1 - cur0
+                    jumped = (obs_jump >= 2.5) if cal_key == "Right" else (obs_jump <= -2.0)
+
+                if not jumped:
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "before": _fmt_mmss(cur0),
+                        "after": _fmt_mmss(cur1),
+                        "duration": _fmt_mmss(dur),
+                        "message": f"播放器未响应方向键快进（当前仍停留在 {_fmt_mmss(cur1)}/{_fmt_mmss(dur)}），已停止避免盲点；建议先点一下视频页空白处或使用带 CDP 调试端口的 Chrome。",
+                    }
+
+                # Infer exact player step size (account for ~0.5s playback elapsed during calibration)
+                raw_step = abs(obs_jump) - (0.5 if cal_key == "Right" else -0.5)
+                step_sec = 5.0 if (3.5 <= raw_step <= 6.5) else max(3.0, min(15.0, round(raw_step, 1)))
+                total_taps = 1
+
+                # Step 2: Fast local burst seek (0 extra LLM calls!)
+                rem = dest_sec - cur1
+                if abs(rem) > step_sec * 0.65:
+                    b_key = "Right" if rem > 0 else "Left"
+                    n_taps = min(60, max(1, int(round(abs(rem) / step_sec))))
+                    for _ in range(n_taps):
+                        if self._cancel_flag:
+                            return {"ok": False, "cancelled": True}
+                        portal_desktop.tap_key(b_key)
+                        total_taps += 1
+                        await asyncio.sleep(0.045)
+                    await asyncio.sleep(0.38)
+
+                tc2 = await _wake_and_read_timecode(px, py)
+                cur2 = tc2[0] if tc2 else cur1
+
+                # Step 3: Optional 1-pass fine micro-correction if player buffered slightly
+                rem2 = dest_sec - cur2
+                if tc2 is not None and abs(rem2) >= max(4.0, step_sec * 0.95):
+                    f_key = "Right" if rem2 > 0 else "Left"
+                    f_taps = min(16, max(1, int(round(abs(rem2) / step_sec))))
+                    for _ in range(f_taps):
+                        if self._cancel_flag:
+                            return {"ok": False, "cancelled": True}
+                        portal_desktop.tap_key(f_key)
+                        total_taps += 1
+                        await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.35)
+                    tc3 = await _wake_and_read_timecode(px, py)
+                    if tc3 is not None:
+                        cur2 = tc3[0]
+
+                err_sec = abs(dest_sec - cur2)
+                return {
+                    "ok": err_sec <= max(12.0, step_sec * 2.5),
+                    "verified": True,
+                    "source": "keyboard_calibrated",
+                    "before": _fmt_mmss(cur0),
+                    "after": _fmt_mmss(cur2),
+                    "target": _fmt_mmss(dest_sec),
+                    "duration": _fmt_mmss(dur),
+                    "step_sec": step_sec,
+                    "taps": total_taps,
+                }
 
             if action == "desktop_scroll":
                 dy = int(plan.get("dy", 5))

@@ -872,3 +872,100 @@ def test_v28_portal_reauth_xauthority_and_barge_in_safety():
             llm_router.portal_desktop.status = orig_st
 
     asyncio.run(_test_barge_timeout_and_portal_tool())
+
+
+def test_v29_video_seek_timecode_parser_and_anti_blind_click():
+    """
+    Verify v2.9 video seeking & anti-blind-click upgrades:
+      1) Timecode OCR parser handles single-box (`00:18 / 14:25`), H:MM:SS, and split adjacent boxes
+         while strictly ignoring GNOME top-bar clock (ny < 80)
+      2) Calibrated `desktop_video_seek` focuses player on 1st failed tap, computes exact step size,
+         burst-seeks to target (2:00) in 0 extra LLM rounds, and returns verified before/after timestamps
+      3) `desktop_hotkey` supports `repeat` (e.g. repeat=5) in a single step
+    """
+    from app import llm_router
+    from app.llm_router import AgentOrchestrator, _fmt_mmss, _parse_video_timecode_from_ocr
+
+    # 1. Timecode OCR parsing + top-bar clock exclusion
+    assert _fmt_mmss(120) == "02:00" and _fmt_mmss(3665) == "1:01:05"
+    tc_single = _parse_video_timecode_from_ocr([(500, 15, "21:19"), (160, 680, "00:18 / 14:25")])
+    assert tc_single == (18, 865, 0.16, 0.68), tc_single
+    tc_split = _parse_video_timecode_from_ocr([(500, 15, "21:19"), (140, 680, "01:05"), (210, 682, "/ 12:30")])
+    assert tc_split is not None and tc_split[0] == 65 and tc_split[1] == 750, tc_split
+    # Must ignore top-bar clock alone
+    assert _parse_video_timecode_from_ocr([(500, 15, "21:19")]) is None
+
+    # 2. Calibrated non-CDP desktop_video_seek simulation (00:15 -> 02:00 on a 10:00 Bilibili video)
+    async def _test_calibrated_seek():
+        orch = AgentOrchestrator()
+        orig_cdp = llm_router.chrome_ctl.status
+        orig_portal_st = llm_router.portal_desktop.status
+        orig_hover = llm_router.portal_desktop.hover_norm
+        orig_click = llm_router.portal_desktop.click_norm
+        orig_tap = llm_router.portal_desktop.tap_key
+        orig_combo = llm_router.portal_desktop.press_combo
+        orig_frame = llm_router.portal_desktop.get_latest_frame
+        orig_ocr = llm_router._ocr_scan_items
+
+        sim_sec = 15
+        focused = False
+        combo_calls = []
+
+        async def _cdp_off():
+            return {"connected": False}
+
+        def _tap(k):
+            nonlocal sim_sec
+            if not focused:
+                return
+            if k == "Right":
+                sim_sec = min(600, sim_sec + 5)
+            elif k == "Left":
+                sim_sec = max(0, sim_sec - 5)
+
+        def _click(nx, ny, **kw):
+            nonlocal focused
+            # Clicking the timecode text focuses the player cleanly
+            if abs(nx - 0.16) < 0.05 and abs(ny - 0.68) < 0.05:
+                focused = True
+            return nx * 1920, ny * 1080
+
+        async def _fake_ocr(jpeg, w, h, frame_seq=None):
+            return [(500, 15, "21:20"), (160, 680, f"{_fmt_mmss(sim_sec)} / 10:00")]
+
+        llm_router.chrome_ctl.status = _cdp_off
+        llm_router.portal_desktop.status = lambda: {"active": True, "width": 1920, "height": 1080}
+        llm_router.portal_desktop.hover_norm = lambda nx, ny: (nx * 1920, ny * 1080)
+        llm_router.portal_desktop.click_norm = _click
+        llm_router.portal_desktop.tap_key = _tap
+        llm_router.portal_desktop.press_combo = lambda ks: combo_calls.append(ks)
+        llm_router.portal_desktop.get_latest_frame = lambda: (b"jpg", 1, 1920, 1080)
+        llm_router._ocr_scan_items = _fake_ocr
+        try:
+            res = await orch._execute_action(
+                "t_seek",
+                {"action": "desktop_video_seek", "target_seconds": 120, "x": 400, "y": 450},
+                lambda e: asyncio.sleep(0),
+            )
+            assert res["ok"] is True and res["verified"] is True, res
+            assert focused is True
+            assert res["before"] == "00:15" and res["after"] == "02:00", res
+
+            # 3. desktop_hotkey repeat=4
+            rk = await orch._execute_action(
+                "t_hk",
+                {"action": "desktop_hotkey", "keys": ["Right"], "repeat": 4},
+                lambda e: asyncio.sleep(0),
+            )
+            assert rk["repeat"] == 4 and len(combo_calls) == 4
+        finally:
+            llm_router.chrome_ctl.status = orig_cdp
+            llm_router.portal_desktop.status = orig_portal_st
+            llm_router.portal_desktop.hover_norm = orig_hover
+            llm_router.portal_desktop.click_norm = orig_click
+            llm_router.portal_desktop.tap_key = orig_tap
+            llm_router.portal_desktop.press_combo = orig_combo
+            llm_router.portal_desktop.get_latest_frame = orig_frame
+            llm_router._ocr_scan_items = orig_ocr
+
+    asyncio.run(_test_calibrated_seek())
