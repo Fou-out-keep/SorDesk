@@ -1,8 +1,8 @@
-; SorDesk AI v2.9.0 — Windows x64 Unified Installer (Inno Setup 6)
-; Bundles SorDesk AI Native Windows Client + 10 MB Pure Rust `sordesk-hub.exe` + Built-in ONNX Models
+﻿; SorDesk AI v4.0.3 — Windows x64 Unified Installer (Inno Setup 6)
+; Bundles SorDesk AI Native Windows Client + RustDesk 1.5.5 FFI & Virtual Display + 100% Pure Rust `sordesk-hub.exe`
 
 #ifndef AppVersion
-  #define AppVersion "2.9.0"
+  #define AppVersion "4.0.3"
 #endif
 #ifndef ClientBuildDir
   #define ClientBuildDir "..\..\rustdesk-ai\flutter\build\windows\x64\runner\Release"
@@ -16,6 +16,7 @@ AppId={{8D4F63B2-6C91-4B28-9E15-2026SORDESKAI}
 AppName=SorDesk AI
 AppVersion={#AppVersion}
 AppPublisher=SorDesk AI Open Source
+AppPublisherURL=https://github.com/Fou-out-keep/SorDesk
 DefaultDirName={localappdata}\SorDeskAI
 DefaultGroupName=SorDesk AI
 SetupIconFile=..\..\assets\sordesk-ai.ico
@@ -29,16 +30,16 @@ WizardStyle=modern
 DisableProgramGroupPage=yes
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式:"
-Name: "autostart"; Description: "开机自动启动 SorDesk AI Rust 后台引擎"; GroupDescription: "系统集成:"
+Name: "desktopicon"; Description: "创建桌面快捷方式 (Create Desktop Shortcut)"; GroupDescription: "快捷方式:"
+Name: "autostart"; Description: "开机自动启动 SorDesk AI Rust 后台引擎 (Auto-start Rust Hub)"; GroupDescription: "系统集成:"
 
 [Files]
-; 1. SorDesk AI Native Windows Client (based on RustDesk 1.5.5, AGPL-3.0)
+; 1. SorDesk AI Native Windows Client (based on RustDesk 1.5.5, AGPL-3.0) + Virtual Display Drivers
 Source: "{#ClientBuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; 2. 100% Native Rust Hub (`sordesk-hub.exe`, playbooks/*.toml, optional ONNX Runtime DLL)
+; 2. 100% Native Rust Hub (`sordesk-hub.exe`, playbooks/*.toml, icon)
 Source: "{#HubBundleDir}\*"; DestDir: "{app}\hub"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -48,4 +49,4 @@ Name: "{userstartup}\SorDesk AI Hub"; Filename: "{app}\hub\sordesk-hub.exe"; Wor
 
 [Run]
 Filename: "{app}\hub\sordesk-hub.exe"; WorkingDir: "{app}\hub"; Flags: nowait runhidden
-Filename: "{app}\rustdesk.exe"; Description: "立即启动 SorDesk AI"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\rustdesk.exe"; Description: "立即启动 SorDesk AI (Launch SorDesk AI)"; Flags: nowait postinstall skipifsilent

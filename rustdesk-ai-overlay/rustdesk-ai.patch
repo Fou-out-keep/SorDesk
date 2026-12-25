@@ -67,7 +67,7 @@ index ec7ab98..be31ced 100644
 -  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
 -  static const Color cmIdColor = Color(0xFF21790B);
 +  static const String appName = 'SorDesk AI';
-+  static const String appVersion = 'v2.7.2';
++  static const String appVersion = 'v4.0.3';
 +  static const String repoUrl = 'https://github.com/Fou-out-keep/SorDesk';
 +  static const String releaseUrl =
 +      'https://github.com/Fou-out-keep/SorDesk/releases';

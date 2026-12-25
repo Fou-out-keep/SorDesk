@@ -7,15 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.9.0)'
+        description: 'Release tag name (e.g. v4.0.3)'
         required: true
-        default: 'v2.9.0'
+        default: 'v4.0.3'
 
 permissions:
   contents: write
 
 env:
   RUSTDESK_UPSTREAM_TAG: '1.5.5'
+  FLUTTER_VERSION: '3.24.5'
 
 jobs:
   test-rust-workspace:
@@ -55,7 +56,7 @@ jobs:
       - name: Package release binary
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           mkdir -p release-artifacts
           cp "${{ matrix.bin_src }}" "release-artifacts/sordesk-hub-${TAG}-${{ matrix.target_name }}${{ matrix.ext }}"
       - uses: actions/upload-artifact@v4
@@ -69,30 +70,171 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
       - name: Clone RustDesk upstream & apply SorDesk AI overlay
         run: |
           git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-build
+          git -C rustdesk-build submodule update --init --recursive
           bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-build
+          # Apply RustDesk's Flutter 3.24.5 DropdownMenu patch
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          if git -C "$FLUTTER_ROOT" apply --check "$PWD/rustdesk-build/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff" 2>/dev/null; then
+            git -C "$FLUTTER_ROOT" apply "$PWD/rustdesk-build/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          fi
+
+      - name: Populate Cargo crate metadata for rustls-platform-verifier-android
+        run: |
+          cargo metadata --format-version 1 --manifest-path rustdesk-build/Cargo.toml > /tmp/rd_meta.json
+          grep -q "rustls-platform-verifier-android" /tmp/rd_meta.json
+          rm -f /tmp/rd_meta.json
+
+      - name: Stage official RustDesk 1.5.5 ARM64 native FFI libraries
+        run: |
+          curl -fSL "https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_UPSTREAM_TAG}/rustdesk-${RUSTDESK_UPSTREAM_TAG}-aarch64-signed.apk" -o /tmp/rustdesk-upstream.apk
+          mkdir -p rustdesk-build/flutter/android/app/src/main/jniLibs/arm64-v8a
+          unzip -o -j /tmp/rustdesk-upstream.apk \
+            "lib/arm64-v8a/librustdesk.so" \
+            "lib/arm64-v8a/libc++_shared.so" \
+            -d rustdesk-build/flutter/android/app/src/main/jniLibs/arm64-v8a/
+          ls -lh rustdesk-build/flutter/android/app/src/main/jniLibs/arm64-v8a/
+          rm -f /tmp/rustdesk-upstream.apk
+
       - name: Build Android ARM64 APK
         working-directory: rustdesk-build/flutter
         run: |
-          TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VER="${TAG#v}"
+          # Accept Android SDK licenses so Gradle can auto-install compileSdk 36 if missing
+          if [ -x "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          # Sign release APK cleanly with debug signingConfig (same pattern as upstream rustdesk CI)
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" android/app/build.gradle
           flutter pub get
-          flutter build apk --release --target-platform=android-arm64 --build-name="$VER"
+          flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name="$VER" --build-number=4003
+          APK_OUT="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "$APK_OUT"
+          unzip -l "$APK_OUT" | grep -q "lib/arm64-v8a/librustdesk.so"
           mkdir -p ../../release-artifacts
-          cp build/app/outputs/flutter-apk/app-release.apk "../../release-artifacts/sordesk-ai-${TAG}-android-arm64.apk"
+          cp "$APK_OUT" "../../release-artifacts/sordesk-ai-${TAG}-android-arm64.apk"
+          ls -lh "../../release-artifacts/sordesk-ai-${TAG}-android-arm64.apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
           path: release-artifacts/*.apk
+
+  build-linux-deb:
+    name: Build Linux AMD64 DEB (Client + Pure Rust Hub)
+    needs: [test-rust-workspace, build-rust-hub]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-hub-linux-amd64
+          path: staged-hub
+      - name: Install Linux Flutter desktop build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev \
+            libwayland-dev wayland-protocols \
+            libayatana-appindicator3-dev libxdo-dev libxfixes-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Clone RustDesk upstream & apply SorDesk AI overlay
+        run: |
+          git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-build
+          bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-build
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          if git -C "$FLUTTER_ROOT" apply --check "$PWD/rustdesk-build/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff" 2>/dev/null; then
+            git -C "$FLUTTER_ROOT" apply "$PWD/rustdesk-build/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          fi
+
+      - name: Stage official RustDesk 1.5.5 Linux x86_64 core & DEB template
+        run: |
+          curl -fSL "https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_UPSTREAM_TAG}/rustdesk-${RUSTDESK_UPSTREAM_TAG}-x86_64.deb" -o /tmp/rustdesk-upstream.deb
+          dpkg-deb -R /tmp/rustdesk-upstream.deb rd_deb
+          mkdir -p rustdesk-build/target/release
+          cp rd_deb/usr/share/rustdesk/lib/librustdesk.so rustdesk-build/target/release/liblibrustdesk.so
+          ls -lh rustdesk-build/target/release/liblibrustdesk.so
+          rm -f /tmp/rustdesk-upstream.deb
+
+      - name: Build SorDesk AI Linux Flutter Client
+        working-directory: rustdesk-build/flutter
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter build linux --release --build-name="$VER"
+
+      - name: Package SorDesk AI Linux AMD64 DEB (with bundled sordesk-hub)
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          # Update Flutter bundle while keeping official libdrmtap, systemd service, polkit & DEBIAN scripts
+          rm -rf rd_deb/usr/share/rustdesk/data/flutter_assets
+          cp -a rustdesk-build/flutter/build/linux/x64/release/bundle/. rd_deb/usr/share/rustdesk/
+          # Update SorDesk AI icons & desktop entry
+          cp assets/sordesk-ai-256.png rd_deb/usr/share/rustdesk/sordesk-ai.png
+          mkdir -p rd_deb/usr/share/icons/hicolor/256x256/apps
+          cp assets/sordesk-ai-256.png rd_deb/usr/share/icons/hicolor/256x256/apps/rustdesk.png
+          cat > rd_deb/usr/share/applications/rustdesk.desktop <<'EOF'
+          [Desktop Entry]
+          Name=SorDesk AI
+          GenericName=Remote Desktop
+          Comment=SorDesk AI Remote Desktop & Voice Control
+          Exec=rustdesk %u
+          Icon=/usr/share/rustdesk/sordesk-ai.png
+          Terminal=false
+          Type=Application
+          StartupNotify=true
+          Categories=Network;RemoteAccess;GTK;
+          Keywords=internet;linux;dart;rust;remote-control;ai;sordesk;rustdesk;
+          Actions=new-window;
+          StartupWMClass=rustdesk
+
+          [Desktop Action new-window]
+          Name=SorDesk AI
+          Exec=rustdesk %u
+          EOF
+          # Bundle native Pure-Rust sordesk-hub binary & playbooks
+          HUB_BIN="$(ls staged-hub/sordesk-hub-*-linux-amd64 | head -n 1)"
+          install -m 0755 "$HUB_BIN" rd_deb/usr/share/rustdesk/sordesk-hub
+          mkdir -p rd_deb/usr/share/rustdesk/playbooks rd_deb/usr/bin
+          cp playbooks/*.toml rd_deb/usr/share/rustdesk/playbooks/
+          ln -sf /usr/share/rustdesk/sordesk-hub rd_deb/usr/bin/sordesk-hub
+          # Update DEBIAN/control metadata
+          sed -i "s/^Version:.*/Version: ${VER}-sordesk1/" rd_deb/DEBIAN/control
+          sed -i "s|^Homepage:.*|Homepage: https://github.com/Fou-out-keep/SorDesk|" rd_deb/DEBIAN/control
+          sed -i "s/^Description:.*/Description: SorDesk AI Remote Desktop & Pure-Rust AI Control Hub (based on RustDesk 1.5.5)/" rd_deb/DEBIAN/control
+          mkdir -p release-artifacts
+          OUT_DEB="release-artifacts/sordesk-ai-${TAG}-linux-amd64.deb"
+          dpkg-deb --build --root-owner-group rd_deb "$OUT_DEB"
+          dpkg-deb --info "$OUT_DEB"
+          ls -lh "$OUT_DEB"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: release-artifacts/*.deb
 
   build-windows-setup:
     name: Build Windows x64 Setup (.exe, Pure Rust Hub)
@@ -100,38 +242,109 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-hub-windows-x64
+          path: staged-hub
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
-      - name: Build native Rust sordesk-hub.exe & stage hub bundle
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Stage Pure-Rust sordesk-hub.exe bundle
         shell: pwsh
         run: |
-          cargo build --release --bin sordesk-hub
+          $HubBin = Get-ChildItem -Path staged-hub -Filter "sordesk-hub-*-windows-x64.exe" | Select-Object -First 1
+          if (-not $HubBin) { throw "Staged sordesk-hub.exe not found!" }
           New-Item -ItemType Directory -Force -Path build\win_rust_hub\playbooks | Out-Null
-          Copy-Item target\release\sordesk-hub.exe build\win_rust_hub\sordesk-hub.exe
+          Copy-Item $HubBin.FullName build\win_rust_hub\sordesk-hub.exe
           Copy-Item playbooks\*.toml build\win_rust_hub\playbooks\
           Copy-Item assets\sordesk-ai.ico build\win_rust_hub\sordesk-ai.ico
+
       - name: Clone RustDesk upstream & apply SorDesk AI overlay
         shell: bash
         run: |
-          git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-ai
+          git -c core.autocrlf=false clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-ai
           bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-ai
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          if git -C "$FLUTTER_ROOT" apply --check "$PWD/rustdesk-ai/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff" 2>/dev/null; then
+            git -C "$FLUTTER_ROOT" apply "$PWD/rustdesk-ai/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          fi
+
+      - name: Stage official RustDesk 1.5.5 Windows x64 native FFI core
+        shell: pwsh
+        run: |
+          $msiPath = Join-Path $PWD "rustdesk-upstream.msi"
+          $extractDir = Join-Path $PWD "rd_msi"
+          Invoke-WebRequest -Uri "https://github.com/rustdesk/rustdesk/releases/download/$env:RUSTDESK_UPSTREAM_TAG/rustdesk-$env:RUSTDESK_UPSTREAM_TAG-x86_64.msi" -OutFile $msiPath
+          $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/a", "`"$msiPath`"", "/qn", "TARGETDIR=`"$extractDir`""
+          Write-Host "msiexec exit code: $($proc.ExitCode)"
+          $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "librustdesk.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dll) {
+            Write-Host "msiexec did not yield librustdesk.dll, trying 7z fallback ..."
+            7z x $msiPath -o"$extractDir\7z" -y | Out-Null
+            $cab = Get-ChildItem -Path "$extractDir\7z" -Recurse -Filter "*.cab" | Select-Object -First 1
+            if ($cab) { 7z x $cab.FullName -o"$extractDir\cab" -y | Out-Null }
+            $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "librustdesk.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $dll) {
+            Get-ChildItem -Path $extractDir -Recurse | Select-Object -First 50 FullName
+            throw "Failed to extract librustdesk.dll from official RustDesk $env:RUSTDESK_UPSTREAM_TAG MSI!"
+          }
+          Write-Host "Found librustdesk.dll at: $($dll.FullName) ($($dll.Length) bytes)"
+          New-Item -ItemType Directory -Force -Path rustdesk-ai\target\release | Out-Null
+          Copy-Item $dll.FullName rustdesk-ai\target\release\librustdesk.dll
+          # Save source directory so we can copy companion runtime files (usbmmidd_v2, dylib_virtual_display.dll, etc.)
+          Set-Content -Path rd_msi_appdir.txt -Value $dll.Directory.FullName
+
       - name: Build SorDesk AI Windows Flutter Client
         shell: pwsh
         working-directory: rustdesk-ai\flutter
         run: |
-          $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $Tag = "${{ inputs.tag || github.ref_name }}"
           $Ver = $Tag.TrimStart("v")
+          flutter config --enable-windows-desktop
           flutter pub get
           flutter build windows --release --build-name=$Ver
-      - name: Package Inno Setup unified installer (.exe)
+
+      - name: Bundle companion runtime files & build Inno Setup installer (.exe)
         shell: pwsh
         run: |
-          $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $Tag = "${{ inputs.tag || github.ref_name }}"
           $Ver = $Tag.TrimStart("v")
-          iscc /DAppVersion=$Ver packaging\windows\recommend-ai.iss
+          $ReleaseDir = "rustdesk-ai\flutter\build\windows\x64\runner\Release"
+          $OfficialAppDir = (Get-Content -Path rd_msi_appdir.txt -Raw).Trim()
+          foreach ($extra in @("dylib_virtual_display.dll", "RustDeskTempTopMostWindow.dll", "printer_driver_adapter.dll", "RuntimeBroker_rustdesk.exe")) {
+            $src = Join-Path $OfficialAppDir $extra
+            if (Test-Path $src) {
+              Copy-Item $src (Join-Path $ReleaseDir $extra) -Force
+              Write-Host "Bundled companion binary: $extra"
+            }
+          }
+          foreach ($extraDir in @("usbmmidd_v2", "drivers")) {
+            $srcDir = Join-Path $OfficialAppDir $extraDir
+            if (Test-Path $srcDir) {
+              Copy-Item $srcDir (Join-Path $ReleaseDir $extraDir) -Recurse -Force
+              Write-Host "Bundled companion directory: $extraDir"
+            }
+          }
+          $Iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $Iscc) {
+            $DefaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $DefaultIscc) {
+              $IsccPath = $DefaultIscc
+            } else {
+              choco install innosetup -y
+              $IsccPath = $DefaultIscc
+            }
+          } else {
+            $IsccPath = $Iscc.Source
+          }
+          & $IsccPath "/DAppVersion=$Ver" packaging\windows\recommend-ai.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem dist\sordesk-ai-*-windows-x64-setup.exe | Format-Table Name, Length
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-setup
@@ -139,7 +352,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS
-    needs: [build-rust-hub, build-android-apk, build-windows-setup]
+    needs: [build-rust-hub, build-android-apk, build-linux-deb, build-windows-setup]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -148,10 +361,15 @@ jobs:
           merge-multiple: true
       - name: Generate SHA256SUMS.txt
         working-directory: all-artifacts
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name || inputs.tag }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "SorDesk AI ${{ inputs.tag || github.ref_name }}"
+          make_latest: true
           generate_release_notes: true
           files: all-artifacts/*

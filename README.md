@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fou-out-keep/SorDesk/releases"><img src="https://img.shields.io/badge/Version-v2.9.0-0ea5e9?style=for-the-badge" alt="Version v2.9.0" /></a>
+  <a href="https://github.com/Fou-out-keep/SorDesk/releases/latest"><img src="https://img.shields.io/badge/Version-v4.0.3-0ea5e9?style=for-the-badge" alt="Version v4.0.3" /></a>
   <a href="crates/"><img src="https://img.shields.io/badge/Host%20Hub-100%25%20Pure%20Rust-f97316?style=for-the-badge" alt="100% Pure Rust Host Hub" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-10b981?style=for-the-badge" alt="AGPL-3.0" /></a>
   <a href="docs/download.md"><img src="https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20Linux-6366f1?style=for-the-badge" alt="Platforms" /></a>
@@ -32,11 +32,11 @@
 
 ---
 
-## 🦀 v2.9.0 100% 纯 Rust 原生主机引擎 (`crates/`)
+## 🦀 v4.0 100% 纯 Rust 原生主机引擎 (`crates/`)
 
-SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX 语音识别/OCR/语调判停及 31 项工具**全面重构为纯 Rust 5-Crate Workspace**（`sordesk-protocol` / `sordesk-platform` / `sordesk-vision` / `sordesk-agent` / `sordesk-hub`），彻底告别 1.1 GB Python 虚拟环境：
+SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、8×6 分块增量视觉/OCR、OpenDive 边说边决策、PTC 批量轨迹规划及 31 项工具**全面重构为纯 Rust 6-Crate Workspace**（`sordesk-protocol` / `sordesk-platform` / `sordesk-vision` / `sordesk-agent` / `sordesk-hub` / `sordesk-eval`），彻底告别 1.1 GB Python 虚拟环境：
 
-| 实测指标（同机 AMD Linux 实测） | 旧 Python 引擎 (`app/`) | **v2.9.0 纯 Rust 引擎 (`sordesk-hub`)** | 提升 |
+| 实测指标（同机 AMD Linux 实测） | 旧 Python 引擎 (`app/`) | **v4.0 纯 Rust 引擎 (`sordesk-hub`)** | 提升 |
 | :--- | :---: | :---: | :---: |
 | **可执行产物体积** | `~1.1 GB` (`.venv`) | **`~10 MB` 单二进制** | **110× 精简** |
 | **内置 CPU SenseVoice-Small (0.23B) 识别** | `~100 ms` (`sherpa-onnx`) | **`40–57 ms`（纯 Rust `rustfft` + `ort`）** | **2.5× 提速** |
@@ -50,11 +50,11 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX �
 
 > 不知道该下哪个？直接前往 **[⬇️ 全平台下载中心](docs/download.md)** 或打开 **[🌐 自动识别系统下载页 (`docs/index.html`)](docs/index.html)**。
 
-| 平台 | 推荐安装包 | 快速安装 / 下载 |
+| 平台 | 推荐安装包 | 快速安装 / 直接下载 |
 | :--- | :--- | :--- |
-| **Android 手机端** | `sordesk-ai-v2.9.0-android-arm64.apk` | [前往 Releases 下载 APK](https://github.com/Fou-out-keep/SorDesk/releases)（直接安装即用） |
-| **Windows 10 / 11** | `sordesk-ai-v2.9.0-windows-x64-setup.exe` | [下载集成安装包](https://github.com/Fou-out-keep/SorDesk/releases) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
-| **Linux (Ubuntu / Debian)** | `sordesk-ai-v2.9.0-linux-amd64.deb` | [下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
+| **Android 手机端** | `sordesk-ai-v4.0.3-android-arm64.apk` | [直接下载 APK](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-android-arm64.apk)（安装即用） |
+| **Windows 10 / 11** | `sordesk-ai-v4.0.3-windows-x64-setup.exe` | [直接下载集成安装包 (.exe)](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-windows-x64-setup.exe) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
+| **Linux (Ubuntu / Debian)** | `sordesk-ai-v4.0.3-linux-amd64.deb` | [直接下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-linux-amd64.deb) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
 
 ---
 
@@ -103,7 +103,7 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX �
 
 ## 🚀 3 步快速上手
 
-1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v2.9.0](docs/download.md)。
+1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v4.0.3](docs/download.md)。
 2. **填入一个大模型 API**：打开电脑端左侧栏 **「SorDesk AI」**（或手机连上后点 AI 抽屉右上角配置图标），选择预设（Ollama / LM Studio / 阿里云百炼 / OpenAI / 自定义网关）填入 Base URL 与 Key，点击 **「测试」** 通过后保存。
 3. **开始控屏与运维**：在手机端连接电脑，点击底部栏 ✦ 图标或悬浮球——直接**按住说话**、点绿色电话**免提连麦**，或点击顶部快捷栏**一键看显存 / 进终端 / 开隐私屏**。
 

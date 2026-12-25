@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SorDesk AI v2.9.0 — One-Line Ubuntu / Debian Linux Installer (100% Pure Rust Hub!)
+# SorDesk AI v4.0.3 — One-Line Ubuntu / Debian Linux Installer (100% Pure Rust Hub!)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh | bash
 set -euo pipefail
 
-VERSION="${SORDESK_VERSION:-v2.9.0}"
+VERSION="${SORDESK_VERSION:-v4.0.3}"
 REPO_URL="${SORDESK_REPO_URL:-https://github.com/Fou-out-keep/SorDesk}"
 INSTALL_DIR="${SORDESK_DIR:-$HOME/sordesk-ai}"
 

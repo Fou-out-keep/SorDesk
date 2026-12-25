@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SorDesk AI v2.9.0 — 100% Rust 原生跨平台远程桌面与控屏下载中心</title>
+  <title>SorDesk AI v4.0.3 — 100% Rust 原生跨平台远程桌面与控屏下载中心</title>
   <link rel="icon" type="image/png" href="assets/sordesk-ai-icon.png" />
   <style>
     :root {
@@ -42,9 +42,7 @@
     nav { display: flex; gap: 18px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
     nav a:hover { color: var(--text); }
 
-    .hero {
-      text-align: center; padding: 54px 12px 36px;
-    }
+    .hero { text-align: center; padding: 54px 12px 36px; }
     .eyebrow {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 6px 14px; border-radius: 99px;
@@ -58,9 +56,7 @@
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
       margin-bottom: 16px;
     }
-    .hero p {
-      max-width: 720px; margin: 0 auto 30px; color: var(--muted); font-size: 17px;
-    }
+    .hero p { max-width: 720px; margin: 0 auto 30px; color: var(--muted); font-size: 17px; }
 
     .recommended-box {
       max-width: 760px; margin: 0 auto 40px; padding: 24px 26px;
@@ -136,7 +132,7 @@
       <div class="brand">
         <img src="assets/sordesk-ai-icon.png" alt="SorDesk AI Logo" />
         <div>
-          <h1>SorDesk AI<span>v2.9.0</span></h1>
+          <h1>SorDesk AI<span>v4.0.3</span></h1>
         </div>
       </div>
       <nav>
@@ -148,19 +144,19 @@
     </header>
 
     <section class="hero">
-      <div class="eyebrow"><span class="dot"></span> 端到端加密 · 零公网暴露 · AGPL-3.0 开源</div>
+      <div class="eyebrow"><span class="dot"></span> 100% Pure Rust · 端到端加密 · AGPL-3.0 开源</div>
       <h2>AI 原生跨平台远程桌面与控屏</h2>
       <p>
-        手机动口不动手，精准操控 Windows 与 Linux 电脑。内置 250 MB 纯 CPU 零配置底座、&lt;25ms 显存极速运维卡、本地隐私息屏、无头虚拟显示器、远程终端与 TCP 端口隧道。
+        手机动口不动手，精准操控 Windows 与 Linux 电脑。内置 8×6 分块增量 PP-OCRv6、OpenDive 边说边决策、PTC 批量轨迹规划、&lt;1ms 显存极速运维卡、本地隐私息屏与无头虚拟显示器。
       </p>
 
       <div class="recommended-box" id="recBox">
         <div class="rec-info">
           <small id="recEyebrow">已自动识别您的系统</small>
-          <h3 id="recTitle">SorDesk AI v2.9.0 全平台发行版</h3>
+          <h3 id="recTitle">SorDesk AI v4.0.3 全平台发行版</h3>
           <p id="recDesc">选择下方对应平台的安装包，或点击右侧按钮前往 GitHub Releases 获取最新构建。</p>
         </div>
-        <a class="btn-primary" id="recBtn" href="https://github.com/Fou-out-keep/SorDesk/releases">⬇️ 立即下载</a>
+        <a class="btn-primary" id="recBtn" href="https://github.com/Fou-out-keep/SorDesk/releases/latest">⬇️ 立即下载</a>
       </div>
     </section>
 
@@ -173,8 +169,8 @@
         <p>
           微信手感 0ms 按住说话、绿色电话免提全双工连麦、极速显存/状态运维卡、会话内直开远程终端与隐私息屏开关。
         </p>
-        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v2.9.0/sordesk-ai-v2.9.0-android-arm64.apk">
-          下载 sordesk-ai-v2.9.0-android-arm64.apk
+        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-android-arm64.apk">
+          下载 sordesk-ai-v4.0.3-android-arm64.apk
         </a>
       </article>
 
@@ -184,13 +180,13 @@
           <span class="badge">x64 EXE</span>
         </div>
         <p>
-          一体化安装向导：内置桌面客户端 + 嵌入式 Python 3.12 + DXGI/UIA 控屏驱动 + 250 MB CPU 底座 + 隐私息屏与 IDD 虚拟屏支持。
+          一体化安装向导：内置桌面客户端 + 100% 纯 Rust 原生中枢 (<code>sordesk-hub.exe</code>) + Win32 控屏驱动 + 隐私息屏与 IDD 虚拟屏支持，零 Python 依赖。
         </p>
         <div class="cmd-box">
           <code id="cmd-win">irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 | iex</code>
           <button class="copy-btn" onclick="copyText('cmd-win', this)">复制</button>
         </div>
-        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v2.9.0/sordesk-ai-v2.9.0-windows-x64-setup.exe">
+        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-windows-x64-setup.exe">
           下载 Windows 集成安装包 (.exe)
         </a>
       </article>
@@ -201,13 +197,13 @@
           <span class="badge">AMD64 DEB</span>
         </div>
         <p>
-          原生 Wayland Portal 10fps 采集 + 单线程 AT-SPI + GNOME Mutter 隐私息屏 + VKMS 虚拟显示器 + systemd 用户级守护自启。
+          原生 Wayland Portal 采集 + 内置纯 Rust <code>sordesk-hub</code> + GNOME Mutter 隐私息屏 + DRM/VKMS 无头虚拟显示器 + systemd 用户级守护自启。
         </p>
         <div class="cmd-box">
           <code id="cmd-linux">curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh | bash</code>
           <button class="copy-btn" onclick="copyText('cmd-linux', this)">复制</button>
         </div>
-        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v2.9.0/sordesk-ai-v2.9.0-linux-amd64.deb">
+        <a class="btn-outline" href="https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-linux-amd64.deb">
           下载 Linux 安装包 (.deb)
         </a>
       </article>
@@ -220,7 +216,7 @@
     <footer>
       <p>
         SorDesk AI · 基于开源 <a href="https://github.com/rustdesk/rustdesk" target="_blank">RustDesk 1.5.5</a> 构建 · 遵循 <a href="../LICENSE">AGPL-3.0</a> 开源协议 ·
-        <a href="https://github.com/Fou-out-keep/SorDesk/releases/download/v2.9.0/SHA256SUMS.txt">SHA256SUMS 校验文件</a>
+        <a href="https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/SHA256SUMS.txt">SHA256SUMS 校验文件</a>
       </p>
     </footer>
   </div>
@@ -237,7 +233,7 @@
 
     (function detectOS() {
       const ua = (navigator.userAgent || '').toLowerCase();
-      const base = 'https://github.com/Fou-out-keep/SorDesk/releases/download/v2.9.0/';
+      const base = 'https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/';
       const eyebrow = document.getElementById('recEyebrow');
       const title = document.getElementById('recTitle');
       const desc = document.getElementById('recDesc');
@@ -245,23 +241,23 @@
 
       if (/android/.test(ua)) {
         eyebrow.textContent = '✨ 为您的 Android 设备推荐';
-        title.textContent = 'SorDesk AI v2.9.0 · Android ARM64 APK';
+        title.textContent = 'SorDesk AI v4.0.3 · Android ARM64 APK';
         desc.textContent = '直接下载安装，支持单手按住说话、免提连麦、极速看显存与会话内直开远程终端。';
-        btn.href = base + 'sordesk-ai-v2.9.0-android-arm64.apk';
+        btn.href = base + 'sordesk-ai-v4.0.3-android-arm64.apk';
         btn.textContent = '⬇️ 下载 Android APK';
         document.getElementById('card-android').classList.add('highlight');
       } else if (/windows|win64|win32/.test(ua)) {
         eyebrow.textContent = '✨ 为您的 Windows 电脑推荐';
-        title.textContent = 'SorDesk AI v2.9.0 · Windows x64 集成安装包';
-        desc.textContent = '内置桌面端 + 100% 纯 Rust 原生中枢 (sordesk-hub.exe)，双击安装即用，零 Python 依赖。';
-        btn.href = base + 'sordesk-ai-v2.9.0-windows-x64-setup.exe';
+        title.textContent = 'SorDesk AI v4.0.3 · Windows x64 集成安装包';
+        desc.textContent = '内置桌面端 + 100% 纯 Rust 原生中枢 (sordesk-hub.exe) + 虚拟显示器驱动，双击安装即用。';
+        btn.href = base + 'sordesk-ai-v4.0.3-windows-x64-setup.exe';
         btn.textContent = '⬇️ 下载 Windows EXE';
         document.getElementById('card-windows').classList.add('highlight');
       } else if (/linux/.test(ua)) {
         eyebrow.textContent = '✨ 为您的 Linux 电脑推荐';
-        title.textContent = 'SorDesk AI v2.9.0 · Ubuntu / Debian DEB';
-        desc.textContent = '100% 纯 Rust Wayland Portal 控屏 + Mutter 隐私息屏 + VKMS 虚拟屏，推荐使用下方一键安装命令。';
-        btn.href = base + 'sordesk-ai-v2.9.0-linux-amd64.deb';
+        title.textContent = 'SorDesk AI v4.0.3 · Ubuntu / Debian DEB';
+        desc.textContent = '100% 纯 Rust Wayland Portal 控屏 + Mutter 隐私息屏 + DRM/VKMS 无头虚拟屏，推荐使用下方一键安装命令。';
+        btn.href = base + 'sordesk-ai-v4.0.3-linux-amd64.deb';
         btn.textContent = '⬇️ 下载 Linux DEB';
         document.getElementById('card-linux').classList.add('highlight');
       }
