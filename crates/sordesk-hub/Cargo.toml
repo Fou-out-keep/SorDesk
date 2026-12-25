@@ -1,0 +1,24 @@
+[package]
+name = "sordesk-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sordesk-hub"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sordesk-agent = { path = "../sordesk-agent" }
+sordesk-platform = { path = "../sordesk-platform" }
+sordesk-protocol = { path = "../sordesk-protocol" }
+sordesk-vision = { path = "../sordesk-vision" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

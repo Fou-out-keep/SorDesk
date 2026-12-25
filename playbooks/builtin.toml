@@ -1,0 +1,47 @@
+# SorDesk AI Declarative App Playbooks
+# Edit or drop extra *.toml files in playbooks/ to teach SorDesk AI pro shortcuts
+# for any desktop application — ZERO recompilation required!
+
+[[playbooks]]
+name = "ide"
+keywords = ["code", "vscode", "cursor", "vscodium", "antigravity"]
+hint = "IDE捷径：找文件优先 app_search(mode='file') 或 Ctrl+P；调命令面板用 Ctrl+Shift+P；切终端 Ctrl+`；左侧文件树滚轮坐标约(130,500)，右侧代码区约(620,500)。"
+
+[[playbooks]]
+name = "wechat"
+keywords = ["wechat", "weixin", "微信"]
+hint = "微信捷径：找联系人/群优先用 app_search(Ctrl+F) 搜索；左侧会话列表滚轮坐标约(200,500)，右侧聊天区约(650,500)；发送前确认对象正确。"
+
+[[playbooks]]
+name = "browser"
+keywords = ["chrome", "chromium", "google-chrome", "brave", "edge", "msedge", "firefox"]
+hint = "浏览器捷径：已连 CDP 时优先 browser_* 工具；无 CDP 时用 app_search(Ctrl+F) 搜页内文字，Ctrl+L 输网址，长页面用 desktop_scroll_find；视频快进/退回/跳转指定分钟秒数一律用 desktop_video_seek（自动读进度并校准，严禁盲点进度条！）。"
+
+[[playbooks]]
+name = "file_manager"
+keywords = ["nautilus", "files", "nemo", "dolphin", "thunar", "explorer", "文件", "资源管理器"]
+hint = "文件管理器捷径：跳转目录优先 Ctrl+L 输入路径回车；搜当前目录用 app_search(Ctrl+F)；长列表用 desktop_scroll_find。"
+
+[[playbooks]]
+name = "terminal"
+keywords = ["gnome-terminal", "terminal", "alacritty", "kitty", "wezterm", "konsole", "ptyxis", "windowsterminal", "powershell", "cmd"]
+hint = "终端捷径：查文件/进程/日志优先直接用 run_shell 一步获取结果；终端内复制粘贴用 Ctrl+Shift+C / Ctrl+Shift+V。"
+
+[[playbooks]]
+name = "obsidian"
+keywords = ["obsidian"]
+hint = "Obsidian捷径：搜笔记优先 Ctrl+O（快速切换）或 Ctrl+Shift+F（全局搜索）；左栏目录树滚轮约(150,500)，正文区约(620,500)。"
+
+[[playbooks]]
+name = "system_settings"
+keywords = ["gnome-control-center", "settings", "系统设置"]
+hint = "系统设置捷径：找具体设置项优先用 app_search(Ctrl+F) 或对右侧内容区(650,500)调用 desktop_scroll_find。"
+
+[modal_detection]
+cues = [
+    "另存为", "打开文件", "选择文件", "选择文件夹", "权限", "授权",
+    "认证", "身份验证", "更新", "软件更新", "提示", "警告", "确认",
+    "登录", "密码", "save as", "open file", "authenticate",
+    "authentication", "permission", "software updater", "confirm",
+    "sign in", "password"
+]

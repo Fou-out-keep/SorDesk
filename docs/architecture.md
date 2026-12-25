@@ -6,6 +6,36 @@
 
 ---
 
+## 0. Rust 原生 5-Crate 架构 (`crates/`, v2.8.0+)
+
+为还原 RustDesk 原生高性能体验并彻底消除巨石单文件（原 `app/llm_router.py` 2,684 行）与 Python GIL / 1.1 GB 虚拟环境包袱，SorDesk AI 主机中枢采用模块化 **Cargo Workspace**：
+
+```text
+Cargo.toml (Workspace v2.8.0)
+├── crates/sordesk-protocol/   # 配置读写 (config.env / settings.json) 与统一协议 DTO
+├── crates/sordesk-platform/   # 编译期 OS Trait (DisplayOps / AppLauncher / DesktopController)
+│   ├── linux.rs               # 原生零子进程 sysfs(AMD GTT/hwmon) + /proc + libc::statvfs + zbus D-Bus
+│   └── windows.rs             # 原生 windows-sys Win32 (GlobalMemoryStatusEx / SC_MONITORPOWER / LockWorkStation)
+├── crates/sordesk-vision/     # 音视频 DSP 与 ONNX Runtime 动态推理引擎 (ort load-dynamic)
+│   ├── audio.rs               # <0.2ms 纯 Rust WAV 静音裁剪 + rustfft Whisper 80-mel 语谱图
+│   ├── turn.rs                # Silero VAD v5 + Pipecat Smart Turn v3.2 语调判停状态机
+│   ├── frame.rs               # 160px 局部帧差 + Set-of-Mark 标号渲染 + 视频时间码/MAI-UI 解析
+│   └── ocr.rs                 # 内置 PP-OCRv6 Small ONNX 推理（直读模型元数据 18,710 字典）
+├── crates/sordesk-agent/      # 可扩展 AI 编排大脑、工具插件注册表与 MCP 网关
+│   ├── playbooks.rs           # 运行时动态加载 playbooks/*.toml 声明式应用剧本（免重编）
+│   ├── workspace.rs           # 跨平台工作区项目索引与 ASR 热词注入
+│   ├── instant.rs             # <0.05ms 零 LLM 瞬时微指令路由（带复合句防误杀护栏）
+│   ├── llm.rs                 # OpenAI 兼容 SSE 流式大脑（max_thinking_tokens=128 + 本地代理自动旁路）
+│   ├── tools/                 # 统一 Tool Trait + ToolRegistry (ops / system / browser_cdp)
+│   ├── mcp.rs                 # 双向 Model Context Protocol (JSON-RPC 2.0) 桥接 (/api/mcp/rpc)
+│   └── orchestrator.rs        # Smart Vision-Skip、插话冻结与 4.5s 防死锁解冻、高危操作确认闸门
+└── crates/sordesk-hub/        # 9.5 MB 单二进制 Axum + Tokio 中枢服务（100% 兼容原 :8770 协议）
+```
+
+> **仓库内客户端组织方式**：保持轻量化补丁目录 `rustdesk-ai-overlay/`（基于上游 RustDesk 1.5.5），不将巨型上游仓库塞进主代码库，兼顾清晰 Git 历史与 AGPL-3.0 合规。
+
+---
+
 ## 1. 零额外端口暴露的端到端加密通道
 
 - **本机强回环隔离**：主机 AI 中枢默认仅绑定 `127.0.0.1:8770`，彻底杜绝公网 IPv4 / IPv6 扫描探测风险。

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.7.2)'
+        description: 'Release tag name (e.g. v2.8.0)'
         required: true
-        default: 'v2.7.2'
+        default: 'v2.8.0'
 
 permissions:
   contents: write
@@ -18,6 +18,51 @@ env:
   RUSTDESK_UPSTREAM_TAG: '1.5.5'
 
 jobs:
+  test-rust-workspace:
+    name: Test Rust Native Hub (Linux & Windows)
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Cargo workspace unit & integration tests
+        run: cargo test --workspace
+
+  build-rust-hub:
+    name: Build Native Rust Hub Binary (${{ matrix.target_name }})
+    needs: test-rust-workspace
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target_name: linux-amd64
+            bin_src: target/release/sordesk-hub
+            ext: ''
+          - os: windows-latest
+            target_name: windows-x64
+            bin_src: target/release/sordesk-hub.exe
+            ext: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release sordesk-hub
+        run: cargo build --release --bin sordesk-hub
+      - name: Package release binary
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
+          mkdir -p release-artifacts
+          cp "${{ matrix.bin_src }}" "release-artifacts/sordesk-hub-${TAG}-${{ matrix.target_name }}${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-hub-${{ matrix.target_name }}
+          path: release-artifacts/*
+
   test-python-backend:
     name: Test Python Engine (Linux & Windows)
     strategy:
@@ -112,7 +157,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS
-    needs: [build-android-apk, build-windows-setup]
+    needs: [build-rust-hub, build-android-apk, build-windows-setup]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

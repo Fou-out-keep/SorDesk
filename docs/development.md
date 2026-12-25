@@ -1,8 +1,29 @@
 # 🛠️ 开发、源码构建与发布指南
 
 本仓库同时维护：
-1. **跨平台主机 AI 控屏与运维中枢 (`app/`)**：Python 3.12 + FastAPI + Wayland Portal / Windows DXGI + UIA / AT-SPI + ONNX CPU 底座。
-2. **RustDesk 1.5.5 开源客户端补丁层 (`rustdesk-ai-overlay/`)**：包含全部自定义 Kotlin / Dart 源码、SorDesk AI 全平台图标以及针对上游 `rustdesk` 1.5.5 的干净补丁 `rustdesk-ai.patch`。
+1. **Rust 原生主机 AI 与运维中枢 (`crates/` + `playbooks/`, v2.8.0+)**：5-Crate Cargo Workspace（Axum + Tokio + `ort` ONNX + `zbus` / `windows-sys` + 双向 MCP JSON-RPC 2.0），单文件 9.5 MB 二进制，与现有客户端 100% 协议兼容。
+2. **Python 兼容引擎 (`app/`)**：Python 3.12 + FastAPI（含完整 Wayland Portal / DXGI 捕获与旧版兼容运行入口）。
+3. **RustDesk 1.5.5 开源客户端补丁层 (`rustdesk-ai-overlay/`)**：包含全部自定义 Kotlin / Dart 源码、SorDesk AI 全平台图标以及针对上游 `rustdesk` 1.5.5 的干净补丁 `rustdesk-ai.patch`。
+
+---
+
+## 0. Rust 原生中枢构建、测试与扩展开发
+
+```bash
+# 运行全部 5 个 Crate 的单元测试与 live ONNX / MCP / sysfs 集成测试
+cargo test --workspace
+
+# 一键编译优化版 release 单二进制 (target/release/sordesk-hub, ~9.5 MB)
+bash scripts/build_rust_hub.sh
+
+# 启动 Rust 原生中枢（默认监听 127.0.0.1:8770，与手机/桌面客户端无缝兼容）
+./target/release/sordesk-hub
+```
+
+### 扩展自定义应用剧本与 MCP 工具
+- **新增应用操控捷径（免编译）**：直接在 [`playbooks/`](../playbooks/builtin.toml) 新增任意 `.toml` 文件即可实时生效。
+- **新增 Rust 内置工具**：在 `crates/sordesk-agent/src/tools/` 实现 `Tool` Trait 并在 `ToolRegistry::with_builtins()` 注册，即自动同步暴露给 LLM 对话与 MCP 端点 `POST /api/mcp/rpc`。
+- **外部 Agent 接入 SorDesk MCP**：向 `http://127.0.0.1:8770/api/mcp/rpc` 发送标准 JSON-RPC 2.0 请求（支持 `initialize` / `tools/list` / `tools/call`，自动执行高危操作拦截）。
 
 ---
 
