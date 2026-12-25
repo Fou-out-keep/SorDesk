@@ -114,14 +114,23 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           VER="${TAG#v}"
-          # Accept Android SDK licenses so Gradle can auto-install compileSdk 36 if missing
-          if [ -x "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          # Bump Gradle heap to avoid R8/dex OOM in CI (upstream defaults to -Xmx1024M)
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx4g/g" android/gradle.properties
+          # Accept Android SDK licenses & ensure compileSdk 36 / build-tools 35 are installed
+          SDKMGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-36" "build-tools;35.0.0" >/dev/null 2>&1 || true
           fi
           # Sign release APK cleanly with debug signingConfig (same pattern as upstream rustdesk CI)
           sed -i "s/signingConfigs.release/signingConfigs.debug/g" android/app/build.gradle
           flutter pub get
-          flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name="$VER" --build-number=4003
+          set -o pipefail
+          if ! flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name="$VER" --build-number=4003 2>&1 | tee /tmp/android_build.log; then
+            ERR_TAIL="$(tail -n 30 /tmp/android_build.log | tr '\r\n' ' ' | cut -c1-1800)"
+            echo "::error::Android build failed: ${ERR_TAIL}"
+            exit 1
+          fi
           APK_OUT="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
           test -f "$APK_OUT"
           unzip -l "$APK_OUT" | grep -q "lib/arm64-v8a/librustdesk.so"
@@ -298,15 +307,39 @@ jobs:
           # Save source directory so we can copy companion runtime files (usbmmidd_v2, dylib_virtual_display.dll, etc.)
           Set-Content -Path rd_msi_appdir.txt -Value $dll.Directory.FullName
 
+      - name: Install RustDesk custom Windows x64 Flutter engine (DXGI GPU texture support)
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter precache --windows
+          $FlutterBin = (Get-Command flutter).Source
+          $FlutterRoot = Split-Path -Parent (Split-Path -Parent $FlutterBin)
+          $EngineDir = Join-Path $FlutterRoot "bin\cache\artifacts\engine\windows-x64-release"
+          Write-Host "Replacing Windows x64 release engine in: $EngineDir"
+          Invoke-WebRequest -Uri "https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip" -OutFile "windows-x64-release.zip"
+          $Hash = (Get-FileHash "windows-x64-release.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($Hash -ne "ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e") {
+            throw "windows-x64-release.zip SHA-256 mismatch: $Hash"
+          }
+          Expand-Archive -Path "windows-x64-release.zip" -DestinationPath "windows-x64-release" -Force
+          Copy-Item -Path "windows-x64-release\*" -Destination $EngineDir -Recurse -Force
+          Remove-Item -Force "windows-x64-release.zip"
+
       - name: Build SorDesk AI Windows Flutter Client
         shell: pwsh
         working-directory: rustdesk-ai\flutter
         run: |
           $Tag = "${{ inputs.tag || github.ref_name }}"
           $Ver = $Tag.TrimStart("v")
-          flutter config --enable-windows-desktop
           flutter pub get
-          flutter build windows --release --build-name=$Ver
+          $logFile = Join-Path $env:TEMP "win_flutter_build.log"
+          & flutter build windows --release --build-name=$Ver 2>&1 | Tee-Object -FilePath $logFile
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content -Path $logFile -Tail 30) -join " | "
+            if ($tail.Length -gt 1800) { $tail = $tail.Substring($tail.Length - 1800) }
+            Write-Host "::error::Windows Flutter build failed: $tail"
+            exit 1
+          }
 
       - name: Bundle companion runtime files & build Inno Setup installer (.exe)
         shell: pwsh
