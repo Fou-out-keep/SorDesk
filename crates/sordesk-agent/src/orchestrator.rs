@@ -16,27 +16,50 @@ use tokio::sync::{broadcast, oneshot, Mutex, Notify, RwLock};
 use tracing::{info, warn};
 
 /// Smart Vision-Skip heuristic: returns `false` when an instruction can be answered purely via
-/// native OS tools / chat without paying screenshot + OCR + VLM image-token latency!
+/// native OS tools / browser URL launch / chat without paying screenshot + OCR + VLM image latency!
 pub fn needs_screen_vision(instruction: &str) -> bool {
     let lower = instruction.to_lowercase();
+    for non_visual in [
+        "显存", "内存", "磁盘", "温度", "隐私屏", "黑屏", "亮屏", "锁屏", "虚拟显示器",
+        "打开vscode", "打开 vs code", "打开终端", "跑一下", "查一下端口", "telemetry",
+        "打开b站", "打开哔哩", "打开百度", "打开youtube", "打开github", "打开网址", "用谷歌", "用chrome", "用浏览器打开",
+    ] {
+        if lower.contains(non_visual) {
+            return false;
+        }
+    }
     for visual in [
         "屏幕", "画面", "看看", "点", "点击", "双击", "拖动", "滑动", "滚动", "截屏", "截图",
-        "视频", "进度", "跳到", "快进", "微信", "发给", "页面", "网页", "按钮", "图标", "窗口",
+        "视频", "进度", "跳到", "快进", "微信", "发给", "页面", "按钮", "图标", "窗口",
         "click", "screen", "scroll", "video", "window", "button",
     ] {
         if lower.contains(visual) {
             return true;
         }
     }
-    for non_visual in [
-        "显存", "内存", "磁盘", "温度", "隐私屏", "黑屏", "亮屏", "锁屏", "虚拟显示器",
-        "打开vscode", "打开 vs code", "打开终端", "跑一下", "查一下端口", "telemetry",
-    ] {
-        if lower.contains(non_visual) {
-            return false;
+    false
+}
+
+/// Strip older base64 `image_url` payloads from previous turns in `messages` so multi-step loops
+/// NEVER accumulate 2x-5x redundant 180KB screenshots (keeps ONLY the latest frame!).
+fn strip_old_images(messages: &mut [Value]) {
+    for msg in messages.iter_mut() {
+        if let Some(arr) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            let text_only: Vec<String> = arr
+                .iter()
+                .filter_map(|item| {
+                    if item["type"].as_str() == Some("text") {
+                        item["text"].as_str().map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if arr.iter().any(|it| it["type"].as_str() == Some("image_url")) {
+                msg["content"] = Value::String(text_only.join("\n"));
+            }
         }
     }
-    true
 }
 
 /// Async multi-step AI orchestrator featuring:
@@ -59,6 +82,7 @@ pub struct AgentOrchestrator {
     barge_notify: Arc<Notify>,
 
     history: Mutex<Vec<Value>>,
+    run_lock: Mutex<()>,
     pending_confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     pending_clarifies: Mutex<HashMap<String, oneshot::Sender<String>>>,
 }
@@ -81,6 +105,7 @@ impl AgentOrchestrator {
             barge_paused: AtomicBool::new(false),
             barge_notify: Arc::new(Notify::new()),
             history: Mutex::new(Vec::new()),
+            run_lock: Mutex::new(()),
             pending_confirms: Mutex::new(HashMap::new()),
             pending_clarifies: Mutex::new(HashMap::new()),
         }
@@ -108,9 +133,16 @@ impl AgentOrchestrator {
         self.cancelled.store(true, Ordering::SeqCst);
         self.barge_paused.store(false, Ordering::SeqCst);
         self.barge_notify.notify_waiters();
+        // Immediately release Wayland desktop/mouse takeover on Stop!
+        let desk = self.ctx.desktop.clone();
+        if desk.status().active {
+            tokio::spawn(async move {
+                let _ = desk.stop().await;
+            });
+        }
         self.emit(json!({
             "type": "task_stopped",
-            "message": "已中止当前任务"
+            "message": "已中止任务并释放桌面控制"
         }));
     }
 
@@ -180,7 +212,26 @@ impl AgentOrchestrator {
         }
     }
 
-    async fn build_visual_user_message(&self, instruction: &str, include_screen: bool) -> Value {
+    /// Silently wake Wayland Portal on-demand ONLY when a saved restore_token exists and the task
+    /// genuinely needs screen vision or mouse/keyboard injection (zero popup!).
+    async fn ensure_portal_if_restorable(&self) {
+        if self.ctx.desktop.status().active {
+            return;
+        }
+        let has_token = self.ctx.desktop.status_json()["has_restore_token"]
+            .as_bool()
+            .unwrap_or(false);
+        if !has_token {
+            return;
+        }
+        info!("Silently activating desktop portal on-demand via restore_token");
+        let _ = self.ctx.desktop.start(false).await;
+        if self.ctx.desktop.status().active {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    }
+
+    async fn build_visual_user_message(&self, instruction: &str, attach_screen: bool) -> Value {
         let portal = self.ctx.desktop.status();
         let active_win = self.ctx.desktop.active_window();
         let playbook_hint = self.playbooks.hint_for_window(&active_win);
@@ -196,12 +247,17 @@ impl AgentOrchestrator {
         };
 
         let mut text_parts = vec![format!("用户指令：{instruction}")];
+        let has_token = self.ctx.desktop.status_json()["has_restore_token"]
+            .as_bool()
+            .unwrap_or(false);
         text_parts.push(format!(
             "[桌面控屏状态] {}",
             if portal.active {
                 format!("已开启 ({}x{})", portal.width, portal.height)
+            } else if has_token {
+                "按需待机（打开网页/应用/查状态无需开启；需要操作画面时直接调用桌面工具会自动启用）".to_string()
             } else {
-                "未开启（需要操作画面时立刻调用 enable_desktop_control）".to_string()
+                "未开启（仅在必须点击/看屏幕时才调用 enable_desktop_control）".to_string()
             }
         ));
         if !active_win.summary.is_empty() {
@@ -214,7 +270,7 @@ impl AgentOrchestrator {
             text_parts.push(format!("[本机工作区项目路径映射] {ws_hint}"));
         }
 
-        if include_screen && portal.active && needs_screen_vision(instruction) {
+        if attach_screen && portal.active {
             if let Some((jpeg, _, _, _)) = self.ctx.desktop.latest_frame() {
                 let ocr = self.ctx.ocr.clone();
                 let img_for_ocr = jpeg.clone();
@@ -363,6 +419,7 @@ impl AgentOrchestrator {
                     return Ok(out);
                 }
                 InstantCommand::KeyTap { key, label } => {
+                    self.ensure_portal_if_restorable().await;
                     let ok = self.ctx.desktop.tap_key(key).await.is_ok();
                     let reply = if ok {
                         format!("⚡ 已执行: {label}")
@@ -381,6 +438,7 @@ impl AgentOrchestrator {
                     return Ok(out);
                 }
                 InstantCommand::KeyCombo { keys, label } => {
+                    self.ensure_portal_if_restorable().await;
                     let ks: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
                     let ok = self.ctx.desktop.press_combo(&ks).await.is_ok();
                     let reply = if ok {
@@ -399,8 +457,30 @@ impl AgentOrchestrator {
                     self.emit(out.clone());
                     return Ok(out);
                 }
+                InstantCommand::ReleaseDesktop { label } => {
+                    let _ = self.ctx.desktop.stop().await;
+                    let out = json!({
+                        "type": "task_done",
+                        "ok": true,
+                        "fast_path": true,
+                        "brain_mode": "instant",
+                        "elapsed_ms": t0.elapsed().as_millis(),
+                        "reply": format!("⚡ {label}"),
+                    });
+                    self.emit(out.clone());
+                    return Ok(out);
+                }
             }
         }
+
+        // Serialize multi-step agent loops: if a previous task is still running, signal it to abort
+        // so two tasks NEVER fight over the mouse/keyboard simultaneously.
+        if self.busy.load(Ordering::SeqCst) {
+            self.cancelled.store(true, Ordering::SeqCst);
+            self.barge_paused.store(false, Ordering::SeqCst);
+            self.barge_notify.notify_waiters();
+        }
+        let _run_guard = self.run_lock.lock().await;
 
         self.busy.store(true, Ordering::SeqCst);
         self.cancelled.store(false, Ordering::SeqCst);
@@ -510,10 +590,11 @@ impl AgentOrchestrator {
              - 追问确认: {{\"thought\":\"简短说明\",\"action\":\"ask_user\",\"question\":\"自然追问\",\"options\":[\"选项1\",\"选项2\"]}}\n\
              - 任务完成: {{\"thought\":\"整理回复\",\"action\":\"done\",\"reply\":\"简洁中文答复\"}}\n\
              关键规则：\n\
-             1. 若桌面控屏未开启且需要看屏或点击，立即调用 enable_desktop_control。\n\
-             2. 视频快进/退回/跳到指定秒数一律用 desktop_video_seek，严禁盲点进度条。\n\
-             3. 有文字按钮优先 desktop_ocr_click / desktop_ocr_click_and_type；无文字小图标用 desktop_gui_click；屏外列表用 app_search 或 desktop_scroll_find。\n\
-             4. 若工具返回 global_diff<0.8 且 local_diff<1.0 表示画面未变，禁止重复相同点击，应改用 desktop_gui_click / 滚屏 / 搜索。\n\n\
+             1. 打开网页/网站（如B站/百度/YouTube/GitHub）一律直接调用 `browser_open_url(url, browser)` 一步直达，无需接管鼠标或手工敲地址栏！\n\
+             2. 打开应用直接调用 `open_app(name)` 或 `open_vscode(path)`；不要把应用名乱传给未知字段。\n\
+             3. 只有真正需要看屏幕或点击按钮时，若桌面控屏未开启才调用 `enable_desktop_control`。\n\
+             4. 视频快进/退回/跳到指定秒数一律用 `desktop_video_seek`，严禁盲点进度条。\n\
+             5. 若工具返回 ok=false 或画面未变化，禁止谎称已完成，必须换路或如实说明。\n\n\
              可用工具列表:\n{tool_catalog}"
         );
 
@@ -523,8 +604,11 @@ impl AgentOrchestrator {
             let start = hist.len().saturating_sub(16);
             messages.extend(hist[start..].iter().cloned());
         }
+        if vision_needed {
+            self.ensure_portal_if_restorable().await;
+        }
         messages.push(
-            self.build_visual_user_message(instruction, include_screen)
+            self.build_visual_user_message(instruction, vision_needed)
                 .await,
         );
 
@@ -638,11 +722,12 @@ impl AgentOrchestrator {
                         .unwrap_or(1.0)
                         .clamp(0.2, 8.0);
                     tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                    strip_old_images(&mut messages);
                     messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
                     messages.push(
                         self.build_visual_user_message(
                             &format!("已等待 {secs:.1}s，请结合最新画面继续"),
-                            include_screen,
+                            include_screen && self.ctx.desktop.status().active,
                         )
                         .await,
                     );
@@ -672,6 +757,14 @@ impl AgentOrchestrator {
                         "args": args,
                     }));
 
+                    // Auto-wake Wayland Portal silently if LLM invokes a GUI input/vision tool after idle release
+                    if tool_name.starts_with("desktop_")
+                        && tool_name != "desktop_clipboard"
+                        && tool_name != "desktop_read_clipboard"
+                    {
+                        self.ensure_portal_if_restorable().await;
+                    }
+
                     let tool_opt = self.tools.read().await.get(&tool_name);
                     let tool_result = match tool_opt {
                         Some(tool) => {
@@ -697,7 +790,8 @@ impl AgentOrchestrator {
                         .as_str()
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
-                    let tool_ok = tool_result["ok"].as_bool().unwrap_or(true);
+                    let tool_ok = tool_result["ok"].as_bool().unwrap_or(false);
+                    info!(step, tool = %tool_name, ok = tool_ok, "Tool executed");
                     let unchanged = tool_result["global_diff"].as_f64().map(|d| d < 0.45).unwrap_or(false)
                         && tool_result["local_diff"].as_f64().map(|d| d < 0.8).unwrap_or(false);
 
@@ -708,13 +802,17 @@ impl AgentOrchestrator {
                         }
                     }
 
+                    // Strip earlier base64 screenshots so multi-step loops NEVER bloat upload size!
+                    strip_old_images(&mut messages);
                     messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
                     let mut feedback = format!("工具 {tool_name} 执行结果: {tool_result}");
                     if unchanged {
                         feedback.push_str("\n⚠️ 画面几乎无变化，请勿重复相同点击，尝试更换定位方式或滚屏/搜索。");
                     }
+                    let step_needs_vision = include_screen
+                        && (tool_name.starts_with("desktop_") || tool_name == "enable_desktop_control");
                     messages.push(
-                        self.build_visual_user_message(&feedback, include_screen)
+                        self.build_visual_user_message(&feedback, step_needs_vision)
                             .await,
                     );
                 }
@@ -755,7 +853,25 @@ mod tests {
     fn test_smart_vision_skip() {
         assert!(!needs_screen_vision("查看显存和内存状态"));
         assert!(!needs_screen_vision("开启隐私屏"));
+        assert!(!needs_screen_vision("打开b站 用谷歌"));
+        assert!(!needs_screen_vision("打开vscode"));
         assert!(needs_screen_vision("帮我点击右下角的发送按钮"));
         assert!(needs_screen_vision("把视频跳到 2 分 30 秒"));
+    }
+
+    #[test]
+    fn test_strip_old_images() {
+        let mut msgs = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "step 1" },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAA" } }
+                ]
+            }),
+        ];
+        strip_old_images(&mut msgs);
+        assert_eq!(msgs[1]["content"].as_str(), Some("step 1"));
     }
 }

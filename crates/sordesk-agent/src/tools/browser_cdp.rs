@@ -138,20 +138,24 @@ impl Tool for BrowserOpenUrlTool {
         "browser_open_url"
     }
     fn description(&self) -> &str {
-        "在 Chrome CDP 浏览器打开目标网址"
+        "在谷歌/Chrome 或指定浏览器中直接打开目标网址（优先 CDP，未开调试端口时自动调用系统浏览器新标签打开，无需接管鼠标）"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "url": { "type": "string" },
-                "new_tab": { "type": "boolean", "default": true }
+                "url": { "type": "string", "description": "要打开的网址，如 https://www.bilibili.com" },
+                "browser": { "type": "string", "description": "可选浏览器名，如 chrome / firefox / edge" }
             },
             "required": ["url"]
         })
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
-        let raw_url = args["url"].as_str().unwrap_or("").trim();
+        let raw_url = args["url"]
+            .as_str()
+            .or_else(|| args["target_url"].as_str())
+            .unwrap_or("")
+            .trim();
         if raw_url.is_empty() {
             return Err(anyhow!("Missing required field: url"));
         }
@@ -160,22 +164,30 @@ impl Tool for BrowserOpenUrlTool {
         } else {
             format!("https://{raw_url}")
         };
+        let browser = args["browser"].as_str().or_else(|| args["app"].as_str());
+
+        // 1. Try active Chrome CDP if available (fast <20ms)
         let cdp_url = ctx.config.read().await.chrome_cdp_url.clone();
-        let tabs = fetch_cdp_pages(&cdp_url).await?;
-        let ws_url = tabs
-            .first()
-            .and_then(|t| t["webSocketDebuggerUrl"].as_str())
-            .ok_or_else(|| anyhow!("No active Chrome CDP page target found"))?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await?;
-        let cmd = json!({
-            "id": 1,
-            "method": "Page.navigate",
-            "params": { "url": target_url }
-        });
-        ws.send(Message::Text(cmd.to_string())).await?;
-        let _ = tokio::time::timeout(Duration::from_secs(3), ws.next()).await;
-        let _ = ws.close(None).await;
-        Ok(json!({ "ok": true, "url": target_url }))
+        if let Ok(tabs) = fetch_cdp_pages(&cdp_url).await {
+            if let Some(ws_url) = tabs.first().and_then(|t| t["webSocketDebuggerUrl"].as_str()) {
+                if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(ws_url).await {
+                    let cmd = json!({
+                        "id": 1,
+                        "method": "Page.navigate",
+                        "params": { "url": target_url }
+                    });
+                    if ws.send(Message::Text(cmd.to_string())).await.is_ok() {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                        let _ = ws.close(None).await;
+                        return Ok(json!({ "ok": true, "method": "chrome_cdp", "url": target_url }));
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: directly launch native Chrome / system browser with URL (0 mouse takeover!)
+        let msg = ctx.app_launcher.open_url(&target_url, browser)?;
+        Ok(json!({ "ok": true, "method": "native_browser_launch", "url": target_url, "message": msg }))
     }
 }
 

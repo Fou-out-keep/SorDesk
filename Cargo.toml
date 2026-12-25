@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.9.0"
+version = "2.9.3"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/Fou-out-keep/SorDesk"

@@ -140,7 +140,17 @@ impl ToolRegistry {
         let mut lines = Vec::with_capacity(self.order.len());
         for name in &self.order {
             if let Some(t) = self.tools.get(name) {
-                lines.push(format!("- {}: {}", t.name(), t.description()));
+                let schema = t.parameters_schema();
+                let params: Vec<String> = schema["properties"]
+                    .as_object()
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                let sig = if params.is_empty() {
+                    format!("{}()", t.name())
+                } else {
+                    format!("{}({})", t.name(), params.join(", "))
+                };
+                lines.push(format!("- {sig}: {}", t.description()));
             }
         }
         lines.join("\n")

@@ -685,7 +685,7 @@ impl Tool for DesktopHotkeyTool {
         })
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
-        let keys: Vec<String> = args["keys"]
+        let mut keys: Vec<String> = args["keys"]
             .as_array()
             .map(|a| {
                 a.iter()
@@ -693,6 +693,16 @@ impl Tool for DesktopHotkeyTool {
                     .collect()
             })
             .unwrap_or_default();
+        if keys.is_empty() {
+            if let Some(s) = args["keys"].as_str().or_else(|| args["key"].as_str()) {
+                keys = s
+                    .split(&['+', ' '][..])
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+        }
         if keys.is_empty() {
             return Err(anyhow!("keys 不能为空"));
         }

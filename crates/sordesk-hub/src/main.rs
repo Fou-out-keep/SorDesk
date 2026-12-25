@@ -1239,12 +1239,29 @@ async fn main() -> anyhow::Result<()> {
     let mcp = Arc::new(McpBridge::new(&root_dir, tools.clone()));
     let orchestrator = Arc::new(AgentOrchestrator::new(tools.clone(), playbooks, tool_ctx));
 
-    // Auto-start desktop capture silently on Windows or when Linux restore_token exists
-    let auto_start_desktop = cfg!(windows) || data_dir.join("portal_restore_token.txt").is_file();
-    if auto_start_desktop {
+    // On Windows capture is silent & lightweight; on Linux Wayland keep Portal released at boot
+    // (on-demand silent activation via restore_token!) and auto-release after 20s idle so GNOME's
+    // orange mouse/screen takeover indicator ALWAYS exits cleanly once AI finishes!
+    if cfg!(windows) {
         let desk = desktop.clone();
         tokio::spawn(async move {
             let _ = desk.start(false).await;
+        });
+    } else {
+        let desk_reaper = desktop.clone();
+        let orch_reaper = orchestrator.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                interval.tick().await;
+                if !orch_reaper.is_busy()
+                    && desk_reaper.status().active
+                    && desk_reaper.idle_secs() >= 20
+                {
+                    info!("Auto-releasing idle Wayland desktop takeover after 20s inactivity");
+                    let _ = desk_reaper.stop().await;
+                }
+            }
         });
     }
 

@@ -7,6 +7,7 @@ pub enum InstantCommand {
     OpsAction { action: &'static str, label: &'static str },
     OpenApp { app: &'static str, label: &'static str },
     OpenVscode { label: &'static str },
+    ReleaseDesktop { label: &'static str },
 }
 
 fn normalize_cmd(raw: &str) -> String {
@@ -81,7 +82,7 @@ pub fn match_instant_command(raw: &str) -> Option<InstantCommand> {
             app: "wechat",
             label: "微信",
         }),
-        "打开浏览器" | "打开chrome" | "启动chrome" => Some(InstantCommand::OpenApp {
+        "打开浏览器" | "打开chrome" | "启动chrome" | "打开谷歌" | "打开谷歌浏览器" => Some(InstantCommand::OpenApp {
             app: "chrome",
             label: "Chrome 浏览器",
         }),
@@ -160,6 +161,11 @@ pub fn match_instant_command(raw: &str) -> Option<InstantCommand> {
             action: "privacy_off",
             label: "关闭本地物理隐私屏",
         }),
+        "释放鼠标" | "退出鼠标接管" | "退出控屏" | "关闭控屏" | "关闭屏幕共享" | "释放控屏" => {
+            Some(InstantCommand::ReleaseDesktop {
+                label: "已释放桌面与鼠标接管",
+            })
+        }
         _ => None,
     }
 }

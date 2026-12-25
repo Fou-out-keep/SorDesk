@@ -76,7 +76,10 @@ pub struct LinuxPortalController {
     inner: Arc<AsyncMutex<PortalInner>>,
     snapshot_meta: Arc<StdRwLock<(String, String, u32, u32, u32, bool)>>,
     frame: Arc<StdRwLock<FrameState>>,
-    clipboard_lock: StdMutex<()>,
+    /// Keep `arboard::Clipboard` alive across calls so Linux X11/Wayland clipboard selection
+    /// NEVER gets cleared on drop before Ctrl+V executes!
+    clipboard: StdMutex<Option<arboard::Clipboard>>,
+    last_activity: StdRwLock<Instant>,
 }
 
 impl LinuxPortalController {
@@ -93,7 +96,14 @@ impl LinuxPortalController {
                 false,
             ))),
             frame: Arc::new(StdRwLock::new(FrameState::default())),
-            clipboard_lock: StdMutex::new(()),
+            clipboard: StdMutex::new(None),
+            last_activity: StdRwLock::new(Instant::now()),
+        }
+    }
+
+    fn touch_activity(&self) {
+        if let Ok(mut t) = self.last_activity.write() {
+            *t = Instant::now();
         }
     }
 
@@ -547,6 +557,7 @@ impl DesktopController for LinuxPortalController {
             g.error.clear();
             g.needs_reauth = false;
             self.sync_meta(&g);
+            self.touch_activity();
             info!(node = node_id, width, height, "Rust Wayland Portal active (10fps PipeWire JPEG)");
             Ok(())
         }
@@ -576,6 +587,10 @@ impl DesktopController for LinuxPortalController {
             self.sync_meta(&g);
             (conn, sess, child)
         };
+        if let Ok(mut f) = self.frame.write() {
+            f.jpeg.clear();
+            f.updated_at = None;
+        }
         if let Some(mut c) = child {
             let _ = c.kill().await;
         }
@@ -586,6 +601,7 @@ impl DesktopController for LinuxPortalController {
                     .await;
             }
         }
+        info!("Wayland Portal stopped & desktop/mouse takeover released");
         Ok(self.status_json())
     }
 
@@ -636,6 +652,7 @@ impl DesktopController for LinuxPortalController {
     }
 
     async fn move_mouse_norm(&self, nx: f64, ny: f64) -> Result<(f64, f64)> {
+        self.touch_activity();
         let (sess, node, w, h) = self.get_session_and_dims().await?;
         let x = nx.clamp(0.0, 1.0) * w as f64;
         let y = ny.clamp(0.0, 1.0) * h as f64;
@@ -719,12 +736,14 @@ impl DesktopController for LinuxPortalController {
     }
 
     async fn tap_key(&self, key: &str) -> Result<()> {
+        self.touch_activity();
         self.key_event(key, true).await?;
         tokio::time::sleep(Duration::from_millis(20)).await;
         self.key_event(key, false).await
     }
 
     async fn press_combo(&self, keys: &[String]) -> Result<()> {
+        self.touch_activity();
         let valid: Vec<&str> = keys
             .iter()
             .map(String::as_str)
@@ -786,22 +805,41 @@ impl DesktopController for LinuxPortalController {
     }
 
     fn get_clipboard(&self) -> Result<String> {
-        let _guard = self.clipboard_lock.lock().map_err(|_| anyhow!("clip lock"))?;
+        let mut guard = self.clipboard.lock().map_err(|_| anyhow!("clip lock"))?;
         Self::prime_clipboard_env();
-        let mut cb = arboard::Clipboard::new()?;
-        Ok(cb.get_text().unwrap_or_default())
+        if guard.is_none() {
+            *guard = Some(arboard::Clipboard::new()?);
+        }
+        match guard.as_mut().unwrap().get_text() {
+            Ok(t) => Ok(t),
+            Err(_) => {
+                *guard = Some(arboard::Clipboard::new()?);
+                Ok(guard.as_mut().unwrap().get_text().unwrap_or_default())
+            }
+        }
     }
 
     fn set_clipboard(&self, text: &str) -> Result<()> {
-        let _guard = self.clipboard_lock.lock().map_err(|_| anyhow!("clip lock"))?;
+        let mut guard = self.clipboard.lock().map_err(|_| anyhow!("clip lock"))?;
         Self::prime_clipboard_env();
-        let mut cb = arboard::Clipboard::new()?;
-        cb.set_text(text.to_string())?;
+        if guard.is_none() {
+            *guard = Some(arboard::Clipboard::new()?);
+        }
+        if guard.as_mut().unwrap().set_text(text.to_string()).is_err() {
+            *guard = Some(arboard::Clipboard::new()?);
+            guard.as_mut().unwrap().set_text(text.to_string())?;
+        }
         Ok(())
     }
 
     fn active_window(&self) -> ActiveWindowInfo {
-        // Zero-crash lightweight Linux active window hint without multi-threaded libatspi
         ActiveWindowInfo::default()
+    }
+
+    fn idle_secs(&self) -> u64 {
+        self.last_activity
+            .read()
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0)
     }
 }

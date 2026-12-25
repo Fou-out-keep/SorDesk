@@ -13,19 +13,35 @@ impl Tool for OpenAppTool {
         "open_app"
     }
     fn description(&self) -> &str {
-        "在宿主机桌面环境打开指定应用程序（例如 chrome、code、wechat、terminal、files）"
+        "在宿主机桌面环境打开指定应用程序（例如 chrome、code、wechat、terminal、files；也可传 url 直接用该浏览器打开网页）"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "应用名称或命令名" }
+                "name": { "type": "string", "description": "应用名称或命令名（例如 chrome、wechat、terminal、files）" },
+                "url": { "type": "string", "description": "可选网址，传入时直接用该浏览器打开网页" }
             },
             "required": ["name"]
         })
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
-        let name = args["name"].as_str().unwrap_or("").trim();
+        let name = args["name"]
+            .as_str()
+            .or_else(|| args["app"].as_str())
+            .unwrap_or("")
+            .trim();
+        let url = args["url"]
+            .as_str()
+            .or_else(|| args["arg"].as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://") || s.contains(".com") || s.contains(".cn") || s.contains(".org"));
+
+        if let Some(u) = url {
+            let browser = if name.is_empty() { None } else { Some(name) };
+            let msg = ctx.app_launcher.open_url(u, browser)?;
+            return Ok(json!({ "ok": true, "url": u, "message": msg }));
+        }
         if name.is_empty() {
             return Err(anyhow!("Missing required field: name"));
         }

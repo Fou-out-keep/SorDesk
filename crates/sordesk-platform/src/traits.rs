@@ -30,6 +30,7 @@ pub trait AppLauncher: Send + Sync {
     fn desktop_env(&self) -> HashMap<String, String>;
     fn open_app(&self, name: &str) -> Result<String>;
     fn open_vscode(&self, path: Option<&str>) -> Result<String>;
+    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<String>;
 }
 
 /// Compile-time OS abstraction for screen capture, clipboard, active-window inspection,
@@ -62,4 +63,7 @@ pub trait DesktopController: Send + Sync {
     fn get_clipboard(&self) -> Result<String>;
     fn set_clipboard(&self, text: &str) -> Result<()>;
     fn active_window(&self) -> ActiveWindowInfo;
+    fn idle_secs(&self) -> u64 {
+        0
+    }
 }

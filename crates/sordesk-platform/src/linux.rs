@@ -565,9 +565,11 @@ impl LinuxAppLauncher {
     fn resolve_alias(name: &str) -> Vec<&'static str> {
         let lower = name.trim().to_lowercase();
         match lower.as_str() {
-            "chrome" | "google-chrome" | "浏览器" | "谷歌浏览器" => {
-                vec!["google-chrome", "chromium", "chromium-browser"]
+            "chrome" | "google-chrome" | "google" | "浏览器" | "谷歌" | "谷歌浏览器" => {
+                vec!["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
             }
+            "firefox" | "火狐" | "火狐浏览器" => vec!["firefox"],
+            "edge" | "msedge" => vec!["microsoft-edge", "microsoft-edge-stable"],
             "vscode" | "code" | "vs code" => vec!["code", "codium", "cursor"],
             "wechat" | "weixin" | "微信" => vec!["wechat", "wechat-universal"],
             "terminal" | "终端" => vec!["gnome-terminal", "ptyxis", "alacritty", "kitty", "konsole"],
@@ -696,6 +698,39 @@ impl AppLauncher for LinuxAppLauncher {
             Some(p) if !p.trim().is_empty() => format!("已在 VSCode 打开 {p}"),
             _ => "已启动 VSCode".to_string(),
         })
+    }
+
+    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<String> {
+        let target = if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_string()
+        } else {
+            format!("https://{url}")
+        };
+        let env = self.desktop_env();
+        let mut candidates: Vec<&str> = match browser.map(|b| b.trim().to_lowercase()).as_deref() {
+            Some("firefox" | "火狐" | "火狐浏览器") => vec!["firefox", "xdg-open"],
+            Some("edge" | "msedge") => vec!["microsoft-edge", "xdg-open"],
+            Some("chrome" | "google" | "google-chrome" | "谷歌" | "谷歌浏览器") | None => {
+                vec!["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "xdg-open"]
+            }
+            _ => vec!["google-chrome", "chromium", "firefox", "xdg-open"],
+        };
+        if !candidates.contains(&"xdg-open") {
+            candidates.push("xdg-open");
+        }
+        for c in candidates {
+            if let Some(exe) = Self::find_executable(c) {
+                Command::new(&exe)
+                    .arg(&target)
+                    .envs(&env)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                return Ok(format!("已使用 {} 打开 {}", exe.file_name().unwrap_or_default().to_string_lossy(), target));
+            }
+        }
+        Err(anyhow!("未找到可用浏览器打开 {target}"))
     }
 }
 

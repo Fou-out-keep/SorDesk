@@ -302,6 +302,31 @@ impl AppLauncher for WindowsAppLauncher {
         cmd.spawn()?;
         Ok("已启动 VSCode".to_string())
     }
+
+    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<String> {
+        let target = if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_string()
+        } else {
+            format!("https://{url}")
+        };
+        let mut cmd = Command::new("cmd");
+        match browser.map(|b| b.trim().to_lowercase()).as_deref() {
+            Some("chrome" | "google" | "google-chrome" | "谷歌" | "谷歌浏览器") => {
+                cmd.args(["/C", "start", "", "chrome", &target]);
+            }
+            Some("edge" | "msedge") => {
+                cmd.args(["/C", "start", "", "msedge", &target]);
+            }
+            _ => {
+                cmd.args(["/C", "start", "", &target]);
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(format!("已在浏览器打开 {target}"))
+    }
 }
 
 /// Native Win32 Desktop Controller (GDI screen capture + SendInput injection + arboard clipboard).
