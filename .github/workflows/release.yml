@@ -248,7 +248,7 @@ jobs:
   build-windows-setup:
     name: Build Windows x64 Setup (.exe, Pure Rust Hub)
     needs: [test-rust-workspace, build-rust-hub]
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -374,8 +374,14 @@ jobs:
           } else {
             $IsccPath = $Iscc.Source
           }
-          & $IsccPath "/DAppVersion=$Ver" packaging\windows\recommend-ai.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $isccLog = Join-Path $env:TEMP "iscc_build.log"
+          & $IsccPath "/DAppVersion=$Ver" packaging\windows\recommend-ai.iss 2>&1 | Tee-Object -FilePath $isccLog
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content -Path $isccLog -Tail 30) -join " | "
+            if ($tail.Length -gt 1800) { $tail = $tail.Substring($tail.Length - 1800) }
+            Write-Host "::error::ISCC failed: $tail"
+            exit 1
+          }
           Get-ChildItem dist\sordesk-ai-*-windows-x64-setup.exe | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
