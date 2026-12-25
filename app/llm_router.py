@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -574,7 +575,18 @@ def _cloud_proxy() -> str | None:
 
 
 def _adjust_volume(op: str) -> str:
-    """Fast local PulseAudio/PipeWire volume control via pactl (0 LLM, <20ms)."""
+    """Cross-platform local volume control (Windows SendInput VK_VOLUME_* | Linux pactl; 0 LLM, <20ms)."""
+    if sys.platform == "win32":
+        win_keys = {
+            "mute": ("VolumeMute", "已切换静音状态"),
+            "up": ("VolumeUp", "已调大音量"),
+            "down": ("VolumeDown", "已调小音量"),
+        }
+        kname, ok_msg = win_keys[op]
+        reps = 1 if op == "mute" else 5
+        for _ in range(reps):
+            portal_desktop.tap_key(kname)
+        return ok_msg
     cmds = {
         "mute": (["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"], "已切换静音状态"),
         "up": (["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"], "已调大音量"),
@@ -1499,8 +1511,9 @@ class AgentOrchestrator:
             if portal_stat["active"]
             else "未开启（如需看屏或点击屏幕，请直接调用 enable_desktop_control 弹出电脑系统授权窗口让用户点一下“共享”，不要编造手机开关或用 ask_user 空等）"
         )
+        os_label = "Windows 10/11" if sys.platform == "win32" else "Linux GNOME Wayland"
         env_summary = (
-            f"当前主机实时环境（Linux GNOME Wayland）：\n"
+            f"当前主机实时环境（{os_label}）：\n"
             f"- 桌面控屏: {portal_desc}\n"
             f"{focus_line}"
             f"{playbook_line}"

@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,61 @@ def is_x11_window_tool(command: str) -> bool:
 
 
 def list_running_gui_apps() -> list[str]:
-    """Wayland-safe, zero-subprocess scan of currently running desktop apps via /proc."""
+    """Cross-platform zero-subprocess scan of currently running desktop apps (Linux /proc | Windows EnumWindows)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        win_patterns: list[tuple[str, str]] = [
+            ("wechat", "微信"),
+            ("weixin", "微信"),
+            ("chrome", "Chrome 浏览器"),
+            ("msedge", "Edge 浏览器"),
+            ("antigravity", "Antigravity"),
+            ("obsidian", "Obsidian"),
+            ("code", "VSCode"),
+            ("windowsterminal", "终端"),
+            ("powershell", "终端"),
+            ("explorer", "资源管理器"),
+            ("systemsettings", "系统设置"),
+            ("calculator", "计算器"),
+            ("rustdesk", "RustDesk"),
+        ]
+        found_w: list[str] = []
+        seen_w: set[str] = set()
+        try:
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _cb(hwnd, _lp):
+                if not u32.IsWindowVisible(hwnd) or u32.GetWindowTextLengthW(hwnd) <= 0:
+                    return True
+                pid = wintypes.DWORD(0)
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if not pid.value:
+                    return True
+                hproc = k32.OpenProcess(0x1000, False, pid.value)
+                if not hproc:
+                    return True
+                try:
+                    pbuf = ctypes.create_unicode_buffer(260)
+                    psz = wintypes.DWORD(260)
+                    if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                        exe_low = pbuf.value.rsplit("\\", 1)[-1].lower()
+                        for needle, label in win_patterns:
+                            if label not in seen_w and needle in exe_low:
+                                seen_w.add(label)
+                                found_w.append(label)
+                finally:
+                    k32.CloseHandle(hproc)
+                return True
+
+            u32.EnumWindows(WNDENUMPROC(_cb), 0)
+        except Exception:
+            pass
+        return found_w
+
     patterns: list[tuple[str, str]] = [
         ("wechat", "微信"),
         ("google-chrome", "Chrome 浏览器"),
@@ -137,32 +192,60 @@ def is_external_messaging_window(app_name: str, win_title: str = "") -> bool:
 
 
 def get_system_brief() -> dict[str, Any]:
-    """Fast structured system health snapshot (RAM, disk, running desktop apps)."""
+    """Cross-platform structured system health snapshot (RAM, disk, running desktop apps)."""
     mem_total_gb = 0.0
     mem_avail_gb = 0.0
-    try:
-        meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
-        for line in meminfo.splitlines():
-            if line.startswith("MemTotal:"):
-                mem_total_gb = round(int(line.split()[1]) / (1024 * 1024), 1)
-            elif line.startswith("MemAvailable:"):
-                mem_avail_gb = round(int(line.split()[1]) / (1024 * 1024), 1)
-    except Exception:
-        pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MEMORYSTATUSEX()
+            ms.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                mem_total_gb = round(ms.ullTotalPhys / (1024**3), 1)
+                mem_avail_gb = round(ms.ullAvailPhys / (1024**3), 1)
+        except Exception:
+            pass
+    else:
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total_gb = round(int(line.split()[1]) / (1024 * 1024), 1)
+                elif line.startswith("MemAvailable:"):
+                    mem_avail_gb = round(int(line.split()[1]) / (1024 * 1024), 1)
+        except Exception:
+            pass
     disk_free_gb = 0.0
     disk_total_gb = 0.0
     try:
-        st = shutil.disk_usage("/")
+        disk_root = os.environ.get("SystemDrive", "C:") + "\\" if sys.platform == "win32" else "/"
+        st = shutil.disk_usage(disk_root)
         disk_total_gb = round(st.total / (1024**3), 1)
         disk_free_gb = round(st.free / (1024**3), 1)
     except Exception:
         pass
     load_avg = ""
-    try:
-        load_avg = " ".join(Path("/proc/loadavg").read_text().split()[:3])
-    except Exception:
-        pass
+    if sys.platform != "win32":
+        try:
+            load_avg = " ".join(Path("/proc/loadavg").read_text().split()[:3])
+        except Exception:
+            pass
     return {
+        "platform": "windows" if sys.platform == "win32" else "linux",
         "memory_available_gib": mem_avail_gb,
         "memory_total_gib": mem_total_gb,
         "disk_root_free_gib": disk_free_gb,
@@ -174,12 +257,14 @@ def get_system_brief() -> dict[str, Any]:
 
 def desktop_env() -> dict[str, str]:
     """
-    Build a complete live GNOME Wayland + XWayland display environment dynamically on every launch:
-      - Auto-discovers the per-boot `/run/user/$UID/.mutter-Xwaylandauth.*` cookie so Electron/XWayland
-        apps launched by a boot-started systemd service NEVER fail with missing X11 display authorization!
-      - Auto-detects live `WAYLAND_DISPLAY` and sets `ELECTRON_OZONE_PLATFORM_HINT=auto`.
+    Build a complete live desktop launch environment dynamically on every launch:
+      - Windows: inherits current user desktop environment cleanly.
+      - Linux GNOME Wayland: auto-discovers per-boot `/run/user/$UID/.mutter-Xwaylandauth.*`
+        and sets `ELECTRON_OZONE_PLATFORM_HINT=auto`.
     """
     env = os.environ.copy()
+    if sys.platform == "win32":
+        return env
     uid = os.getuid()
     rt_str = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
@@ -295,8 +380,18 @@ def is_high_risk_command(command: str) -> tuple[bool, str]:
 
 
 def open_vscode(target_path: str = "") -> dict[str, Any]:
-    code_bin = shutil.which("code") or "/snap/bin/code"
-    if not Path(code_bin).exists():
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        cands = [
+            shutil.which("code"),
+            shutil.which("code.cmd"),
+            str(local_app / "Programs" / "Microsoft VS Code" / "Code.exe"),
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ]
+        code_bin = next((c for c in cands if c and Path(c).exists()), "")
+    else:
+        code_bin = shutil.which("code") or "/snap/bin/code"
+    if not code_bin or not Path(code_bin).exists():
         raise RuntimeError("未找到 VSCode (`code`) 可执行文件")
     raw = (target_path or "").strip()
     if not raw:
@@ -309,20 +404,98 @@ def open_vscode(target_path: str = "") -> dict[str, Any]:
             # Fuzzy-resolve shorthand or slightly misspelled folder names via universal workspace index
             resolved = workspace_index.resolve_folder_path(raw)
             expanded = resolved or str(p)
-    subprocess.Popen(
-        [code_bin, expanded],
-        env=desktop_env(),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    return {"launched": "vscode", "path": expanded}
+    popen_kw: dict[str, Any] = {
+        "env": desktop_env(),
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kw["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kw["start_new_session"] = True
+    subprocess.Popen([code_bin, expanded], **popen_kw)
+    return {"launched": "vscode", "path": expanded, "started": True}
+
+
+def _open_app_windows(app_name: str, arg: str = "") -> dict[str, Any]:
+    key = app_name.strip().lower()
+    if key in ("settings", "设置", "系统设置"):
+        os.startfile("ms-settings:")  # type: ignore[attr-defined]
+        return {"launched": app_name, "started": True}
+    if key in ("files", "文件", "文件管理器", "资源管理器", "explorer"):
+        subprocess.Popen(["explorer.exe", arg or workspace_index.default_workspace_dir()])
+        return {"launched": app_name, "started": True}
+    if key in ("calculator", "计算器", "calc"):
+        subprocess.Popen(["calc.exe"])
+        return {"launched": app_name, "started": True}
+    if key in ("terminal", "终端", "命令行", "powershell", "cmd"):
+        term = shutil.which("wt.exe") or shutil.which("powershell.exe") or "cmd.exe"
+        subprocess.Popen([term])
+        return {"launched": app_name, "cmd": [term], "started": True}
+
+    win_candidates: dict[str, list[str]] = {
+        "chrome": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            str(Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        ],
+        "edge": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+        "wechat": [
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+            r"D:\Program Files\Tencent\WeChat\WeChat.exe",
+        ],
+        "obsidian": [
+            str(Path(os.environ.get("LOCALAPPDATA", "")) / "Obsidian" / "Obsidian.exe"),
+        ],
+        "antigravity": [
+            str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Antigravity" / "Antigravity.exe"),
+        ],
+    }
+    alias_map = {
+        "google-chrome": "chrome",
+        "browser": "chrome",
+        "浏览器": "chrome",
+        "谷歌浏览器": "chrome",
+        "msedge": "edge",
+        "微信": "wechat",
+        "笔记": "obsidian",
+        "反重力": "antigravity",
+    }
+    canon = alias_map.get(key, key)
+    exe = shutil.which(canon) or shutil.which(f"{canon}.exe")
+    if not exe:
+        for p_str in win_candidates.get(canon, []):
+            if p_str and Path(p_str).is_file():
+                exe = p_str
+                break
+    if not exe:
+        # Fallback: scan Start Menu .lnk shortcuts matching app_name
+        start_dirs = [
+            Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        for sd in start_dirs:
+            if sd.is_dir():
+                for lnk in sd.rglob("*.lnk"):
+                    if canon in lnk.stem.lower() or key in lnk.stem.lower():
+                        os.startfile(str(lnk))  # type: ignore[attr-defined]
+                        return {"launched": app_name, "shortcut": str(lnk), "started": True}
+        raise RuntimeError(f"未在 Windows 找到应用 `{app_name}`")
+    cmd = [exe] + ([arg] if arg else [])
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"launched": app_name, "cmd": cmd, "started": True}
 
 
 def open_app(app_name: str, arg: str = "") -> dict[str, Any]:
     key = app_name.strip().lower()
     if key in ("vscode", "vs code", "code"):
         return open_vscode(arg)
+    if sys.platform == "win32":
+        return _open_app_windows(app_name, arg)
 
     if key in ("chrome", "google-chrome", "browser") and not arg:
         # Prefer starting CDP-enabled Chrome script if available

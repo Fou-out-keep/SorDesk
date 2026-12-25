@@ -1,0 +1,4 @@
+# Recommend v2.6 — Windows 10/11 Host AI Engine Dependencies
+-r requirements.txt
+mss>=9.0.1
+uiautomation>=2.0.20

@@ -1,0 +1,130 @@
+name: Build & Publish Cross-Platform Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.6.0)'
+        required: true
+        default: 'v2.6.0'
+
+permissions:
+  contents: write
+
+env:
+  RUSTDESK_UPSTREAM_TAG: '1.5.5'
+
+jobs:
+  test-python-backend:
+    name: Test Python Engine (Linux & Windows)
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install backend deps
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            pip install -r requirements-windows.txt
+          else
+            pip install -r requirements.txt
+          fi
+      - name: Compile-check all Python modules
+        shell: bash
+        run: python -m compileall -q app/ tests/
+
+  build-android-apk:
+    name: Build Android ARM64 APK
+    needs: test-python-backend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+      - name: Clone RustDesk upstream & apply Recommend AI overlay
+        run: |
+          git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-build
+          bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-build
+      - name: Build Android ARM64 APK
+        working-directory: rustdesk-build/flutter
+        run: |
+          TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
+          VER="${TAG#v}"
+          flutter pub get
+          flutter build apk --release --target-platform=android-arm64 --build-name="$VER"
+          mkdir -p ../../release-artifacts
+          cp build/app/outputs/flutter-apk/app-release.apk "../../release-artifacts/rustdesk-ai-${TAG}-android-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-artifacts/*.apk
+
+  build-windows-setup:
+    name: Build Windows x64 Setup (.exe)
+    needs: test-python-backend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+      - name: Build portable Windows Python AI hub bundle
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\build_windows_bundle.ps1 -OutDir build\win_bundle -DownloadModels
+      - name: Clone RustDesk upstream & apply Recommend AI overlay
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-ai
+          bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-ai
+      - name: Build RustDesk AI Windows Flutter Client
+        shell: pwsh
+        working-directory: rustdesk-ai\flutter
+        run: |
+          $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $Ver = $Tag.TrimStart("v")
+          flutter pub get
+          flutter build windows --release --build-name=$Ver
+      - name: Package Inno Setup unified installer (.exe)
+        shell: pwsh
+        run: |
+          $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $Ver = $Tag.TrimStart("v")
+          iscc /DAppVersion=$Ver packaging\windows\recommend-ai.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/recommend-ai-*-windows-x64-setup.exe
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-android-apk, build-windows-setup]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-artifacts
+        run: sha256sum * > SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name || inputs.tag }}
+          generate_release_notes: true
+          files: all-artifacts/*

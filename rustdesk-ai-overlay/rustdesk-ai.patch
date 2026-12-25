@@ -104,7 +104,7 @@ index 1e2daac..dc5ca7d 100644
    }
  }
 diff --git a/flutter/lib/desktop/pages/desktop_home_page.dart b/flutter/lib/desktop/pages/desktop_home_page.dart
-index 71e3ede..b792901 100644
+index 71e3ede..3c83be6 100644
 --- a/flutter/lib/desktop/pages/desktop_home_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_home_page.dart
 @@ -6,6 +6,8 @@ import 'package:auto_size_text/auto_size_text.dart';
@@ -224,7 +224,18 @@ index 71e3ede..b792901 100644
    buildTip(BuildContext context) {
      final isOutgoingOnly = bind.isOutgoingOnly();
      return Padding(
-@@ -871,6 +967,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -439,7 +535,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+         await start_service(true);
+       });
+     }
+-    if (!bind.isCustomClient() &&
++    // Recommend AI: hide upstream official RustDesk update card to prevent overwriting AI build
++    if (false &&
++        !bind.isCustomClient() &&
+         updateUrl.isNotEmpty &&
+         !isCardClosed &&
+         bind.mainUriPrefixSync().contains('rustdesk')) {
+@@ -871,6 +969,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
        });
      }
      WidgetsBinding.instance.addObserver(this);
@@ -234,14 +245,29 @@ index 71e3ede..b792901 100644
    }
  
    _updateWindowSize() {
+diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
+index 77d445f..88101b4 100644
+--- a/flutter/lib/desktop/pages/desktop_setting_page.dart
++++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
+@@ -75,7 +75,8 @@ class DesktopSettingPage extends StatefulWidget {
+         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
+       SettingsTabKey.network,
+     if (!bind.isIncomingOnly()) SettingsTabKey.display,
+-    if (!bind.isDisableAccount()) SettingsTabKey.account,
++    // Recommend AI: hide commercial RustDesk Pro Account/Login tab
++    if (false && !bind.isDisableAccount()) SettingsTabKey.account,
+     if (isWindows &&
+         !bind.isDisableSettings() &&
+         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
 diff --git a/flutter/lib/mobile/pages/connection_page.dart b/flutter/lib/mobile/pages/connection_page.dart
-index ff5dc82..6f775c1 100644
+index ff5dc82..6f566a0 100644
 --- a/flutter/lib/mobile/pages/connection_page.dart
 +++ b/flutter/lib/mobile/pages/connection_page.dart
-@@ -84,6 +84,95 @@ class _ConnectionPageState extends State<ConnectionPage> {
+@@ -84,7 +84,97 @@ class _ConnectionPageState extends State<ConnectionPage> {
        slivers: [
          SliverList(
              delegate: SliverChildListDelegate([
+-          if (!bind.isCustomClient() && !isIOS)
 +          if (isAndroid)
 +            Builder(builder: (ctx) {
 +              final isDark = Theme.of(ctx).brightness == Brightness.dark;
@@ -331,9 +357,11 @@ index ff5dc82..6f775c1 100644
 +                ),
 +              );
 +            }),
-           if (!bind.isCustomClient() && !isIOS)
++          // Recommend AI: hide upstream official RustDesk update nag banner
++          if (false && !bind.isCustomClient() && !isIOS)
              Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
            _buildRemoteIDTextField(),
+         ])),
 diff --git a/flutter/lib/mobile/pages/remote_page.dart b/flutter/lib/mobile/pages/remote_page.dart
 index 331be08..7b3afda 100644
 --- a/flutter/lib/mobile/pages/remote_page.dart
@@ -467,6 +495,53 @@ index 331be08..7b3afda 100644
        ]);
  
    Widget getBodyForMobile() {
+diff --git a/flutter/lib/mobile/pages/settings_page.dart b/flutter/lib/mobile/pages/settings_page.dart
+index 7fb7810..b6dfbd4 100644
+--- a/flutter/lib/mobile/pages/settings_page.dart
++++ b/flutter/lib/mobile/pages/settings_page.dart
+@@ -647,7 +647,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+           gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
+         }));
+ 
+-    if (!bind.isCustomClient()) {
++    // Recommend AI: disable upstream RustDesk official auto-update toggle to prevent overwriting AI build
++    if (false && !bind.isCustomClient()) {
+       enhancementsTiles.add(
+         SettingsTile.switchTile(
+           initialValue: _checkUpdateOnStartup,
+@@ -736,7 +737,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+     final settings = SettingsList(
+       sections: [
+         customClientSection,
+-        if (!bind.isDisableAccount())
++        // Recommend AI: hide commercial RustDesk Pro Login section (not required for self-hosted/P2P)
++        if (false && !bind.isDisableAccount())
+           SettingsSection(
+             title: Text(translate('Account')),
+             tiles: [
+@@ -1060,18 +1062,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+           title: Text(translate("About")),
+           tiles: [
+             SettingsTile(
+-                onPressed: (context) async {
+-                  await launchUrl(Uri.parse(url));
+-                },
+-                title: Text('${translate('Version')}: $version'),
+-                value: Padding(
++                title: Text('Recommend AI v2.6.0 (RustDesk $version)'),
++                value: const Padding(
+                   padding: EdgeInsets.symmetric(vertical: 8),
+-                  child: Text('rustdesk.com',
+-                      style: TextStyle(
+-                        decoration: TextDecoration.underline,
+-                      )),
++                  child: Text('AI 语音控屏定制版 · 端到端加密'),
+                 ),
+-                leading: Icon(Icons.info)),
++                leading: Icon(Icons.auto_awesome)),
+             SettingsTile(
+                 title: Text(translate("Build Date")),
+                 value: Padding(
 diff --git a/flutter/lib/models/chat_model.dart b/flutter/lib/models/chat_model.dart
 index 1f0baf1..fbace14 100644
 --- a/flutter/lib/models/chat_model.dart

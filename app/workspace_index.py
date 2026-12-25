@@ -181,7 +181,9 @@ def _uri_to_existing_dir(raw_uri: str) -> Path | None:
         return None
     if raw_uri.startswith("file://"):
         local_path = urllib.parse.unquote(urllib.parse.urlparse(raw_uri).path)
-    elif raw_uri.startswith("/"):
+        if os.name == "nt" and len(local_path) >= 3 and local_path[0] == "/" and local_path[2] == ":":
+            local_path = local_path[1:]
+    elif raw_uri.startswith("/") or (os.name == "nt" and len(raw_uri) >= 3 and raw_uri[1] == ":"):
         local_path = raw_uri
     else:
         return None
@@ -201,7 +203,8 @@ def _discover_workspace_roots() -> list[Path]:
 
     raw_cfg = (getattr(config, "workspace_roots", "") or os.environ.get("WORKSPACE_ROOTS", "")).strip()
     if raw_cfg:
-        for item in re.split(r"[,:;]+", raw_cfg):
+        sep_pat = r"[,;]+" if os.name == "nt" else r"[,:;]+"
+        for item in re.split(sep_pat, raw_cfg):
             p = Path(item.strip()).expanduser()
             try:
                 if p.is_dir():
@@ -233,12 +236,21 @@ def _read_ide_recent_folders(max_items: int = 40) -> list[tuple[str, str]]:
     and read-only SQLite `state.vscdb` (`history.recentlyOpenedPathsList`) without ever locking running IDEs.
     """
     home = Path.home()
-    ide_dirs = [
-        home / ".config" / "Antigravity" / "User" / "globalStorage",
-        home / ".config" / "Code" / "User" / "globalStorage",
-        home / ".config" / "Cursor" / "User" / "globalStorage",
-        home / ".config" / "VSCodium" / "User" / "globalStorage",
-    ]
+    if os.name == "nt":
+        appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        ide_dirs = [
+            appdata / "Antigravity" / "User" / "globalStorage",
+            appdata / "Code" / "User" / "globalStorage",
+            appdata / "Cursor" / "User" / "globalStorage",
+            appdata / "VSCodium" / "User" / "globalStorage",
+        ]
+    else:
+        ide_dirs = [
+            home / ".config" / "Antigravity" / "User" / "globalStorage",
+            home / ".config" / "Code" / "User" / "globalStorage",
+            home / ".config" / "Cursor" / "User" / "globalStorage",
+            home / ".config" / "VSCodium" / "User" / "globalStorage",
+        ]
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
 
@@ -371,7 +383,32 @@ def _scan_workspace_folders(
 
 
 def _scan_installed_apps(max_apps: int = 40) -> list[str]:
-    """Auto-discover installed desktop application names from XDG .desktop entries."""
+    """Auto-discover installed desktop application names (Linux XDG .desktop + Windows Start Menu .lnk)."""
+    names: list[str] = []
+    seen: set[str] = set()
+    if os.name == "nt":
+        start_dirs = [
+            Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        for sd in start_dirs:
+            if not sd.is_dir():
+                continue
+            try:
+                for lnk in sd.rglob("*.lnk"):
+                    nm = lnk.stem.strip()
+                    low = nm.lower()
+                    if any(skip in low for skip in ("uninstall", "卸载", "help", "帮助", "readme")):
+                        continue
+                    if 2 <= len(nm) <= 24 and low not in seen:
+                        seen.add(low)
+                        names.append(nm)
+                        if len(names) >= max_apps:
+                            return names
+            except Exception:
+                continue
+        return names
+
     dirs = [
         Path.home() / ".local" / "share" / "applications",
         Path("/usr/share/applications"),

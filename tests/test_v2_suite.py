@@ -969,3 +969,58 @@ def test_v29_video_seek_timecode_parser_and_anti_blind_click():
             llm_router._ocr_scan_items = orig_ocr
 
     asyncio.run(_test_calibrated_seek())
+
+
+def test_v210_windows_cross_platform_adapter():
+    """
+    Verify Windows 10/11 cross-platform driver & adapter parity (runs safely on Linux too!):
+      1) key_to_win_vk maps all standard hotkeys, arrows, F-keys & media volume keys
+      2) WindowsDesktopController implements the full PortalDesktopController status/drag API contract
+      3) app_playbooks recognizes Windows Explorer / Windows Terminal / Edge
+    """
+    from app.app_playbooks import get_app_playbook_hint
+    from app.windows_desktop import WindowsDesktopController, key_to_win_vk
+
+    # 1. Win32 VK mapping
+    for k, expected in (
+        ("Control_L", 0xA2),
+        ("Return", 0x0D),
+        ("Right", 0x27),
+        ("F5", 0x74),
+        ("VolumeMute", 0xAD),
+        ("VolumeUp", 0xAF),
+        ("VolumeDown", 0xAE),
+        ("c", ord("C")),
+    ):
+        assert key_to_win_vk(k) == expected, f"Bad VK for {k}: {key_to_win_vk(k)}"
+
+    # 2. WindowsDesktopController interface parity + drag_norm button release safety
+    w = WindowsDesktopController()
+    st = w.status()
+    for req_key in ("state", "active", "width", "height", "frame_seq", "gtk_clipboard", "has_restore_token", "needs_reauth"):
+        assert req_key in st, f"Missing status key {req_key}"
+    assert st["platform"] == "windows"
+
+    btn_evts: list[tuple[str, bool]] = []
+    calls = 0
+
+    def _boom_move(nx, ny):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("simulated win32 err")
+        return nx * 1920, ny * 1080
+
+    w.move_mouse_norm = _boom_move  # type: ignore[method-assign]
+    w.mouse_button = lambda b, p: btn_evts.append((b, p))  # type: ignore[method-assign]
+    try:
+        w.drag_norm(0.1, 0.2, 0.8, 0.2, duration=0.04, steps=5)
+        assert False, "Expected simulated drag error"
+    except RuntimeError:
+        pass
+    assert btn_evts == [("left", True), ("left", False)], btn_evts
+
+    # 3. Windows app playbooks
+    assert "Ctrl+L" in get_app_playbook_hint({"app": "explorer", "title": "此电脑"})
+    assert "run_shell" in get_app_playbook_hint({"app": "WindowsTerminal", "title": "PowerShell"})
+    assert "desktop_video_seek" in get_app_playbook_hint({"app": "msedge", "title": "Bilibili"})

@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import struct
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -1198,4 +1199,9 @@ class PortalDesktopController:
             self._type_keysyms(text)
 
 
-portal_desktop = PortalDesktopController()
+if sys.platform == "win32":
+    from .windows_desktop import WindowsDesktopController
+
+    portal_desktop: Any = WindowsDesktopController()
+else:
+    portal_desktop = PortalDesktopController()

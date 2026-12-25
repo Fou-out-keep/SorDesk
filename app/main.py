@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -38,22 +39,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger("recommend.main")
 
-app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.4.0")
+app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.6.0")
 
 _portal_watchdog_task: asyncio.Task | None = None
 _screen_kw_task: asyncio.Task | None = None
 
 
 def _wayland_socket_ready() -> bool:
+    if sys.platform == "win32":
+        return True
     rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     return (rt / "wayland-0").exists() or (rt / "wayland-1").exists()
 
 
 async def _portal_watchdog() -> None:
     """
-    Auto-recover Wayland Portal seamlessly after GNOME screen lock/unlock without leaking sessions:
-      - Only auto-retries silently when a valid `restore_token` exists AND `needs_reauth` is False.
-      - Uses exponential backoff on repeated errors so it NEVER spams Mutter every 15 seconds.
+    Auto-recover Desktop Capture seamlessly (Linux Wayland unlock recovery | Windows auto-keepalive):
+      - Windows: ensures DXGI capture stays running (zero dialogs).
+      - Linux: only auto-retries silently when valid restore_token exists & needs_reauth is False.
     """
     consecutive_errors = 0
     while True:
@@ -63,6 +66,10 @@ async def _portal_watchdog() -> None:
             st = portal_desktop.status()
             if st.get("active"):
                 consecutive_errors = 0
+                continue
+            if sys.platform == "win32":
+                res = await asyncio.to_thread(portal_desktop.start, False, False)
+                consecutive_errors = 0 if res.get("active") else consecutive_errors + 1
                 continue
             if st.get("state") in ("error", "idle") and st.get("has_restore_token") and not st.get("needs_reauth"):
                 if not _wayland_socket_ready():
@@ -102,7 +109,10 @@ async def _portal_watchdog() -> None:
 
 
 async def _startup_portal_when_ready() -> None:
-    """Wait briefly for wayland-0 on fresh boot so restore_token isn't poisoned before GNOME Shell is ready."""
+    """Start desktop capture cleanly on boot (Windows: immediate DXGI; Linux: wait for wayland-0)."""
+    if sys.platform == "win32":
+        await asyncio.to_thread(portal_desktop.start, False, False)
+        return
     for _ in range(16):
         if _wayland_socket_ready():
             break
@@ -130,7 +140,7 @@ async def _screen_keywords_prewarmer() -> None:
 @app.on_event("startup")
 async def _on_startup() -> None:
     global _portal_watchdog_task, _screen_kw_task
-    if (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
+    if sys.platform == "win32" or (ROOT_DIR / "data" / "portal_restore_token.txt").exists():
         asyncio.create_task(_startup_portal_when_ready())
     asyncio.create_task(asyncio.to_thread(asr_service.preload))
     if _portal_watchdog_task is None or _portal_watchdog_task.done():
@@ -267,7 +277,7 @@ async def index():
     return JSONResponse(
         {
             "service": "recommend-ai-engine",
-            "version": "2.4.0",
+            "version": "2.6.0",
             "status": "running",
             "web_ui": False,
             "note": "请在 RustDesk AI 手机端或电脑端原生界面内使用与配置。",
@@ -549,7 +559,7 @@ async def clarify_task(request: Request, body: ClarifyReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.4.0",
+        "version": "2.6.0",
         "architecture": "external_api_plus_cpu_base",
         "web_ui_enabled": False,
         "ocr": await ocr_service.status(),

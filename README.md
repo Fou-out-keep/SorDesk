@@ -1,21 +1,20 @@
-# Recommend v2.5 — 一体化远程控屏与 AI 语音操控框架
+# Recommend v2.6 — 一体化跨平台远程控屏与 AI 语音操控框架
 
-> **一台手机，一个 App，同时搞定 60fps 低延迟远控 + 免提自然语音控全机 + 人工随时接管。**  
-> 将开源 **RustDesk 1.5.5** 端到端加密远控与「**内置零配置纯 CPU 底座 + 统一外部 OpenAI 兼容 API（主大脑 / 语音 / 图标定位）**」深度融合成单一原生软件：默认关闭旧版网页调试台、绝不私自拉起或强杀本机 GPU 进程，界面与交互完全贴合原版 RustDesk 浅色/深色主题，既支持 100% 离线本地模型（Ollama / LM Studio / vLLM / llama.cpp / 本地聚合网关），也支持任意云端 API（阿里云百炼 / OpenAI / 硅基流动 / Gemini）。
+> **一台手机，一个 App，同时搞定 60fps 低延迟远控 + 远程终端/TCP 端口隧道 + 免提自然语音控全机 + 人工随时接管。**  
+> 将开源 **RustDesk 1.5.5** 端到端加密远控与「**内置零配置纯 CPU 底座 + 统一外部 OpenAI 兼容 API（主大脑 / 语音 / 图标定位）**」深度融合成单一原生软件：默认隐藏商业版「登录」与官方覆盖更新弹窗、默认仅监听 `127.0.0.1:8770` 本机回环、绝不私自拉起或强杀本机 GPU 进程；**完整支持 Linux (GNOME Wayland) 与 Windows 10/11 (DXGI + SendInput + UIA)**，既可 100% 离线连本地模型（Ollama / LM Studio / vLLM / llama.cpp / 聚合网关），也可直连任意云端 API（阿里云百炼 / OpenAI / 硅基流动 / Gemini）。
 
 ---
 
 ## 核心优势
 
-| 痛点 | 传统方案 | Recommend v2.3 解决方案 |
+| 痛点 | 传统方案 | Recommend v2.6 解决方案 |
 | :--- | :--- | :--- |
-| **软件割裂、还要开网页配置** | 远控用 RustDesk，AI 控屏或配参数还要另开网页 | **单一原生 RustDesk AI 客户端**：桌面端首页侧栏与手机端全屏设置页均原生适配 RustDesk 主题；旧版浏览器网页路由默认关闭（`ENABLE_WEB_UI=false`） |
-| **配置冲突、手机与电脑不同步** | 手机存一套 URL、电脑存另一套，切设备就失效 | **单一事实源（Single Source of Truth）**：所有模型配置统一保存在被控电脑，手机通过 `__RDAI__` 加密信道实时读写并即时生效 |
-| **后台偷偷拉起/强杀 GPU 进程** | 软件私自扫磁盘权重并启停本地 GPU 模型，抢占显存不可控 | **纯外部 API 架构**：主大脑 VLM、高精度 ASR、图标定位 GUI 全部统一为标准化外部 `URL + Key + Model` 接口；`recommend-hub` 自身 0 GPU 进程、仅 ~95 MB 内存 |
-| **穿网复杂、多开端口** | 语音流/控屏流要单独开 WebSocket/LiveKit 端口、配 HTTPS | **零额外端口**：全链路复用 RustDesk 原生端到端加密消息通道（`__RDAI__:`），P2P 局域网与自建中继全通 |
-| **语音截断 & 英文项目名听错** | 固定静音 900ms 瞎切句；纯 ASR 不认识本地项目目录名 | **Silero VAD v5 + Smart Turn v3.2 语调判停**（520ms 换气保护）+ **零硬编码工作区热词与路径词典** + **逐字直连主大脑不吞词** |
-| **AI 瞎点时刹不住车** | 指令发出后只能干看着 AI 乱点完 | **毫秒级语音插话急停（Barge-In）**：后台操屏期间一开口立刻冻结下一步键鼠点击，说“停/别点” `<1ms` 中止 |
-| **环境强耦合、别人装不上** | 写死本机路径、强依赖特定后端引擎 | **内置 250 MB 纯 CPU 零依赖底座**（VAD + Smart Turn + RapidOCR + SenseVoice-Small 0.23B），任意电脑安装后只需填一个主大脑 API 即可开箱即用 |
+| **软件割裂、界面冗余** | 远控和 AI 控屏分离，原版还带商业版登录和覆盖更新提示 | **单一原生定制客户端**：隐藏无用的 Pro 登录与官方覆盖更新弹窗，界面贴合浅色/深色主题，旧版网页台默认关闭（`ENABLE_WEB_UI=false`） |
+| **配置冲突、手机与电脑不同步** | 手机存一套 URL、电脑存另一套，切设备就失效 | **单一事实源（Single Source of Truth）**：模型配置统一存在被控电脑，手机通过 `__RDAI__` 加密信道实时读写并即时生效 |
+| **端口暴露风险** | 后台服务监听 `0.0.0.0` 易遭公网扫描 | **仅监听 `127.0.0.1:8770` 本机回环** + 零额外端口复用 RustDesk 端到端加密隧道；同时支持 RustDesk 原生 **远程终端 (CMD/Bash)** 与 **TCP 端口隧道（免公网映射 SSH / 本地引擎端口）** |
+| **语音截断 & 英文项目名听错** | 固定静音 900ms 瞎切句；纯 ASR 不认识本地项目目录名 | **Silero VAD v5 + Smart Turn v3.2 语调判停** + **开口瞬间非阻塞视觉预热** + **零硬编码工作区热词与路径词典** + **SSE 流式进度条秒推** |
+| **AI 瞎点、视频进度拖不准** | 盲目猜坐标点击隐藏进度条，卡死在 10 步循环 | **专用 `desktop_video_seek`（CDP 15ms 直跳 / OCR 校准连按）** + **屏外 3 级寻路（应用内搜索 / 本地滚屏找目标）** + **连续盲点熔断** + **160ms 语音插话防死锁急停** |
+| **仅限 Linux / 打包困难** | 强绑定 Wayland、别人装不上 | **Linux + Windows 10/11 双平台原生驱动**（Wayland Portal + 单线程 AT-SPI / DXGI + SendInput + COM UIA）+ **GitHub Actions 三端自动编译发布** |
 
 ---
 
@@ -23,13 +22,13 @@
 
 ```mermaid
 flowchart LR
-    Phone["📱 手机 / 电脑客户端\nRustDesk AI v2.3\n(原生 Light/Dark UI · 60fps 远控 · 0ms 按住说话 · 免提直连)"]
+    Phone["📱 手机 / 电脑客户端\nRustDesk AI v2.6\n(原生 Light/Dark UI · 60fps 远控 · 0ms 按住说话 · 免提直连)"]
 
     subgraph Tunnel["🔒 RustDesk 原生端到端加密信道 (0 额外端口 · P2P / 自建中继通用)"]
         Proto["__RDAI__: / __RDAI_EVT__:\n语音分片 · 16kHz PCM 流 · 远程读写主机配置 · 实时插话 · 歧义反问"]
     end
 
-    subgraph Hub["🖥️ 主机端 Recommend AI 引擎 v2.3 (纯 IPC 后台服务 · 0 GPU 子进程)"]
+    subgraph Hub["🖥️ 主机端 Recommend AI 引擎 v2.6 (127.0.0.1 仅本机回环 · 0 GPU 子进程 · Linux/Windows)"]
         subgraph Base["第 1 层：内置零配置纯 CPU 底座 (~270 MB · 0% GPU · 随包即用)"]
             VAD["Silero VAD v5 + Smart Turn v3.2\n(10 MB · 语调判停 & 插话检测)"]
             ATSPI["Linux AT-SPI 原生控件树\n(8–35 ms · 65ms 硬超时 · 原生按钮直读)"]
@@ -65,57 +64,44 @@ flowchart LR
 
 ---
 
-## 各平台安装包下载与快速获取指令
+## 各平台安装包下载与一键安装
 
-> **仓库地址**：`https://gitee.com/keep__out/recommend`  
-> **Release 发布页**：`https://gitee.com/keep__out/recommend/releases/tag/v2.5.0`
+> **源码仓库**：`https://gitee.com/keep__out/recommend`  
+> **Release 发布页**：`https://gitee.com/keep__out/recommend/releases/tag/v2.6.0`  
+> **分发规范**：Git 仓库仅存轻量源码与构建脚本（不把大体积安装包提交进 Git 历史）；成品安装包统一托管在 Releases，并可通过 `.github/workflows/release.yml` 推送 `v*` 标签自动并行编译发布三端安装包。
 
-### 平台支持与安装包总览（`v2.5.0`）
+### 平台支持与安装包总览（`v2.6.0`）
 
-| 适用环境 / 角色 | 文件名 | 体积 | 状态 | 说明 |
-| :--- | :--- | :---: | :---: | :--- |
-| **Android 手机控制端**（ARM64） | `rustdesk-ai-v2.5.0-android-arm64.apk` | `29 MB` | ✅ 已打包 | 普适化设置页（支持一键复用主大脑网关、零私有端口模板）、0ms 按住说话、免提直连、硬件降噪/AEC |
-| **Ubuntu / Debian Linux 主机 & 控制端**（x86_64） | `rustdesk-ai-v2.5.0-linux-amd64.deb` | `25 MB` | ✅ 已打包 | 首页左侧原生风格「AI 控屏」配置入口，自动拉起本机 AI 引擎并向手机加密转发配置与语音 |
-| **离线纯 CPU 底座模型包**（全平台通用） | `recommend-base-models-v2.3.0.tar.gz` | `189 MB` | ✅ 已打包 | 含 `Silero VAD v5 + Smart Turn v3.2 + SenseVoice-Small + PP-OCRv6 Small`，新机断网也能一键解压即用 |
-| **校验清单** | `SHA256SUMS.txt` | `<1 KB` | ✅ 已生成 | 安装包完整性校验 |
-| **Windows / macOS 控制端**（去控 Linux 主机） | 原版 [RustDesk 客户端](https://github.com/rustdesk/rustdesk/releases) | — | ✅ 可用 | 填同一中继服务器即可高速远控画面 |
-| **Windows / macOS 被控主机 AI 引擎** | — | — | 🚧 规划中 | 阶段 2 路线图：抽象跨平台截屏与键鼠驱动（DXGI/SendInput + ScreenCaptureKit） |
+| 适用环境 / 角色 | 文件名 | 状态 | 说明 |
+| :--- | :--- | :---: | :--- |
+| **Android 手机控制端**（ARM64） | `rustdesk-ai-v2.6.0-android-arm64.apk` | ✅ 已打包 | 隐藏多余 Pro 登录与官方更新弹窗；支持 0ms 按住说话、免提连麦、远程终端与文件传输 |
+| **Ubuntu / Debian Linux 主机 & 控制端**（x86_64） | `rustdesk-ai-v2.6.0-linux-amd64.deb` | ✅ 已打包 | 首页原生「AI 控屏」入口、自动拉起 `recommend-hub`、Wayland Portal 10fps + 单线程 AT-SPI |
+| **Windows 10/11 主机 & 控制端**（x64） | `recommend-ai-v2.6.0-windows-x64-setup.exe` | ✅ 已适配源码与 CI 打包 | 内置便携 Python + DXGI 10fps + Win32 SendInput + UIA 控件树 + 开机自启（推 Tag 由 GitHub Actions 自动出包，或在 Windows 运行 `scripts/build_windows_bundle.ps1` + Inno Setup） |
+| **离线纯 CPU 底座模型包**（全平台通用） | `recommend-base-models-v2.3.0.tar.gz` | ✅ 已打包 | 含 `Silero VAD v5 + Smart Turn v3.2 + SenseVoice-Small + PP-OCRv6 Small`（189 MB），断网解压即用 |
+| **校验清单** | `SHA256SUMS.txt` | ✅ 已生成 | 全安装包完整性校验 |
 
-### 快速下载指令
+### 一键安装指令
 
-#### 方式 1：从 Gitee Release 直接下载（公网通用）
-> 将本地 `dist/` 下 4 个文件上传至 Gitee Release `v2.5.0` 后即可全球直链下载：
+#### Ubuntu / Debian Linux 主机（一行命令装齐引擎 + 客户端 + 自启服务）
 ```bash
-# 下载 Android 手机控制端 APK
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/rustdesk-ai-v2.5.0-android-arm64.apk
-
-# 下载 Ubuntu / Debian Linux 主机端 .deb
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/rustdesk-ai-v2.5.0-linux-amd64.deb
-
-# （可选）下载离线 CPU 底座模型包（免外网拉取模型）
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/recommend-base-models-v2.3.0.tar.gz
-
-# 校验完整性
-curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.5.0/SHA256SUMS.txt
-sha256sum -c --ignore-missing SHA256SUMS.txt
+curl -fsSL https://gitee.com/keep__out/recommend/raw/main/scripts/install_linux.sh | bash
 ```
 
-#### 方式 2：从已运行的主机局域网极速下载（秒传给手机/新电脑）
-主机启动 `recommend-hub` 后，内置了 `/dist` 文件分发接口（查看文件列表：`http://<主机IP>:8770/dist`）：
+#### Windows 10/11 主机（PowerShell 一行命令安装或源码部署）
+```powershell
+irm https://gitee.com/keep__out/recommend/raw/main/scripts/install_windows.ps1 | iex
+```
+
+#### Android 手机控制端（直链下载或 USB 一键安装）
 ```bash
-# 替换 <HOST_IP> 为你主机的局域网或 Tailscale IP
-curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-android-arm64.apk
-curl -fLO http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-linux-amd64.deb
-curl -fLO http://<HOST_IP>:8770/dist/recommend-base-models-v2.3.0.tar.gz
+curl -fLO https://gitee.com/keep__out/recommend/releases/download/v2.6.0/rustdesk-ai-v2.6.0-android-arm64.apk
+# 或 USB 调试直装：
+adb install -r dist/rustdesk-ai-v2.6.0-android-arm64.apk
 ```
-手机浏览器直接打开 `http://<HOST_IP>:8770/dist/rustdesk-ai-v2.5.0-android-arm64.apk` 即可点击下载安装。
 
-#### 本地 `dist/` 文件 SHA-256 校验码（`v2.5.0`）
-```text
-1eddff1d619d156815fab6afc708ff4e2d3e4b54415717fc3d49a5fd3e5cb4f0  rustdesk-ai-v2.5.0-android-arm64.apk
-0fa4d210e608458804b562e1f73a0c1493edf45f8b9e37c9cd1f3639d87eec27  rustdesk-ai-v2.5.0-linux-amd64.deb
-881454fdeb41b8ef24eebce7bc2e5ea655adf185cbec21bd1500b3da17f4ddfd  recommend-base-models-v2.3.0.tar.gz
-```
+### 附：内置远控开发者利器（无需额外开防火墙端口）
+- **远程终端（CMD / PowerShell / Bash）**：在设备卡片点右上角 `⋮` → **「终端」**，手机和电脑均可直接打开加密原生 Shell，免配 SSH 22 端口。
+- **TCP 端口隧道（映射 SSH / 本地 AI 引擎 / Web 服务）**：在电脑端设备卡片点 `⋮` → **「TCP 隧道 / 端口转发」**，可将远端电脑的 `127.0.0.1:22`（SSH）、`127.0.0.1:8731`（本地推理网关）或任意本地开发端口安全映射到本地端口直连。
 
 ---
 
@@ -144,7 +130,7 @@ bash scripts/setup.sh
 ### 第 2 步：安装 RustDesk AI 主机包并在 App 内配好模型（无需开浏览器）
 ```bash
 bash scripts/start.sh --bg
-sudo dpkg -i dist/rustdesk-ai-v2.5.0-linux-amd64.deb
+sudo dpkg -i dist/rustdesk-ai-v2.6.0-linux-amd64.deb
 ```
 > 首次在 GNOME Wayland 启动时，桌面会弹出一次「屏幕共享授权」窗口，勾选「记住选择」并点共享，以后自动静默恢复。电脑端打开 RustDesk AI 时会自动检测并拉起本机 AI 引擎。
 
@@ -165,7 +151,7 @@ sudo dpkg -i dist/rustdesk-ai-v2.5.0-linux-amd64.deb
 3. **独立外部 API**：分别填入硅基流动、OpenAI Whisper 或自托管服务的独立 `Base URL + API Key + Model`。
 
 ### 第 3 步：手机端安装并连接
-1. 安装 `rustdesk-ai-v2.5.0-android-arm64.apk`（USB 调试可一键 `adb install -r dist/rustdesk-ai-v2.5.0-android-arm64.apk`）；
+1. 安装 `rustdesk-ai-v2.6.0-android-arm64.apk`（USB 调试可一键 `adb install -r dist/rustdesk-ai-v2.6.0-android-arm64.apk`）；
 2. 在电脑端和手机端填入相同的自建中继服务器（或留空用公共服务器），手机输入电脑 **9 位设备 ID** 与密码进入桌面；
 3. 右下角 RustDesk 蓝色 **AI 悬浮球亮绿点** 即表示通道就绪：
    - **微信式按住说话**：0ms 即录、松开发送、上滑取消；
@@ -178,28 +164,38 @@ sudo dpkg -i dist/rustdesk-ai-v2.5.0-linux-amd64.deb
 
 ```text
 recommend/
-├── app/                         # 主机端 FastAPI + Wayland Portal + v2.3 后台 IPC 引擎
-│   ├── main.py                  # 内部 IPC 路由 (/api/task, /api/voice, /api/settings, /ws/*)、默认关闭 Web UI
-│   ├── atspi_ctl.py             # Linux AT-SPI 原生控件树扫描直点 (8–35ms · 65ms 硬超时 · 慢应用黑名单)
+├── app/                         # 主机端跨平台 FastAPI + AI 语音控屏后台引擎 (Linux + Windows)
+│   ├── main.py                  # 仅监听 127.0.0.1:8770 的 IPC 路由 (/api/task, /api/voice, /api/settings, /ws/*)
+│   ├── portal_desktop.py        # Linux GNOME Wayland Portal 10fps 截图与键鼠注入（自动在 Windows 切换至 windows_desktop）
+│   ├── windows_desktop.py       # Windows 10/11 DXGI/mss 10fps 截图 + DPI 感知 Win32 SendInput + Unicode 剪贴板
+│   ├── atspi_ctl.py             # 单线程串行原生控件树（Linux AT-SPI / Windows COM UI Automation）
 │   ├── ocr_service.py           # 内置 PP-OCRv6 Small (CPU 4并发+全帧指纹/增量框缓存，静屏 8.8ms，零外部依赖)
-│   ├── workspace_index.py       # 零硬编码跨机工作区热词、IDE 最近项目发现与模糊路径解析
-│   ├── asr_service.py           # 通用语音引擎：独立外部 API / 复用主大脑网关 -> 内置 CPU SenseVoice-Small
-│   ├── gui_grounder.py          # 通用图标定位：独立外部 API / 复用主大脑网关 (窗口 ROI + Zoom-In) -> 主大脑视觉兜底
+│   ├── workspace_index.py       # 跨平台零硬编码工作区热词、IDE 最近项目发现与模糊路径解析
+│   ├── asr_service.py           # 通用语音引擎（含 <1ms 首尾静音裁剪）：外部 API / 复用主大脑网关 -> 内置 CPU SenseVoice
+│   ├── gui_grounder.py          # 通用图标定位：外部 API / 复用主大脑网关 (窗口 ROI + Zoom-In) -> 主大脑视觉兜底
 │   ├── omni_front_brain.py      # 免提精准语音直连路由与实时口令打断检测
-│   ├── turn_detector.py         # Silero VAD v5 + Pipecat Smart Turn v3.2 (两级早退语调判停，0% GPU)
-│   ├── llm_router.py            # 通用 OpenAI 兼容主大脑调度（智能免图、单步闭环、动态思考、OCR 加权拼接）
-│   ├── portal_desktop.py        # GNOME Wayland RemoteDesktop Portal 截图与键鼠注入
-│   ├── system_ctl.py            # 应用启动、模糊目录解析、AT-SPI 焦点窗口感知与高危命令拦截
-│   ├── browser_ctl.py           # Chrome CDP 标签页与对话接管
-│   └── config.py                # 配置加载（data/settings.json > 环境变量 > config.env；支持主大脑网关自动复用）
+│   ├── turn_detector.py         # Silero VAD v5 + Pipecat Smart Turn v3.2 (语调判停 + 160ms 插话防误触，0% GPU)
+│   ├── app_playbooks.py         # 动态轻量应用捷径（VSCode/微信/Chrome/Edge/终端/资源管理器/弹窗检测）
+│   ├── llm_router.py            # 通用 OpenAI 兼容主大脑调度（SSE 流式进度、非阻塞预热、精准视频跳进度、滚屏找目标）
+│   ├── system_ctl.py            # 跨平台应用发现/启动（含 Linux 动态 XAUTHORITY 注入）、焦点感知与高危命令拦截
+│   ├── browser_ctl.py           # Chrome CDP 标签页、对话与 HTML5 视频 15ms 精准控播
+│   └── config.py                # 配置加载（data/settings.json > 环境变量 > config.env；默认 127.0.0.1）
+├── packaging/windows/
+│   └── recommend-ai.iss         # Windows x64 Inno Setup 6 一键安装器脚本（客户端 + 嵌入式 Python 引擎 + 开机自启）
+├── .github/workflows/
+│   └── release.yml              # 推送 v* 标签自动跨平台编译发布 Android APK + Windows Setup + SHA256SUMS
 ├── scripts/
+│   ├── install_linux.sh         # Ubuntu/Debian 一行命令全自动安装脚本
+│   ├── install_windows.ps1      # Windows PowerShell 一行命令全自动安装脚本
+│   ├── build_windows_bundle.ps1 # Windows 便携 Python + 底座模型打包脚本
 │   ├── setup.sh                 # 一键创建 venv、装依赖并下载内置纯 CPU 底座模型
 │   ├── start.sh / stop.sh       # 后台常驻启停（自动适配 systemd 用户服务）
 │   └── start_chrome_cdp.sh      # 启动带 CDP 接管的 Chrome
-├── tests/                       # L1 单元 & 零依赖测试 / L3 实时全链路集成 / L5 稳定性与隔离压测
+├── tests/                       # L1 单元测试 (13项) / L3 实时集成 / L5 稳定性与隔离压测
 ├── rustdesk-ai-overlay/         # RustDesk 1.5.5 -> AI 定制增量补丁与新增源码（AGPL-3.0 合规）
-├── dist/                        # 打包好的 v2.3.0 APK / DEB / 离线底座包 / SHA256SUMS（已入 .gitignore）
-├── requirements.txt             # Python 完整依赖清单
+├── dist/                        # 本地构建产物 v2.6.0 APK / DEB / 离线底座包 / SHA256SUMS（已入 .gitignore）
+├── requirements.txt             # Linux/通用 Python 依赖清单
+├── requirements-windows.txt     # Windows 附加依赖清单（mss + uiautomation）
 ├── config.example.env           # 全配置项注释模板
 └── .gitignore                   # 严格排除密钥、运行日志、权重与构建大文件
 ```

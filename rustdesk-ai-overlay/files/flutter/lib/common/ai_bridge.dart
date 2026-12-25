@@ -132,7 +132,7 @@ class AiBridge {
     }
   }
 
-  /// Auto-ensure local Recommend AI Hub is running on Linux desktop (single-app experience!).
+  /// Auto-ensure local Recommend AI Hub is running on Linux or Windows desktop (single-app experience!).
   Future<bool> ensureLocalHubRunning() async {
     try {
       final resp = await http
@@ -154,14 +154,40 @@ class AiBridge {
           await Future.delayed(const Duration(milliseconds: 1200));
         }
       } catch (_) {}
-      try {
-        final resp = await http
-            .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
-            .timeout(const Duration(seconds: 2));
-        localHubOnline.value = resp.statusCode == 200;
-        return localHubOnline.value;
-      } catch (_) {}
+    } else if (Platform.isWindows) {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final localApp = Platform.environment['LOCALAPPDATA'] ?? '';
+      final hubRoots = <String>[
+        '$exeDir\\hub',
+        if (localApp.isNotEmpty) '$localApp\\RecommendAI\\hub',
+      ];
+      for (final root in hubRoots) {
+        final pyw = File('$root\\python\\pythonw.exe');
+        final py = File('$root\\.venv\\Scripts\\pythonw.exe');
+        final launcher = pyw.existsSync()
+            ? pyw.path
+            : (py.existsSync() ? py.path : '');
+        if (launcher.isNotEmpty) {
+          try {
+            await Process.start(
+              launcher,
+              ['-m', 'app.run_dual'],
+              workingDirectory: root,
+              mode: ProcessStartMode.detached,
+            );
+            await Future.delayed(const Duration(milliseconds: 1800));
+            break;
+          } catch (_) {}
+        }
+      }
     }
+    try {
+      final resp = await http
+          .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
+          .timeout(const Duration(seconds: 2));
+      localHubOnline.value = resp.statusCode == 200;
+      return localHubOnline.value;
+    } catch (_) {}
     localHubOnline.value = false;
     return false;
   }
@@ -783,7 +809,14 @@ class AiBridge {
       case 'desktop_hotkey':
         return '正在执行快捷键...';
       case 'desktop_scroll':
-        return '正在滚动页面...';
+      case 'desktop_scroll_find':
+        return '正在滚动查找目标...';
+      case 'desktop_video_seek':
+        return '正在精准跳转视频进度...';
+      case 'app_search':
+        return '正在应用内搜索...';
+      case 'enable_desktop_control':
+        return '正在唤起桌面控屏授权...';
       case 'run_shell':
         return '正在查询系统信息...';
       case 'wait':
@@ -840,10 +873,13 @@ class AiBridge {
 
   String? _loadAuthToken() {
     if (_cachedToken != null) return _cachedToken;
-    final home = Platform.environment['HOME'] ?? '';
+    final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
+    final localApp = Platform.environment['LOCALAPPDATA'] ?? '';
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = [
       Platform.environment['RUSTDESK_AI_TOKEN_FILE'] ?? '',
-      if (home.isNotEmpty) '$home/WorkSpace/test/ask/recommend/data/auth_token.txt',
+      if (localApp.isNotEmpty) '$localApp\\RecommendAI\\hub\\data\\auth_token.txt',
+      '$exeDir${Platform.pathSeparator}hub${Platform.pathSeparator}data${Platform.pathSeparator}auth_token.txt',
       if (home.isNotEmpty) '$home/.config/recommend/auth_token.txt',
       'data/auth_token.txt',
     ];

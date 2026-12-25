@@ -22,11 +22,11 @@ _APP_PLAYBOOKS: list[tuple[tuple[str, ...], str]] = [
         "浏览器捷径：已连 CDP 时优先 browser_* 工具；无 CDP 时用 app_search(Ctrl+F) 搜页内文字，Ctrl+L 输网址，长页面用 desktop_scroll_find；视频快进/退回/跳转指定分钟秒数一律用 desktop_video_seek（自动读进度并校准，严禁盲点进度条！）。",
     ),
     (
-        ("nautilus", "files", "nemo", "dolphin", "thunar", "文件"),
+        ("nautilus", "files", "nemo", "dolphin", "thunar", "explorer", "文件", "资源管理器"),
         "文件管理器捷径：跳转目录优先 Ctrl+L 输入路径回车；搜当前目录用 app_search(Ctrl+F)；长列表用 desktop_scroll_find。",
     ),
     (
-        ("gnome-terminal", "terminal", "alacritty", "kitty", "wezterm", "konsole", "ptyxis"),
+        ("gnome-terminal", "terminal", "alacritty", "kitty", "wezterm", "konsole", "ptyxis", "windowsterminal", "powershell", "cmd"),
         "终端捷径：查文件/进程/日志优先直接用 run_shell 一步获取结果；终端内复制粘贴用 Ctrl+Shift+C / Ctrl+Shift+V。",
     ),
     (

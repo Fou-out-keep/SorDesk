@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 from difflib import SequenceMatcher
 import logging
+import sys
 import threading
 import time
 from typing import Any, Callable, TypeVar
@@ -91,6 +92,9 @@ class AtspiControlScanner:
     def _check_binding_locked(self) -> bool:
         if self._available is not None:
             return self._available
+        if sys.platform == "win32":
+            self._available = True
+            return True
         try:
             import gi
 
@@ -105,6 +109,145 @@ class AtspiControlScanner:
         except Exception:
             self._available = False
         return self._available
+
+    def _win_snapshot_locked(
+        self,
+        screen_w: int,
+        screen_h: int,
+        scan_controls: bool,
+        budget_ms: float,
+        max_controls: int,
+    ) -> tuple[dict[str, str], list[dict[str, Any]]]:
+        """Single-thread COM STA Windows foreground window + UI Automation (UIA) scanner."""
+        import ctypes
+        from ctypes import wintypes
+
+        t0 = time.perf_counter()
+        sw = max(1, int(screen_w or 1920))
+        sh = max(1, int(screen_h or 1080))
+        empty_info = {"app": "", "title": "", "summary": ""}
+        try:
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            hwnd = u32.GetForegroundWindow()
+            if not hwnd:
+                return empty_info, []
+
+            length = u32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(max(1, length + 1))
+            u32.GetWindowTextW(hwnd, buf, length + 1)
+            title = (buf.value or "").strip()[:120]
+
+            pid = wintypes.DWORD(0)
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            app_name = ""
+            if pid.value:
+                hproc = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if hproc:
+                    try:
+                        pbuf = ctypes.create_unicode_buffer(260)
+                        psz = wintypes.DWORD(260)
+                        if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                            app_name = pbuf.value.rsplit("\\", 1)[-1].rsplit(".", 1)[0]
+                    finally:
+                        k32.CloseHandle(hproc)
+
+            rect = wintypes.RECT()
+            now = time.monotonic()
+            if u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                rw = rect.right - rect.left
+                rh = rect.bottom - rect.top
+                if rw >= 200 and rh >= 150:
+                    nx0 = max(0.0, min(1.0, rect.left / float(sw)))
+                    ny0 = max(0.0, min(1.0, rect.top / float(sh)))
+                    nx1 = max(0.0, min(1.0, rect.right / float(sw)))
+                    ny1 = max(0.0, min(1.0, rect.bottom / float(sh)))
+                    if (nx1 - nx0) >= 0.15 and (ny1 - ny0) >= 0.15:
+                        self._last_win_norm_rect = (nx0, ny0, nx1, ny1)
+                        self._last_win_rect_ts = now
+
+            summary = f"{app_name} | {title[:80]}" if (app_name and title) else (app_name or title)
+            info = {"app": app_name, "title": title, "summary": summary}
+            self._last_app = app_name
+            self._win_info_cache = info
+            self._win_info_ts = now
+
+            controls: list[dict[str, Any]] = []
+            if scan_controls:
+                try:
+                    import uiautomation as auto  # type: ignore[import-not-found]
+
+                    deadline = t0 + (budget_ms / 1000.0)
+                    interactive_types = {
+                        "ButtonControl",
+                        "EditControl",
+                        "MenuItemControl",
+                        "TabItemControl",
+                        "CheckBoxControl",
+                        "RadioButtonControl",
+                        "HyperlinkControl",
+                        "ListItemControl",
+                        "TreeItemControl",
+                        "ComboBoxControl",
+                    }
+                    seen_keys: set[tuple[int, int, str]] = set()
+                    with auto.UIAutomationInitializerInThread():
+                        root = auto.ControlFromHandle(hwnd)
+                        stack = [(root, 0)] if root else []
+                        visited = 0
+                        while stack and visited < 500 and len(controls) < max_controls:
+                            if time.perf_counter() > deadline:
+                                break
+                            node, depth = stack.pop()
+                            visited += 1
+                            if depth > 10:
+                                continue
+                            try:
+                                ctype = node.ControlTypeName
+                                nm = (node.Name or "").strip()
+                                if ctype in interactive_types and nm:
+                                    br = node.BoundingRectangle
+                                    if br and br.width() >= 6 and br.height() >= 6:
+                                        cx = (br.left + br.right) / 2.0
+                                        cy = (br.top + br.bottom) / 2.0
+                                        if 0 <= cx <= sw and 0 <= cy <= sh:
+                                            nx = max(0, min(1000, int(round(cx * 1000.0 / sw))))
+                                            ny = max(0, min(1000, int(round(cy * 1000.0 / sh))))
+                                            clean = nm.replace("\n", " ")[:48]
+                                            dk = (nx // 8, ny // 8, clean.lower())
+                                            if dk not in seen_keys:
+                                                seen_keys.add(dk)
+                                                controls.append(
+                                                    {
+                                                        "nx": nx,
+                                                        "ny": ny,
+                                                        "role": ctype.replace("Control", "").lower(),
+                                                        "name": clean,
+                                                        "app": app_name,
+                                                    }
+                                                )
+                                ch = node.GetFirstChildControl()
+                                sibs = []
+                                cnt = 0
+                                while ch is not None and cnt < 50:
+                                    sibs.append(ch)
+                                    ch = ch.GetNextSiblingControl()
+                                    cnt += 1
+                                for snode in reversed(sibs):
+                                    stack.append((snode, depth + 1))
+                            except Exception:
+                                continue
+                except Exception:
+                    pass
+
+            self._last_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self._last_count = len(controls)
+            self._cache_items = controls
+            self._cache_ts = time.monotonic()
+            return dict(info), list(controls)
+        except Exception as exc:
+            logger.debug("Windows UIA snapshot skipped: %s", exc)
+            return empty_info, []
 
     def _find_active_window_locked(
         self,
@@ -191,6 +334,9 @@ class AtspiControlScanner:
         def _work() -> dict[str, str]:
             if (time.monotonic() - self._win_info_ts) < cache_ttl_sec:
                 return dict(self._win_info_cache)
+            if sys.platform == "win32":
+                info, _ = self._win_snapshot_locked(screen_w, screen_h, False, 45.0, 0)
+                return info
             if not self._check_binding_locked():
                 return {"app": "", "title": "", "summary": ""}
             try:
@@ -230,6 +376,8 @@ class AtspiControlScanner:
             n_now = time.monotonic()
             if (n_now - self._cache_ts) < cache_ttl_sec and (n_now - self._win_info_ts) < cache_ttl_sec:
                 return dict(self._win_info_cache), list(self._cache_items)
+            if sys.platform == "win32":
+                return self._win_snapshot_locked(screen_w, screen_h, True, budget_ms, max_controls)
             if not self._check_binding_locked():
                 return {"app": "", "title": "", "summary": ""}, []
 
@@ -414,10 +562,14 @@ class AtspiControlScanner:
 
     def status(self) -> dict[str, Any]:
         ok = _run_serialized(self._check_binding_locked)
+        if sys.platform == "win32":
+            eng = "Windows UI Automation 原生控件树 (单线程 COM STA · 10–35ms · 0% GPU)"
+        else:
+            eng = "Linux AT-SPI 原生控件树 (单线程串行 · 10–35ms · 0% GPU)" if ok else "未启用 (非 Linux AT-SPI 环境)"
         return {
             "available": ok,
             "serialized_thread": True,
-            "engine": "Linux AT-SPI 原生控件树 (单线程串行 · 10–35ms · 0% GPU)" if ok else "未启用 (非 Linux AT-SPI 环境)",
+            "engine": eng,
             "last_app": self._last_app,
             "last_ms": self._last_ms,
             "last_controls": self._last_count,
