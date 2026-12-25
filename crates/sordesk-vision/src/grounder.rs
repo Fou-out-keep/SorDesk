@@ -82,7 +82,11 @@ impl GuiGrounder {
     ) -> Result<(f64, f64)> {
         let mut builder = Client::builder().timeout(Duration::from_secs(35));
         if is_local_url(base_url) {
-            builder = builder.no_proxy();
+            builder = builder
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(800));
+        } else {
+            builder = builder.connect_timeout(Duration::from_secs(10));
         }
         let client = builder.build()?;
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));

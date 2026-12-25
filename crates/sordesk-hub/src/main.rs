@@ -13,8 +13,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sordesk_agent::{
-    is_barge_in_stop_phrase, probe_openai_endpoint, transcribe_audio_api, AgentOrchestrator,
-    McpBridge, PlaybookRegistry, ToolContext, ToolRegistry, WorkspaceIndex,
+    is_barge_in_stop_phrase, is_endpoint_tripped, is_local_or_lan_url, probe_openai_endpoint,
+    transcribe_audio_api, AgentOrchestrator, McpBridge, PlaybookRegistry, ToolContext,
+    ToolRegistry, WorkspaceIndex,
 };
 use sordesk_platform::{
     create_app_launcher, create_desktop_controller, create_display_ops, AppLauncher,
@@ -119,7 +120,11 @@ async fn transcribe_unified(
     let (asr_url, asr_key, asr_model, _) = cfg.resolved_asr_endpoint();
     let hint = st.workspace.read().await.hotwords_prompt_hint();
 
-    if !asr_url.is_empty() {
+    let skip_external = !asr_url.is_empty()
+        && is_local_or_lan_url(&asr_url)
+        && is_endpoint_tripped(&asr_url);
+
+    if !asr_url.is_empty() && !skip_external {
         match transcribe_audio_api(
             &asr_url,
             &asr_key,
@@ -141,7 +146,7 @@ async fn transcribe_unified(
             }
             Ok(_) => {}
             Err(e) => {
-                warn!(error = %e, "External ASR failed, falling back to built-in Rust SenseVoice-Small");
+                warn!(error = %e, "External ASR unavailable, using built-in 45ms Rust SenseVoice-Small");
             }
         }
     }

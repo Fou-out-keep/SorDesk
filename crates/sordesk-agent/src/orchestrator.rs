@@ -1,5 +1,7 @@
 use crate::instant::{match_instant_command, InstantCommand};
-use crate::llm::{LlmProvider, OpenAiCompatibleBrain};
+use crate::llm::{
+    is_endpoint_tripped, is_local_or_lan_url, LlmProvider, OpenAiCompatibleBrain,
+};
 use crate::playbooks::PlaybookRegistry;
 use crate::tools::{ToolContext, ToolRegistry};
 use anyhow::Result;
@@ -418,29 +420,79 @@ impl AgentOrchestrator {
         include_screen: bool,
         t0: Instant,
     ) -> Result<Value> {
-        let (base_url, api_key, model, short_thinking, eff_mode) = {
+        // Build ordered failover chain based on selected brain mode:
+        // - "openai" / "cloud" / "gpt" -> Cloud first, Local backup
+        // - "local" / "hybrid" -> Local first (skip immediately if 30s circuit-breaker tripped!), Cloud auto-failover!
+        let (mut candidates, mut eff_mode) = {
             let cfg = self.ctx.config.read().await;
-            let m = mode.unwrap_or(&cfg.default_brain_mode).to_string();
-            if m == "cloud" && !cfg.openai_api_key.is_empty() {
-                (
-                    cfg.openai_base_url.clone(),
-                    cfg.openai_api_key.clone(),
-                    cfg.openai_model.clone(),
-                    false,
-                    m,
-                )
+            let raw_m = mode
+                .unwrap_or(&cfg.default_brain_mode)
+                .trim()
+                .to_lowercase();
+            let has_cloud =
+                !cfg.openai_base_url.is_empty() && !cfg.openai_api_key.is_empty() && !cfg.openai_model.is_empty();
+            let has_local = !cfg.local_llm_base_url.is_empty() && !cfg.local_llm_model.is_empty();
+
+            let local_ep = (
+                cfg.local_llm_base_url.clone(),
+                cfg.local_llm_api_key.clone(),
+                cfg.local_llm_model.clone(),
+                cfg.short_thinking_enabled,
+                "local".to_string(),
+            );
+            let cloud_ep = (
+                cfg.openai_base_url.clone(),
+                cfg.openai_api_key.clone(),
+                cfg.openai_model.clone(),
+                false,
+                "openai".to_string(),
+            );
+
+            let mut list = Vec::new();
+            let prefer_cloud = matches!(raw_m.as_str(), "openai" | "cloud" | "gpt");
+            if prefer_cloud {
+                if has_cloud {
+                    list.push(cloud_ep);
+                }
+                if has_local {
+                    list.push(local_ep);
+                }
             } else {
-                (
-                    cfg.local_llm_base_url.clone(),
-                    cfg.local_llm_api_key.clone(),
-                    cfg.local_llm_model.clone(),
-                    cfg.short_thinking_enabled,
-                    m,
-                )
+                let local_down = is_local_or_lan_url(&cfg.local_llm_base_url)
+                    && is_endpoint_tripped(&cfg.local_llm_base_url);
+                if has_local && !local_down {
+                    list.push(local_ep.clone());
+                }
+                if has_cloud {
+                    list.push(cloud_ep);
+                }
+                if has_local && local_down {
+                    // Keep as last resort if cloud wasn't configured
+                    if list.is_empty() {
+                        list.push(local_ep);
+                    }
+                }
             }
+            let effective = list
+                .first()
+                .map(|c| c.4.clone())
+                .unwrap_or_else(|| raw_m.clone());
+            (list, effective)
         };
 
-        let brain = OpenAiCompatibleBrain::new(base_url, api_key, model.clone());
+        if candidates.is_empty() {
+            let err_evt = json!({
+                "type": "task_error",
+                "ok": false,
+                "error": "未配置任何可用的本地或云端大模型 API，请点击右上角设置填入。",
+                "elapsed_ms": t0.elapsed().as_millis(),
+            });
+            self.emit(err_evt.clone());
+            return Ok(err_evt);
+        }
+
+        let mut active_idx = 0usize;
+        let model = candidates[0].2.clone();
         let tool_catalog = self.tools.read().await.prompt_catalog();
         let vision_needed = include_screen && needs_screen_vision(instruction);
 
@@ -483,37 +535,65 @@ impl AgentOrchestrator {
             }
             self.wait_if_barge_paused().await;
 
-            let tx = self.events_tx.clone();
-            let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
-            let resp = match brain
-                .chat_stream(
-                    messages.clone(),
-                    short_thinking,
-                    Box::new(move |thought| {
-                        let _ = tx.send(json!({
-                            "type": "step",
-                            "evt_id": base_evt_id,
-                            "step": step,
-                            "action": "thinking",
-                            "thought": thought,
-                        }));
-                    }),
-                )
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!(error = %e, "LLM call failed");
-                    let err_evt = json!({
-                        "type": "task_error",
-                        "ok": false,
-                        "error": format!("模型调用失败: {e}"),
-                        "elapsed_ms": t0.elapsed().as_millis(),
-                    });
-                    self.emit(err_evt.clone());
-                    return Ok(err_evt);
+            // Call active brain with automatic seamless failover to next candidate (e.g. Local -> Cloud)!
+            let mut resp_opt = None;
+            let mut last_err = String::new();
+            while active_idx < candidates.len() {
+                let (ref url, ref key, ref mdl, short_think, ref label) = candidates[active_idx];
+                let brain = OpenAiCompatibleBrain::new(url.clone(), key.clone(), mdl.clone());
+                let tx = self.events_tx.clone();
+                let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
+                match brain
+                    .chat_stream(
+                        messages.clone(),
+                        short_think,
+                        Box::new(move |thought| {
+                            let _ = tx.send(json!({
+                                "type": "step",
+                                "evt_id": base_evt_id,
+                                "step": step,
+                                "action": "thinking",
+                                "thought": thought,
+                            }));
+                        }),
+                    )
+                    .await
+                {
+                    Ok(r) => {
+                        eff_mode = label.clone();
+                        resp_opt = Some(r);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        warn!(model = %mdl, error = %last_err, "Brain call failed; trying failover");
+                        active_idx += 1;
+                        if active_idx < candidates.len() {
+                            let next_mdl = &candidates[active_idx].2;
+                            let next_label = &candidates[active_idx].4;
+                            eff_mode = next_label.clone();
+                            self.emit(json!({
+                                "type": "step",
+                                "step": step,
+                                "action": "failover",
+                                "thought": format!("主模型未在线，已自动切换 {next_mdl}"),
+                            }));
+                        }
+                    }
                 }
+            }
+
+            let Some(resp) = resp_opt else {
+                let err_evt = json!({
+                    "type": "task_error",
+                    "ok": false,
+                    "error": format!("模型调用失败: {last_err}"),
+                    "elapsed_ms": t0.elapsed().as_millis(),
+                });
+                self.emit(err_evt.clone());
+                return Ok(err_evt);
             };
+            let _ = &mut candidates;
 
             let Some(parsed) = resp.parsed else {
                 final_reply = resp.raw_content.trim().to_string();

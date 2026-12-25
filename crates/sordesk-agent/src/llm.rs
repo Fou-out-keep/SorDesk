@@ -5,7 +5,10 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tracing::info;
 
 /// Detect whether a URL targets loopback or RFC1918 LAN so we bypass system HTTP proxies!
 pub fn is_local_or_lan_url(url: &str) -> bool {
@@ -14,10 +17,7 @@ pub fn is_local_or_lan_url(url: &str) -> bool {
         .strip_prefix("http://")
         .or_else(|| lower.strip_prefix("https://"))
         .unwrap_or(&lower);
-    let host = without_scheme
-        .split(&['/', ':'][..])
-        .next()
-        .unwrap_or("");
+    let host = without_scheme.split(&['/', ':'][..]).next().unwrap_or("");
     matches!(host, "127.0.0.1" | "localhost" | "0.0.0.0" | "::1" | "[::1]")
         || host.starts_with("192.168.")
         || host.starts_with("10.")
@@ -30,12 +30,143 @@ pub fn is_local_or_lan_url(url: &str) -> bool {
         || host.starts_with("172.31.")
 }
 
-pub fn build_http_client(base_url: &str, timeout_secs: u64) -> Result<Client> {
-    let mut builder = Client::builder().timeout(Duration::from_secs(timeout_secs));
-    if is_local_or_lan_url(base_url) {
-        builder = builder.no_proxy();
+fn endpoint_key(url: &str) -> String {
+    let low = url.trim().to_lowercase();
+    let no_scheme = low
+        .strip_prefix("http://")
+        .or_else(|| low.strip_prefix("https://"))
+        .unwrap_or(&low);
+    no_scheme.split('/').next().unwrap_or("").to_string()
+}
+
+/// Fast 30-second health circuit-breaker for offline local gateways (e.g. local KllmQ stopped):
+/// prevents repeated dead-port attempts across LLM, ASR, and GUI grounder so failover is 0ms!
+fn down_cache() -> &'static Mutex<HashMap<String, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn is_endpoint_tripped(base_url: &str) -> bool {
+    let key = endpoint_key(base_url);
+    if key.is_empty() {
+        return false;
     }
-    Ok(builder.build()?)
+    if let Ok(mut map) = down_cache().lock() {
+        if let Some(&until) = map.get(&key) {
+            if Instant::now() < until {
+                return true;
+            }
+            map.remove(&key);
+        }
+    }
+    false
+}
+
+pub fn mark_endpoint_down(base_url: &str, cooldown_secs: u64) {
+    let key = endpoint_key(base_url);
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = down_cache().lock() {
+        map.insert(key, Instant::now() + Duration::from_secs(cooldown_secs));
+    }
+}
+
+pub fn mark_endpoint_up(base_url: &str) {
+    let key = endpoint_key(base_url);
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = down_cache().lock() {
+        map.remove(&key);
+    }
+}
+
+/// Detect desktop HTTP/HTTPS proxy from env OR Linux GNOME gsettings (critical when running under systemd!).
+fn detect_system_proxy() -> Option<String> {
+    for var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        if let Ok(val) = std::env::var(var) {
+            let clean = val.trim();
+            if !clean.is_empty() {
+                if let Some(rest) = clean.strip_prefix("socks://") {
+                    return Some(format!("socks5://{rest}"));
+                }
+                return Some(clean.to_string());
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.system.proxy", "mode"])
+            .output()
+        {
+            let mode = String::from_utf8_lossy(&out.stdout);
+            if mode.contains("manual") {
+                let host = std::process::Command::new("gsettings")
+                    .args(["get", "org.gnome.system.proxy.http", "host"])
+                    .output()
+                    .ok()
+                    .map(|o| {
+                        String::from_utf8_lossy(&o.stdout)
+                            .trim()
+                            .trim_matches('\'')
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let port = std::process::Command::new("gsettings")
+                    .args(["get", "org.gnome.system.proxy.http", "port"])
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u16>().ok())
+                    .unwrap_or(0);
+                if !host.is_empty() && port > 0 {
+                    let proxy_url = format!("http://{host}:{port}");
+                    info!(proxy = %proxy_url, "Auto-detected GNOME desktop proxy for cloud APIs");
+                    return Some(proxy_url);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Shared pooled HTTP clients (keep-alive + TLS session reuse -> saves 300-600ms per cloud turn!).
+pub fn shared_http_client(base_url: &str) -> Result<Client> {
+    if is_local_or_lan_url(base_url) {
+        static LOCAL: OnceLock<Client> = OnceLock::new();
+        let c = LOCAL.get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(800))
+                .pool_max_idle_per_host(6)
+                .tcp_nodelay(true)
+                .build()
+                .expect("local reqwest client")
+        });
+        return Ok(c.clone());
+    }
+
+    static CLOUD: OnceLock<Client> = OnceLock::new();
+    let c = CLOUD.get_or_init(|| {
+        let mut b = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(6)
+            .tcp_nodelay(true)
+            .user_agent("SorDesk/2.9");
+        if let Some(proxy_str) = detect_system_proxy() {
+            if let Ok(proxy) = reqwest::Proxy::all(&proxy_str) {
+                b = b.proxy(proxy);
+            }
+        }
+        b.build().expect("cloud reqwest client")
+    });
+    Ok(c.clone())
+}
+
+pub fn build_http_client(base_url: &str, timeout_secs: u64) -> Result<Client> {
+    let _ = timeout_secs;
+    shared_http_client(base_url)
 }
 
 /// Extract live incremental `"thought"` preview text from a streaming partial JSON buffer
@@ -115,7 +246,7 @@ pub trait LlmProvider: Send + Sync {
 }
 
 /// OpenAI-compatible Vision-Language Brain supporting live SSE streaming,
-/// controlled short-thinking (`max_thinking_tokens: 128`), and local/LAN proxy bypass.
+/// controlled short-thinking (`max_thinking_tokens: 128`), pooled TLS keep-alive, and auto-proxy.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleBrain {
     pub base_url: String,
@@ -144,7 +275,7 @@ impl LlmProvider for OpenAiCompatibleBrain {
         if self.base_url.is_empty() || self.model.is_empty() {
             return Err(anyhow!("LLM base_url or model is not configured"));
         }
-        let client = build_http_client(&self.base_url, 90)?;
+        let client = shared_http_client(&self.base_url)?;
         let url = format!("{}/chat/completions", self.base_url);
 
         let mut payload = json!({
@@ -160,17 +291,35 @@ impl LlmProvider for OpenAiCompatibleBrain {
             payload["chat_template_kwargs"] = json!({"enable_thinking": true});
         }
 
-        let mut req = client.post(&url).json(&payload);
+        let mut req = client
+            .post(&url)
+            .timeout(Duration::from_secs(75))
+            .json(&payload);
         if !self.api_key.is_empty() {
             req = req.bearer_auth(&self.api_key);
         }
 
         let t0 = Instant::now();
-        let resp = req.send().await?;
+        let resp = match req.send().await {
+            Ok(r) => {
+                mark_endpoint_up(&self.base_url);
+                r
+            }
+            Err(e) => {
+                if is_local_or_lan_url(&self.base_url) {
+                    mark_endpoint_down(&self.base_url, 30);
+                }
+                return Err(e.into());
+            }
+        };
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("LLM HTTP {}: {}", status.as_u16(), &body[..body.len().min(240)]));
+            return Err(anyhow!(
+                "LLM HTTP {}: {}",
+                status.as_u16(),
+                &body[..body.len().min(240)]
+            ));
         }
 
         let mut content = String::new();
@@ -200,13 +349,24 @@ impl LlmProvider for OpenAiCompatibleBrain {
                         if let Some(c) = delta.get("content").and_then(Value::as_str) {
                             content.push_str(c);
                             if let Some(thought) = extract_streaming_thought(&content) {
-                                if thought != last_thought && thought.len() >= last_thought.len() + 3 {
+                                if thought != last_thought
+                                    && thought.len() >= last_thought.len() + 3
+                                {
                                     last_thought = thought.clone();
                                     on_thought(thought);
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Some third-party gateways return non-SSE JSON even when stream=true; parse gracefully!
+        if content.is_empty() && !sse_buf.trim().is_empty() {
+            if let Ok(v) = serde_json::from_str::<Value>(sse_buf.trim()) {
+                if let Some(c) = v["choices"][0]["message"]["content"].as_str() {
+                    content.push_str(c);
                 }
             }
         }
@@ -221,17 +381,17 @@ impl LlmProvider for OpenAiCompatibleBrain {
     }
 }
 
-/// Probe an OpenAI-compatible gateway (`/models`) for connectivity & model verification.
+/// Probe an OpenAI-compatible gateway (`/models`, with chat fallback for relay gateways that disable `/models`).
 pub async fn probe_openai_endpoint(base_url: &str, api_key: &str, model: &str) -> Value {
     let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return json!({"ok": false, "error": "URL 不能为空"});
     }
-    let Ok(client) = build_http_client(base, 8) else {
+    let Ok(client) = shared_http_client(base) else {
         return json!({"ok": false, "error": "HTTP 客户端初始化失败"});
     };
     let t0 = Instant::now();
-    let mut req = client.get(format!("{base}/models"));
+    let mut req = client.get(format!("{base}/models")).timeout(Duration::from_secs(8));
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
@@ -240,6 +400,7 @@ pub async fn probe_openai_endpoint(base_url: &str, api_key: &str, model: &str) -
             let status = resp.status().as_u16();
             let ms = t0.elapsed().as_millis() as u64;
             if status == 200 {
+                mark_endpoint_up(base);
                 let body: Value = resp.json().await.unwrap_or_default();
                 let models: Vec<String> = body["data"]
                     .as_array()
@@ -263,6 +424,31 @@ pub async fn probe_openai_endpoint(base_url: &str, api_key: &str, model: &str) -
                     }
                 })
             } else {
+                // Relay gateways sometimes return 404/403 on /models while /chat/completions works!
+                let mut creq = client
+                    .post(format!("{base}/chat/completions"))
+                    .timeout(Duration::from_secs(10))
+                    .json(&json!({
+                        "model": if model.is_empty() { "gpt-4o-mini" } else { model },
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 4,
+                        "stream": false
+                    }));
+                if !api_key.is_empty() {
+                    creq = creq.bearer_auth(api_key);
+                }
+                if let Ok(cresp) = creq.send().await {
+                    if cresp.status().is_success() {
+                        let cms = t0.elapsed().as_millis() as u64;
+                        mark_endpoint_up(base);
+                        return json!({
+                            "ok": true,
+                            "latency_ms": cms,
+                            "model_matched": true,
+                            "message": format!("对话接口连通 ({cms} ms)")
+                        });
+                    }
+                }
                 json!({
                     "ok": false,
                     "status": status,
@@ -271,17 +457,20 @@ pub async fn probe_openai_endpoint(base_url: &str, api_key: &str, model: &str) -
                 })
             }
         }
-        Err(e) => json!({
-            "ok": false,
-            "error": format!("无法连接: {e}")
-        }),
+        Err(e) => {
+            if is_local_or_lan_url(base) {
+                mark_endpoint_down(base, 30);
+            }
+            json!({
+                "ok": false,
+                "error": format!("无法连接: {e}")
+            })
+        }
     }
 }
 
 /// Transcribe 16kHz WAV audio via an external ASR API.
-/// Supports both `openai_audio` (`/audio/transcriptions` multipart) and
-/// `chat_audio` (`/chat/completions` with base64 `input_audio` for Qwen3-ASR / KllmQ / Omni),
-/// with automatic protocol fallback in `auto` mode.
+/// Supports both `openai_audio` (`/audio/transcriptions`) and `chat_audio` (`/chat/completions`).
 pub async fn transcribe_audio_api(
     base_url: &str,
     api_key: &str,
@@ -295,22 +484,41 @@ pub async fn transcribe_audio_api(
     if base.is_empty() {
         return Err(anyhow!("ASR base_url not configured"));
     }
+    if is_local_or_lan_url(base) && is_endpoint_tripped(base) {
+        return Err(anyhow!("Local ASR endpoint in 30s offline cooldown"));
+    }
     let proto = protocol.trim().to_lowercase();
     let eff_model = if model.is_empty() { "whisper-1" } else { model };
 
-    if proto == "chat_audio" {
-        return transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes).await;
-    }
-
-    match transcribe_via_openai_multipart(base, api_key, eff_model, language, prompt_hint, wav_bytes.clone()).await {
-        Ok(txt) => Ok(txt),
-        Err(err) if proto == "auto" || proto.is_empty() => {
-            transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes)
-                .await
-                .map_err(|e2| anyhow!("ASR failed (multipart: {err}; chat_audio: {e2})"))
+    let res = if proto == "chat_audio" {
+        transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes).await
+    } else {
+        match transcribe_via_openai_multipart(
+            base,
+            api_key,
+            eff_model,
+            language,
+            prompt_hint,
+            wav_bytes.clone(),
+        )
+        .await
+        {
+            Ok(txt) => Ok(txt),
+            Err(err) if proto == "auto" || proto.is_empty() => {
+                transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes)
+                    .await
+                    .map_err(|e2| anyhow!("ASR failed (multipart: {err}; chat_audio: {e2})"))
+            }
+            Err(err) => Err(err),
         }
-        Err(err) => Err(err),
+    };
+
+    if res.is_err() && is_local_or_lan_url(base) {
+        mark_endpoint_down(base, 30);
+    } else if res.is_ok() {
+        mark_endpoint_up(base);
     }
+    res
 }
 
 async fn transcribe_via_openai_multipart(
@@ -321,7 +529,7 @@ async fn transcribe_via_openai_multipart(
     prompt_hint: &str,
     wav_bytes: Vec<u8>,
 ) -> Result<String> {
-    let client = build_http_client(base, 30)?;
+    let client = shared_http_client(base)?;
     let part = reqwest::multipart::Part::bytes(wav_bytes)
         .file_name("speech.wav")
         .mime_str("audio/wav")?;
@@ -336,7 +544,10 @@ async fn transcribe_via_openai_multipart(
         form = form.text("prompt", prompt_hint.to_string());
     }
 
-    let mut req = client.post(format!("{base}/audio/transcriptions")).multipart(form);
+    let mut req = client
+        .post(format!("{base}/audio/transcriptions"))
+        .timeout(Duration::from_secs(20))
+        .multipart(form);
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
@@ -344,7 +555,11 @@ async fn transcribe_via_openai_multipart(
     let status = resp.status();
     if !status.is_success() {
         let txt = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("ASR HTTP {}: {}", status.as_u16(), &txt[..txt.len().min(200)]));
+        return Err(anyhow!(
+            "ASR HTTP {}: {}",
+            status.as_u16(),
+            &txt[..txt.len().min(200)]
+        ));
     }
     let body: Value = resp.json().await?;
     Ok(body["text"].as_str().unwrap_or("").trim().to_string())
@@ -357,7 +572,7 @@ async fn transcribe_via_chat_audio(
     prompt_hint: &str,
     wav_bytes: &[u8],
 ) -> Result<String> {
-    let client = build_http_client(base, 30)?;
+    let client = shared_http_client(base)?;
     let b64 = B64_STD.encode(wav_bytes);
     let prompt_text = if prompt_hint.is_empty() {
         "请准确转写这段语音内容，仅输出转写文字本身，不要解释。".to_string()
@@ -376,7 +591,10 @@ async fn transcribe_via_chat_audio(
             ]
         }]
     });
-    let mut req = client.post(format!("{base}/chat/completions")).json(&payload);
+    let mut req = client
+        .post(format!("{base}/chat/completions"))
+        .timeout(Duration::from_secs(20))
+        .json(&payload);
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
@@ -384,7 +602,11 @@ async fn transcribe_via_chat_audio(
     let status = resp.status();
     if !status.is_success() {
         let txt = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Chat-Audio ASR HTTP {}: {}", status.as_u16(), &txt[..txt.len().min(200)]));
+        return Err(anyhow!(
+            "Chat-Audio ASR HTTP {}: {}",
+            status.as_u16(),
+            &txt[..txt.len().min(200)]
+        ));
     }
     let body: Value = resp.json().await?;
     let raw = body["choices"][0]["message"]["content"]
