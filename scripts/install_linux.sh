@@ -4,7 +4,7 @@
 #   curl -fsSL https://gitee.com/keep__out/recommend/raw/main/scripts/install_linux.sh | bash
 set -euo pipefail
 
-VERSION="${SORDESK_VERSION:-v2.7.0}"
+VERSION="${SORDESK_VERSION:-v2.7.1}"
 REPO_URL="${SORDESK_REPO_URL:-https://gitee.com/keep__out/recommend}"
 INSTALL_DIR="${SORDESK_DIR:-$HOME/sordesk-ai}"
 

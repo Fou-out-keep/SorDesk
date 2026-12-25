@@ -2,7 +2,7 @@
 ; Bundles RustDesk AI Windows Client + Portable Python AI Engine + Auto-Start Task
 
 #ifndef AppVersion
-  #define AppVersion "2.7.0"
+  #define AppVersion "2.7.1"
 #endif
 #ifndef ClientBuildDir
   #define ClientBuildDir "..\..\rustdesk-ai\flutter\build\windows\x64\runner\Release"

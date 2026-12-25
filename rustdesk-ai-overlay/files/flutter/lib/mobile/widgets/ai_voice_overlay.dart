@@ -7,12 +7,12 @@ import 'package:get/get.dart';
 import '../../common/ai_bridge.dart';
 import '../../common/widgets/ai_settings_sheet.dart';
 
-const Color _kRdAccent = Color(0xFF0071FF);
-const Color _kRdAccentLight = Color(0xFF2C8CFF);
-const Color _kRdDarkBg = Color(0xFF18191E);
-const Color _kRdDarkCard = Color(0xFF24252B);
-const Color _kRdLightCard = Color(0xFFEFEFF2);
-const Color _kRdLightBorder = Color(0xFFE2E4EA);
+const Color _kRdAccent = Color(0xFF0EA5E9);
+const Color _kRdAccentLight = Color(0xFF2DD4BF);
+const Color _kRdDarkBg = Color(0xFF0F1526);
+const Color _kRdDarkCard = Color(0xFF172038);
+const Color _kRdLightCard = Color(0xFFF1F5F9);
+const Color _kRdLightBorder = Color(0xFFCBD5E1);
 
 /// Flagship frosted-glass AI Voice Orb & Control Drawer mounted over
 /// RustDesk's native 60fps remote desktop canvas.
@@ -244,9 +244,17 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
     final size = mq.size;
-    final bottomInset = mq.viewInsets.bottom;
+    final rawBottomInset = mq.viewInsets.bottom;
 
-    return Obx(() {
+    return LayoutBuilder(builder: (context, constraints) {
+      final availH =
+          constraints.maxHeight.isFinite ? constraints.maxHeight : size.height;
+      // Avoid double-applying keyboard inset if ancestor Scaffold already resized!
+      final bottomInset =
+          (rawBottomInset > 0 && availH + 40 < size.height) ? 0.0 : rawBottomInset;
+      final usableH = (availH - bottomInset).clamp(160.0, 2000.0);
+
+      return Obx(() {
       final panelOpen = _ai.panelOpen.value;
       final rec = _ai.isRecording.value || _holdingPtt;
       final cancel = _ai.recordCancelling.value;
@@ -320,9 +328,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               final compactKb = _textInputMode;
               final isDark = Theme.of(ctx).brightness == Brightness.dark;
               final sheetBg =
-                  isDark ? const Color(0xF018191E) : const Color(0xFAFFFFFF);
-              final sheetBorder = isDark ? Colors.white12 : _kRdLightBorder;
-              final dividerColor = isDark ? Colors.white12 : _kRdLightBorder;
+                  isDark ? const Color(0xF210172B) : const Color(0xFAFFFFFF);
+              final sheetBorder =
+                  isDark ? const Color(0x5538BDF8) : _kRdLightBorder;
+              final dividerColor =
+                  isDark ? const Color(0x2638BDF8) : _kRdLightBorder;
               return Positioned(
                 left: 10,
                 right: 10,
@@ -337,10 +347,11 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                         key: const Key('rdai_control_drawer'),
                         constraints: BoxConstraints(
                           maxHeight: compactKb
-                              ? ((size.height - bottomInset) * 0.30)
-                                  .clamp(112.0, 200.0)
-                              : ((size.height - bottomInset) * 0.46)
-                                  .clamp(220.0, 480.0),
+                              ? (usableH * 0.34).clamp(136.0, 200.0)
+                              : math.min(
+                                  (usableH * 0.46).clamp(292.0, 480.0),
+                                  (usableH - 10.0).clamp(220.0, 480.0),
+                                ),
                         ),
                         decoration: BoxDecoration(
                           color: sheetBg,
@@ -408,6 +419,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         ],
       );
     });
+    });
   }
 
   Widget _buildNoticePill(String text) {
@@ -452,8 +464,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
             ? const [Color(0xFF991B1B), Color(0xFF7F1D1D)]
             : const [Color(0xFFEF4444), Color(0xFFDC2626)])
         : run
-            ? const [_kRdAccent, _kRdAccentLight]
-            : const [_kRdAccent, _kRdAccentLight];
+            ? const [Color(0xFF0284C7), Color(0xFF14B8A6)]
+            : const [Color(0xFF1E2B6B), Color(0xFF0284C7), Color(0xFF14B8A6)];
 
     return AnimatedBuilder(
       animation: _pulseCtrl,
@@ -806,45 +818,66 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               ),
             Obx(() => Row(
                   children: [
-                    GestureDetector(
-                      onTap: _ai.sendPing,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _ai.hostReady.value
-                                  ? const Color(0xFF16A34A)
-                                  : const Color(0xFFF59E0B),
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Text(
-                            'SorDesk AI',
-                            style: TextStyle(
-                              color: titleColor,
-                              fontSize: compactKb ? 13 : 14.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (!compactKb) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              _ai.hostReady.value ? '已连接' : '重连',
-                              style: TextStyle(
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: _ai.sendPing,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
                                 color: _ai.hostReady.value
-                                    ? (isDark
-                                        ? const Color(0xFF4ADE80)
-                                        : const Color(0xFF16A34A))
-                                    : const Color(0xFFD97706),
-                                fontSize: 11.5,
+                                    ? const Color(0xFF16A34A)
+                                    : const Color(0xFFF59E0B),
                               ),
                             ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'SorDesk AI',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: titleColor,
+                                  fontSize: compactKb ? 13 : 14.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            if (!compactKb) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: _ai.hostReady.value
+                                      ? (isDark
+                                          ? const Color(0x2622C55E)
+                                          : const Color(0xFFDCFCE7))
+                                      : (isDark
+                                          ? const Color(0x26F59E0B)
+                                          : const Color(0xFFFEF3C7)),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  _ai.hostReady.value ? '已连接' : '重连',
+                                  style: TextStyle(
+                                    color: _ai.hostReady.value
+                                        ? (isDark
+                                            ? const Color(0xFF4ADE80)
+                                            : const Color(0xFF16A34A))
+                                        : const Color(0xFFF59E0B),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                     if (compactKb) ...[
@@ -875,8 +908,9 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                       IconButton(
                         key: const Key('rdai_open_settings'),
                         visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
                         constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                            const BoxConstraints(minWidth: 32, minHeight: 32),
                         tooltip: '主机 AI 配置',
                         onPressed: () {
                           HapticFeedback.selectionClick();
@@ -892,8 +926,9 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                     if (!compactKb)
                       IconButton(
                         visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
                         constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                            const BoxConstraints(minWidth: 32, minHeight: 32),
                         tooltip: '清空对话',
                         onPressed: _ai.sendReset,
                         icon: Icon(Icons.delete_outline_rounded,
@@ -902,8 +937,9 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                     IconButton(
                       key: const Key('rdai_close_drawer'),
                       visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
                       constraints:
-                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                          const BoxConstraints(minWidth: 30, minHeight: 30),
                       tooltip: '收起',
                       onPressed: _closeDrawer,
                       icon: Icon(Icons.keyboard_arrow_down_rounded,
@@ -1067,7 +1103,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
       }
 
       return SizedBox(
-        height: 29,
+        height: 30,
         child: ListView(
           key: const Key('rdai_quick_ops_bar'),
           scrollDirection: Axis.horizontal,
@@ -1076,7 +1112,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
             pill(
               key: const Key('rdai_ops_telemetry'),
               icon: Icons.memory_rounded,
-              label: '显存/状态',
+              label: busy ? '查询中...' : '显存/状态',
               onTap: () => unawaited(_ai.runHostOpsAction('telemetry')),
             ),
             if (widget.onOpenTerminal != null)
@@ -1253,19 +1289,49 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                 spacing: 8,
                 runSpacing: 8,
                 children: _quickPrompts.map((q) {
-                  return GestureDetector(
-                    onTap: () => _ai.sendTextTask(q['prompt']!),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: chipBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: chipBorder),
-                      ),
-                      child: Text(
-                        q['label']!,
-                        style: TextStyle(color: textColor, fontSize: 12),
+                  final lbl = q['label']!;
+                  final ic = lbl.contains('屏幕')
+                      ? Icons.visibility_outlined
+                      : lbl.contains('状态')
+                          ? Icons.monitor_heart_outlined
+                          : lbl.contains('微信')
+                              ? Icons.chat_bubble_outline_rounded
+                              : Icons.code_rounded;
+                  return Material(
+                    color: chipBg,
+                    borderRadius: BorderRadius.circular(10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _ai.sendTextTask(q['prompt']!);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 11, vertical: 7.5),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isDark
+                                ? const Color(0x4038BDF8)
+                                : chipBorder,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(ic, size: 13.5, color: _kRdAccent),
+                            const SizedBox(width: 5),
+                            Text(
+                              lbl,
+                              style: TextStyle(
+                                color: textColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   );
@@ -1315,105 +1381,16 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         );
       }
 
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: ListView.builder(
-              controller: _scrollCtrl,
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-              itemCount: _ai.feed.length,
-              itemBuilder: (_, i) {
-                final item = _ai.feed[i];
-                final isUser = item.kind == 'user';
-                final isErr = item.kind == 'error';
-                final bubbleBg = isUser
-                    ? _kRdAccent
-                    : isErr
-                        ? (isDark
-                            ? const Color(0xCC7F1D1D)
-                            : const Color(0xFFFEE2E2))
-                        : chipBg;
-                final bubbleText = isUser
-                    ? Colors.white
-                    : isErr
-                        ? (isDark
-                            ? const Color(0xFFFECACA)
-                            : const Color(0xFFB91C1C))
-                        : textColor;
-                return Align(
-                  alignment:
-                      isUser ? Alignment.centerRight : Alignment.centerLeft,
-                  child: GestureDetector(
-                    onLongPress: () {
-                      Clipboard.setData(ClipboardData(text: item.text));
-                      HapticFeedback.lightImpact();
-                      _ai.showNotice('已复制内容');
-                    },
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 300),
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: bubbleBg,
-                        borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(12),
-                          topRight: const Radius.circular(12),
-                          bottomLeft: Radius.circular(isUser ? 12 : 4),
-                          bottomRight: Radius.circular(isUser ? 4 : 12),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (!isUser && item.tag.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 3),
-                              child: Text(
-                                item.tag,
-                                style: const TextStyle(
-                                  color: _kRdAccent,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (isUser && item.tag == 'voice')
-                                const Padding(
-                                  padding: EdgeInsets.only(right: 4, top: 2),
-                                  child: Icon(Icons.mic_rounded,
-                                      size: 13, color: Colors.white70),
-                                ),
-                              Flexible(
-                                child: Text(
-                                  item.text,
-                                  style: TextStyle(
-                                    color: bubbleText,
-                                    fontSize: 13,
-                                    height: 1.35,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          if (_ai.isRunning.value || _ai.isSending.value)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+      final showRunningRow = _ai.isRunning.value || _ai.isSending.value;
+      return ListView.builder(
+        controller: _scrollCtrl,
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+        itemCount: _ai.feed.length + (showRunningRow ? 1 : 0),
+        itemBuilder: (_, i) {
+          if (i >= _ai.feed.length) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(2, 4, 2, 6),
               child: Row(
                 children: [
                   const SizedBox(
@@ -1435,8 +1412,91 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                   ),
                 ],
               ),
+            );
+          }
+          final item = _ai.feed[i];
+          final isUser = item.kind == 'user';
+          final isErr = item.kind == 'error';
+          final bubbleBg = isUser
+              ? _kRdAccent
+              : isErr
+                  ? (isDark
+                      ? const Color(0xCC7F1D1D)
+                      : const Color(0xFFFEE2E2))
+                  : chipBg;
+          final bubbleText = isUser
+              ? Colors.white
+              : isErr
+                  ? (isDark
+                      ? const Color(0xFFFECACA)
+                      : const Color(0xFFB91C1C))
+                  : textColor;
+          return Align(
+            alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+            child: GestureDetector(
+              onLongPress: () {
+                Clipboard.setData(ClipboardData(text: item.text));
+                HapticFeedback.lightImpact();
+                _ai.showNotice('已复制内容');
+              },
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 300),
+                margin: const EdgeInsets.only(bottom: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: bubbleBg,
+                  borderRadius: BorderRadius.only(
+                    topLeft: const Radius.circular(12),
+                    topRight: const Radius.circular(12),
+                    bottomLeft: Radius.circular(isUser ? 12 : 4),
+                    bottomRight: Radius.circular(isUser ? 4 : 12),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!isUser && item.tag.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text(
+                          item.tag,
+                          style: const TextStyle(
+                            color: _kRdAccent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (isUser && item.tag == 'voice')
+                          const Padding(
+                            padding: EdgeInsets.only(right: 4, top: 2),
+                            child: Icon(Icons.mic_rounded,
+                                size: 13, color: Colors.white70),
+                          ),
+                        Flexible(
+                          child: Text(
+                            item.text,
+                            style: TextStyle(
+                              color: bubbleText,
+                              fontSize: 13,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
-        ],
+          );
+        },
       );
     });
   }

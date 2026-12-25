@@ -49,6 +49,159 @@ index 276188f..4c6cacb 100644
          documentPicker.close()
          Log.e(logTag, "onDestroy")
          // The process can outlive the UI whenever something keeps it alive:
+diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
+index ec7ab98..a4d5abf 100644
+--- a/flutter/lib/common.dart
++++ b/flutter/lib/common.dart
+@@ -248,18 +248,26 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
+ class MyTheme {
+   MyTheme._();
+ 
+-  static const Color grayBg = Color(0xFFEFEFF2);
+-  static const Color accent = Color(0xFF0071FF);
+-  static const Color accent50 = Color(0x770071FF);
+-  static const Color accent80 = Color(0xAA0071FF);
+-  static const Color canvasColor = Color(0xFF212121);
+-  static const Color border = Color(0xFFCCCCCC);
+-  static const Color idColor = Color(0xFF00B6F0);
+-  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
+-  static const Color cmIdColor = Color(0xFF21790B);
++  static const String appName = 'SorDesk AI';
++  static const String appVersion = 'v2.7.1';
++  static const String repoUrl = 'https://gitee.com/keep__out/recommend';
++  static const String releaseUrl =
++      'https://gitee.com/keep__out/recommend/releases';
++  static const String licenseUrl =
++      'https://gitee.com/keep__out/recommend/blob/main/LICENSE';
++
++  static const Color grayBg = Color(0xFFF1F5F9);
++  static const Color accent = Color(0xFF0284C7);
++  static const Color accent50 = Color(0x770EA5E9);
++  static const Color accent80 = Color(0xCC0EA5E9);
++  static const Color canvasColor = Color(0xFF0B1020);
++  static const Color border = Color(0xFFCBD5E1);
++  static const Color idColor = Color(0xFF38BDF8);
++  static const Color darkGray = Color(0xFF94A3B8);
++  static const Color cmIdColor = Color(0xFF10B981);
+   static const Color dark = Colors.black87;
+-  static const Color button = Color(0xFF2C8CFF);
+-  static const Color hoverBorder = Color(0xFF999999);
++  static const Color button = Color(0xFF0EA5E9);
++  static const Color hoverBorder = Color(0xFF64748B);
+ 
+   // ListTile
+   static const ListTileThemeData listTileTheme = ListTileThemeData(
+@@ -471,30 +479,37 @@ class MyTheme {
+   static ThemeData darkTheme = ThemeData(
+     useMaterial3: false,
+     brightness: Brightness.dark,
+-    hoverColor: Color.fromARGB(255, 45, 46, 53),
+-    scaffoldBackgroundColor: Color(0xFF18191E),
+-    dialogBackgroundColor: Color(0xFF18191E),
++    hoverColor: Color(0xFF1E2944),
++    scaffoldBackgroundColor: Color(0xFF0F1526),
++    dialogBackgroundColor: Color(0xFF131B30),
+     appBarTheme: AppBarTheme(
++      backgroundColor: Color(0xFF131B30),
++      foregroundColor: Colors.white,
+       shadowColor: Colors.transparent,
+     ),
++    bottomNavigationBarTheme: BottomNavigationBarThemeData(
++      backgroundColor: Color(0xFF131B30),
++      selectedItemColor: Color(0xFF38BDF8),
++      unselectedItemColor: Color(0xFF94A3B8),
++    ),
+     dialogTheme: DialogTheme(
+       elevation: 15,
+       shape: RoundedRectangleBorder(
+         borderRadius: BorderRadius.circular(18.0),
+         side: BorderSide(
+           width: 1,
+-          color: Color(0xFF24252B),
++          color: Color(0xFF263354),
+         ),
+       ),
+     ),
+     scrollbarTheme: scrollbarThemeDark,
+     inputDecorationTheme: (isDesktop || isWebDesktop)
+         ? InputDecorationTheme(
+-            fillColor: Color(0xFF24252B),
++            fillColor: Color(0xFF172038),
+             filled: true,
+             isDense: true,
+             border: OutlineInputBorder(
+-              borderRadius: BorderRadius.circular(8),
++              borderRadius: BorderRadius.circular(10),
+             ),
+           )
+         : null,
+@@ -509,7 +524,7 @@ class MyTheme {
+         color: accent80,
+       ),
+     ),
+-    cardColor: Color(0xFF24252B),
++    cardColor: Color(0xFF172038),
+     visualDensity: VisualDensity.adaptivePlatformDensity,
+     tabBarTheme: const TabBarTheme(
+       labelColor: Colors.white70,
+@@ -537,18 +552,18 @@ class MyTheme {
+         disabledForegroundColor: Colors.white70,
+         disabledBackgroundColor: Colors.white10,
+         shape: RoundedRectangleBorder(
+-          borderRadius: BorderRadius.circular(8.0),
++          borderRadius: BorderRadius.circular(10.0),
+         ),
+       ),
+     ),
+     outlinedButtonTheme: OutlinedButtonThemeData(
+       style: OutlinedButton.styleFrom(
+-        backgroundColor: Color(0xFF24252B),
+-        side: BorderSide(color: Colors.white12, width: 0.5),
++        backgroundColor: Color(0xFF172038),
++        side: BorderSide(color: Color(0xFF2B3A61), width: 0.8),
+         disabledForegroundColor: Colors.white70,
+         foregroundColor: Colors.white70,
+         shape: RoundedRectangleBorder(
+-          borderRadius: BorderRadius.circular(8.0),
++          borderRadius: BorderRadius.circular(10.0),
+         ),
+       ),
+     ),
+@@ -558,17 +573,19 @@ class MyTheme {
+     listTileTheme: listTileTheme,
+     menuBarTheme: MenuBarThemeData(
+         style: MenuStyle(
+-            backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
++            backgroundColor: MaterialStatePropertyAll(Color(0xFF0E1424)))),
+     colorScheme: ColorScheme.dark(
+-      primary: Colors.blue,
++      primary: Color(0xFF38BDF8),
+       secondary: accent,
+-      background: Color(0xFF24252B),
++      background: Color(0xFF172038),
++      surface: Color(0xFF131B30),
+     ),
+     popupMenuTheme: PopupMenuThemeData(
++        color: Color(0xFF172038),
+         shape: RoundedRectangleBorder(
+-      side: BorderSide(color: Colors.white24),
+-      borderRadius: BorderRadius.all(Radius.circular(8.0)),
+-    )),
++          side: BorderSide(color: Color(0xFF2E3F6B)),
++          borderRadius: BorderRadius.all(Radius.circular(10.0)),
++        )),
+   ).copyWith(
+     extensions: <ThemeExtension<dynamic>>[
+       ColorThemeExtension.dark,
+@@ -3061,7 +3078,7 @@ int versionCmp(String v1, String v2) {
+ }
+ 
+ String getWindowName({WindowType? overrideType}) {
+-  final name = bind.mainGetAppNameSync();
++  const name = MyTheme.appName;
+   switch (overrideType ?? kWindowType) {
+     case WindowType.Main:
+       return name;
 diff --git a/flutter/lib/common/widgets/remote_input.dart b/flutter/lib/common/widgets/remote_input.dart
 index 1e2daac..dc5ca7d 100644
 --- a/flutter/lib/common/widgets/remote_input.dart
@@ -96,7 +249,7 @@ index 1e2daac..dc5ca7d 100644
    }
  }
 diff --git a/flutter/lib/desktop/pages/desktop_home_page.dart b/flutter/lib/desktop/pages/desktop_home_page.dart
-index 71e3ede..9801f3a 100644
+index 71e3ede..90d0e72 100644
 --- a/flutter/lib/desktop/pages/desktop_home_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_home_page.dart
 @@ -6,6 +6,8 @@ import 'package:auto_size_text/auto_size_text.dart';
@@ -116,94 +269,126 @@ index 71e3ede..9801f3a 100644
        FutureBuilder<Widget>(
          future: Future.value(
              Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
-@@ -386,6 +389,99 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -386,6 +389,131 @@ class _DesktopHomePageState extends State<DesktopHomePage>
      );
    }
  
 +  Widget buildAiControlCard(BuildContext context) {
++    final isDark = Theme.of(context).brightness == Brightness.dark;
 +    final textColor = Theme.of(context).textTheme.titleLarge?.color;
 +    final hover = false.obs;
 +    return Obx(() {
 +      final online = AiBridge.instance.localHubOnline.value;
 +      return Container(
-+        margin: const EdgeInsets.only(left: 20.0, right: 16, top: 8, bottom: 8),
-+        child: Row(
-+          crossAxisAlignment: CrossAxisAlignment.center,
++        margin: const EdgeInsets.only(left: 16.0, right: 14, top: 10, bottom: 8),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
 +          children: [
-+            Container(
-+              width: 2,
-+              height: 44,
-+              decoration: const BoxDecoration(color: MyTheme.accent),
-+            ),
-+            Expanded(
-+              child: Padding(
-+                padding: const EdgeInsets.only(left: 7),
-+                child: InkWell(
-+                  key: const Key('rdai_desktop_open_settings'),
-+                  borderRadius: BorderRadius.circular(6),
-+                  onHover: (v) => hover.value = v,
-+                  onTap: () => AiSettingsSheet.show(context, isRemoteClient: false),
-+                  child: Container(
-+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-+                    decoration: BoxDecoration(
-+                      color: hover.value
-+                          ? Theme.of(context).hoverColor
-+                          : Colors.transparent,
-+                      borderRadius: BorderRadius.circular(6),
++            Material(
++              color: Colors.transparent,
++              child: InkWell(
++                key: const Key('rdai_desktop_open_settings'),
++                borderRadius: BorderRadius.circular(12),
++                onHover: (v) => hover.value = v,
++                onTap: () => AiSettingsSheet.show(context, isRemoteClient: false),
++                child: AnimatedContainer(
++                  duration: const Duration(milliseconds: 150),
++                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
++                  decoration: BoxDecoration(
++                    gradient: LinearGradient(
++                      begin: Alignment.topLeft,
++                      end: Alignment.bottomRight,
++                      colors: isDark
++                          ? (hover.value
++                              ? const [Color(0xFF1A2B56), Color(0xFF15324E)]
++                              : const [Color(0xFF152040), Color(0xFF132540)])
++                          : (hover.value
++                              ? const [Color(0xFFE0F2FE), Color(0xFFCCFBF1)]
++                              : const [Color(0xFFF0F9FF), Color(0xFFECFEFF)]),
 +                    ),
-+                    child: Row(
-+                      children: [
-+                        Expanded(
-+                          child: Column(
-+                            crossAxisAlignment: CrossAxisAlignment.start,
-+                            mainAxisSize: MainAxisSize.min,
-+                            children: [
-+                              Row(
-+                                children: [
-+                                  Text(
-+                                    'SorDesk AI',
-+                                    style: TextStyle(
-+                                      fontSize: 13,
-+                                      color: textColor?.withOpacity(0.55),
-+                                    ),
-+                                  ),
-+                                  const SizedBox(width: 6),
-+                                  Container(
-+                                    width: 7,
-+                                    height: 7,
-+                                    decoration: BoxDecoration(
-+                                      shape: BoxShape.circle,
-+                                      color: online
-+                                          ? const Color(0xFF16A34A)
-+                                          : const Color(0xFFF59E0B),
-+                                    ),
-+                                  ),
-+                                ],
-+                              ),
-+                              const SizedBox(height: 3),
-+                              Text(
-+                                online ? '模型配置 · 在线' : '启动并配置 AI',
-+                                maxLines: 1,
-+                                overflow: TextOverflow.ellipsis,
-+                                style: TextStyle(
-+                                  fontSize: 14,
-+                                  color: textColor,
-+                                  fontWeight: FontWeight.w500,
-+                                ),
-+                              ),
-+                            ],
-+                          ),
-+                        ),
-+                        Icon(
-+                          Icons.tune_rounded,
-+                          size: 18,
-+                          color: hover.value
-+                              ? MyTheme.accent
-+                              : textColor?.withOpacity(0.55),
-+                        ),
-+                      ],
++                    borderRadius: BorderRadius.circular(12),
++                    border: Border.all(
++                      color: hover.value
++                          ? const Color(0xFF38BDF8)
++                          : (isDark
++                              ? const Color(0x6638BDF8)
++                              : const Color(0xFFBAE6FD)),
++                      width: hover.value ? 1.4 : 1.0,
 +                    ),
 +                  ),
++                  child: Row(
++                    children: [
++                      ClipRRect(
++                        borderRadius: BorderRadius.circular(8),
++                        child: loadIcon(28),
++                      ),
++                      const SizedBox(width: 9),
++                      Expanded(
++                        child: Column(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          mainAxisSize: MainAxisSize.min,
++                          children: [
++                            Row(
++                              children: [
++                                Container(
++                                  width: 7,
++                                  height: 7,
++                                  decoration: BoxDecoration(
++                                    shape: BoxShape.circle,
++                                    color: online
++                                        ? const Color(0xFF22C55E)
++                                        : const Color(0xFFF59E0B),
++                                  ),
++                                ),
++                                const SizedBox(width: 5),
++                                Text(
++                                  MyTheme.appName,
++                                  style: TextStyle(
++                                    fontSize: 12.5,
++                                    fontWeight: FontWeight.w700,
++                                    color: isDark
++                                        ? const Color(0xFF7DD3FC)
++                                        : const Color(0xFF0369A1),
++                                  ),
++                                ),
++                              ],
++                            ),
++                            const SizedBox(height: 2),
++                            Text(
++                              online ? '模型配置 · 引擎在线' : '启动并配置 AI',
++                              maxLines: 1,
++                              overflow: TextOverflow.ellipsis,
++                              style: TextStyle(
++                                fontSize: 13.5,
++                                color: textColor,
++                                fontWeight: FontWeight.w600,
++                              ),
++                            ),
++                          ],
++                        ),
++                      ),
++                      Icon(
++                        Icons.tune_rounded,
++                        size: 18,
++                        color: hover.value
++                            ? const Color(0xFF38BDF8)
++                            : textColor?.withOpacity(0.65),
++                      ),
++                    ],
++                  ),
++                ),
++              ),
++            ),
++            const SizedBox(height: 6),
++            Padding(
++              padding: const EdgeInsets.symmetric(horizontal: 4),
++              child: Text(
++                '底座: Smart Turn · PP-OCRv6 · SenseVoice',
++                maxLines: 1,
++                overflow: TextOverflow.ellipsis,
++                style: TextStyle(
++                  fontSize: 10.5,
++                  color: textColor?.withOpacity(0.45),
 +                ),
 +              ),
 +            ),
@@ -216,7 +401,7 @@ index 71e3ede..9801f3a 100644
    buildTip(BuildContext context) {
      final isOutgoingOnly = bind.isOutgoingOnly();
      return Padding(
-@@ -439,7 +535,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -439,7 +567,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
          await start_service(true);
        });
      }
@@ -227,7 +412,7 @@ index 71e3ede..9801f3a 100644
          updateUrl.isNotEmpty &&
          !isCardClosed &&
          bind.mainUriPrefixSync().contains('rustdesk')) {
-@@ -871,6 +969,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -871,6 +1001,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
        });
      }
      WidgetsBinding.instance.addObserver(this);
@@ -238,7 +423,7 @@ index 71e3ede..9801f3a 100644
  
    _updateWindowSize() {
 diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
-index 77d445f..88101b4 100644
+index 77d445f..08dd910 100644
 --- a/flutter/lib/desktop/pages/desktop_setting_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
 @@ -75,7 +75,8 @@ class DesktopSettingPage extends StatefulWidget {
@@ -251,11 +436,247 @@ index 77d445f..88101b4 100644
      if (isWindows &&
          !bind.isDisableSettings() &&
          bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
+@@ -2641,15 +2642,86 @@ class _AboutState extends State<_About> {
+       final scrollController = ScrollController();
+       return SingleChildScrollView(
+         controller: scrollController,
+-        child: _Card(title: translate('About RustDesk'), children: [
++        child: _Card(title: '关于 SorDesk AI', children: [
+           Column(
+             crossAxisAlignment: CrossAxisAlignment.start,
+             children: [
+-              const SizedBox(
+-                height: 8.0,
+-              ),
++              const SizedBox(height: 8.0),
++              Container(
++                decoration: BoxDecoration(
++                  gradient: const LinearGradient(
++                    begin: Alignment.topLeft,
++                    end: Alignment.bottomRight,
++                    colors: [Color(0xFF0F172A), Color(0xFF1D2B53), Color(0xFF0E3A4D)],
++                  ),
++                  borderRadius: BorderRadius.circular(14),
++                  border: Border.all(
++                    color: const Color(0x6638BDF8),
++                    width: 1.2,
++                  ),
++                ),
++                padding:
++                    const EdgeInsets.symmetric(vertical: 18, horizontal: 18),
++                child: Row(
++                  children: [
++                    ClipRRect(
++                      borderRadius: BorderRadius.circular(12),
++                      child: loadIcon(52),
++                    ),
++                    const SizedBox(width: 16),
++                    Expanded(
++                      child: SelectionArea(
++                        child: Column(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          children: [
++                            Row(
++                              children: [
++                                const Text(
++                                  MyTheme.appName,
++                                  style: TextStyle(
++                                    color: Colors.white,
++                                    fontSize: 20,
++                                    fontWeight: FontWeight.w800,
++                                  ),
++                                ),
++                                const SizedBox(width: 8),
++                                Container(
++                                  padding: const EdgeInsets.symmetric(
++                                      horizontal: 8, vertical: 2),
++                                  decoration: BoxDecoration(
++                                    color: const Color(0x3338BDF8),
++                                    borderRadius: BorderRadius.circular(20),
++                                    border: Border.all(
++                                        color: const Color(0x8838BDF8)),
++                                  ),
++                                  child: const Text(
++                                    MyTheme.appVersion,
++                                    style: TextStyle(
++                                      color: Color(0xFFBAE6FD),
++                                      fontSize: 11.5,
++                                      fontWeight: FontWeight.w600,
++                                    ),
++                                  ),
++                                ),
++                              ],
++                            ),
++                            const SizedBox(height: 4),
++                            const Text(
++                              'AI 原生跨平台远程桌面 · 语音控屏 · 极速运维 · 隐私屏 · 远程终端',
++                              style: TextStyle(
++                                color: Color(0xFFCBD5E1),
++                                fontSize: 12.5,
++                              ),
++                            ),
++                          ],
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++              ).marginOnly(bottom: 12),
+               SelectionArea(
+-                  child: Text('${translate('Version')}: $version')
++                  child: Text('软件版本: ${MyTheme.appName} ${MyTheme.appVersion} (底层核心 $version)')
+                       .marginSymmetric(vertical: 4.0)),
+               SelectionArea(
+                   child: Text('${translate('Build Date')}: $buildDate')
+@@ -2661,51 +2733,63 @@ class _AboutState extends State<_About> {
+               SelectionArea(
+                   child: Text('${translate('ID')}: $myId')
+                       .marginSymmetric(vertical: 4.0)),
+-              InkWell(
+-                  onTap: () {
+-                    launchUrlString('https://rustdesk.com/privacy.html');
+-                  },
+-                  child: Text(
+-                    translate('Privacy Statement'),
+-                    style: linkStyle,
+-                  ).marginSymmetric(vertical: 4.0)),
+-              InkWell(
+-                  onTap: () {
+-                    launchUrlString('https://rustdesk.com');
+-                  },
+-                  child: Text(
+-                    translate('Website'),
+-                    style: linkStyle,
+-                  ).marginSymmetric(vertical: 4.0)),
++              const SizedBox(height: 6),
++              Wrap(
++                spacing: 16,
++                runSpacing: 8,
++                children: [
++                  InkWell(
++                      onTap: () => launchUrlString(MyTheme.repoUrl),
++                      child: const Text(
++                        '开源仓库 (Gitee)',
++                        style: TextStyle(
++                          color: Color(0xFF38BDF8),
++                          decoration: TextDecoration.underline,
++                        ),
++                      ).marginSymmetric(vertical: 4.0)),
++                  InkWell(
++                      onTap: () => launchUrlString(MyTheme.releaseUrl),
++                      child: const Text(
++                        '全平台下载中心 (Releases)',
++                        style: TextStyle(
++                          color: Color(0xFF38BDF8),
++                          decoration: TextDecoration.underline,
++                        ),
++                      ).marginSymmetric(vertical: 4.0)),
++                  InkWell(
++                      onTap: () => launchUrlString(MyTheme.licenseUrl),
++                      child: const Text(
++                        '开源协议 (GNU AGPL-3.0)',
++                        style: TextStyle(
++                          color: Color(0xFF38BDF8),
++                          decoration: TextDecoration.underline,
++                        ),
++                      ).marginSymmetric(vertical: 4.0)),
++                ],
++              ),
++              const SizedBox(height: 10),
+               Container(
+-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
++                width: double.infinity,
++                decoration: BoxDecoration(
++                  color: const Color(0x1F38BDF8),
++                  borderRadius: BorderRadius.circular(10),
++                  border: Border.all(color: const Color(0x4438BDF8)),
++                ),
+                 padding:
+-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
++                    const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                 child: SelectionArea(
+-                    child: Row(
+-                  children: [
+-                    Expanded(
+-                      child: Column(
+-                        crossAxisAlignment: CrossAxisAlignment.start,
+-                        children: [
+-                          Text(
+-                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
+-                            style: const TextStyle(color: Colors.white),
+-                          ),
+-                          Text(
+-                            translate('Slogan_tip'),
+-                            style: TextStyle(
+-                                fontWeight: FontWeight.w800,
+-                                color: Colors.white),
+-                          )
+-                        ],
+-                      ),
++                  child: Text(
++                    'SorDesk AI 开源项目 · GNU AGPL-3.0\n基于开源 RustDesk $version 深度构建，保留全部上游开源许可与源码补丁。',
++                    style: TextStyle(
++                      fontSize: 12,
++                      height: 1.5,
++                      color: Theme.of(context).textTheme.bodyMedium?.color,
+                     ),
+-                  ],
+-                )),
+-              ).marginSymmetric(vertical: 4.0)
++                  ),
++                ),
++              ).marginSymmetric(vertical: 4.0),
+             ],
+-          ).marginOnly(left: _kContentHMargin)
++          ).marginOnly(left: _kContentHMargin, right: _kContentHMargin)
+         ]),
+       );
+     });
+diff --git a/flutter/lib/desktop/pages/install_page.dart b/flutter/lib/desktop/pages/install_page.dart
+index 58ff028..2b47b49 100644
+--- a/flutter/lib/desktop/pages/install_page.dart
++++ b/flutter/lib/desktop/pages/install_page.dart
+@@ -232,10 +232,9 @@ class _InstallPageBodyState extends State<_InstallPageBody>
+                               .marginOnly(bottom: em),
+                           InkWell(
+                             hoverColor: Colors.transparent,
+-                            onTap: () => launchUrlString(
+-                                'https://rustdesk.com/privacy.html'),
++                            onTap: () => launchUrlString(MyTheme.licenseUrl),
+                             child: Tooltip(
+-                              message: 'https://rustdesk.com/privacy.html',
++                              message: MyTheme.licenseUrl,
+                               child: Row(children: [
+                                 Icon(Icons.launch_outlined, size: 16)
+                                     .marginOnly(right: 5),
+diff --git a/flutter/lib/main.dart b/flutter/lib/main.dart
+index 09250a8..9447941 100644
+--- a/flutter/lib/main.dart
++++ b/flutter/lib/main.dart
+@@ -496,8 +496,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
+           navigatorKey: globalKey,
+           debugShowCheckedModeBanner: false,
+           title: isWeb
+-              ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
+-              : bind.mainGetAppNameSync(),
++              ? '${MyTheme.appName} Web Client'
++              : MyTheme.appName,
+           theme: MyTheme.lightTheme,
+           darkTheme: MyTheme.darkTheme,
+           themeMode: MyTheme.currentThemeMode(),
 diff --git a/flutter/lib/mobile/pages/connection_page.dart b/flutter/lib/mobile/pages/connection_page.dart
-index ff5dc82..6f566a0 100644
+index ff5dc82..eb76395 100644
 --- a/flutter/lib/mobile/pages/connection_page.dart
 +++ b/flutter/lib/mobile/pages/connection_page.dart
-@@ -84,7 +84,97 @@ class _ConnectionPageState extends State<ConnectionPage> {
+@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/state_model.dart';
+ import 'package:get/get.dart';
+ import 'package:provider/provider.dart';
+ import 'package:url_launcher/url_launcher.dart';
++import 'package:url_launcher/url_launcher_string.dart';
+ import 'package:flutter_hbb/models/peer_model.dart';
+ 
+ import '../../common.dart';
+@@ -84,7 +85,260 @@ class _ConnectionPageState extends State<ConnectionPage> {
        slivers: [
          SliverList(
              delegate: SliverChildListDelegate([
@@ -263,89 +684,252 @@ index ff5dc82..6f566a0 100644
 +          if (isAndroid)
 +            Builder(builder: (ctx) {
 +              final isDark = Theme.of(ctx).brightness == Brightness.dark;
-+              return Container(
-+                margin: const EdgeInsets.only(top: 8, bottom: 6),
-+                padding:
-+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-+                decoration: BoxDecoration(
-+                  gradient: LinearGradient(
-+                    begin: Alignment.topLeft,
-+                    end: Alignment.bottomRight,
-+                    colors: isDark
-+                        ? const [Color(0xFF0F172A), Color(0xFF1E293B)]
-+                        : const [Color(0xFFEFF6FF), Color(0xFFEEF2FF)],
-+                  ),
-+                  borderRadius: BorderRadius.circular(14),
-+                  border: Border.all(
-+                    color: isDark
-+                        ? const Color(0x5538BDF8)
-+                        : const Color(0xFFBFDBFE),
-+                    width: 1,
-+                  ),
-+                ),
-+                child: Row(
-+                  children: [
-+                    Container(
-+                      width: 34,
-+                      height: 34,
-+                      decoration: BoxDecoration(
-+                        gradient: const LinearGradient(
-+                          colors: [Color(0xFF0284C7), Color(0xFF4F46E5)],
++              return Material(
++                color: Colors.transparent,
++                child: InkWell(
++                  borderRadius: BorderRadius.circular(16),
++                  onTap: () {
++                    showModalBottomSheet<void>(
++                      context: ctx,
++                      backgroundColor:
++                          isDark ? const Color(0xFF131B30) : Colors.white,
++                      shape: const RoundedRectangleBorder(
++                        borderRadius:
++                            BorderRadius.vertical(top: Radius.circular(20)),
++                      ),
++                      builder: (bctx) => Padding(
++                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
++                        child: Column(
++                          mainAxisSize: MainAxisSize.min,
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          children: [
++                            Row(
++                              children: [
++                                ClipRRect(
++                                  borderRadius: BorderRadius.circular(10),
++                                  child: loadIcon(36),
++                                ),
++                                const SizedBox(width: 12),
++                                Expanded(
++                                  child: Column(
++                                    crossAxisAlignment:
++                                        CrossAxisAlignment.start,
++                                    children: [
++                                      Text(
++                                        '${MyTheme.appName} ${MyTheme.appVersion}',
++                                        style: TextStyle(
++                                          fontSize: 16,
++                                          fontWeight: FontWeight.w700,
++                                          color: isDark
++                                              ? Colors.white
++                                              : const Color(0xFF0F172A),
++                                        ),
++                                      ),
++                                      Text(
++                                        '端到端加密 · 零公网暴露 · AGPL-3.0 开源',
++                                        style: TextStyle(
++                                          fontSize: 12,
++                                          color: isDark
++                                              ? const Color(0xFF94A3B8)
++                                              : const Color(0xFF64748B),
++                                        ),
++                                      ),
++                                    ],
++                                  ),
++                                ),
++                              ],
++                            ),
++                            const SizedBox(height: 16),
++                            Text(
++                              '• 语音控屏：连接电脑后点击悬浮球或底部 ✦，按住说话（0ms起录）或点绿色电话免提连麦。\n'
++                              '• 极速运维：抽屉顶部一键查显存/温度、直开远程终端、一键隐私息屏与安全锁屏。\n'
++                              '• 统一模型配置：点抽屉右上角配置图标，只需填入任意 OpenAI 兼容主大脑 URL/Key 即可。',
++                              style: TextStyle(
++                                fontSize: 13,
++                                height: 1.55,
++                                color: isDark
++                                    ? const Color(0xFFCBD5E1)
++                                    : const Color(0xFF334155),
++                              ),
++                            ),
++                            const SizedBox(height: 16),
++                            Row(
++                              children: [
++                                Expanded(
++                                  child: OutlinedButton.icon(
++                                    onPressed: () =>
++                                        launchUrlString(MyTheme.repoUrl),
++                                    icon: const Icon(Icons.code_rounded,
++                                        size: 16),
++                                    label: const Text('项目主页'),
++                                  ),
++                                ),
++                                const SizedBox(width: 10),
++                                Expanded(
++                                  child: ElevatedButton.icon(
++                                    onPressed: () =>
++                                        launchUrlString(MyTheme.releaseUrl),
++                                    icon: const Icon(
++                                        Icons.download_rounded,
++                                        size: 16),
++                                    label: const Text('版本下载'),
++                                  ),
++                                ),
++                              ],
++                            ),
++                          ],
 +                        ),
-+                        borderRadius: BorderRadius.circular(10),
 +                      ),
-+                      child: const Icon(Icons.auto_awesome_rounded,
-+                          color: Colors.white, size: 18),
-+                    ),
-+                    const SizedBox(width: 11),
-+                    Expanded(
-+                      child: Column(
-+                        crossAxisAlignment: CrossAxisAlignment.start,
-+                        children: [
-+                          Text(
-+                            'RustDesk AI · 语音控屏版',
-+                            style: TextStyle(
-+                              color: isDark
-+                                  ? Colors.white
-+                                  : const Color(0xFF0F172A),
-+                              fontSize: 13.5,
-+                              fontWeight: FontWeight.w700,
-+                            ),
-+                          ),
-+                          const SizedBox(height: 2),
-+                          Text(
-+                            '智能语音控屏 · 多模态视觉与精准定位',
-+                            style: TextStyle(
-+                              color: isDark
-+                                  ? const Color(0xFF94A3B8)
-+                                  : const Color(0xFF475569),
-+                              fontSize: 11.5,
-+                            ),
-+                          ),
-+                        ],
++                    );
++                  },
++                  child: Container(
++                    margin: const EdgeInsets.only(top: 8, bottom: 8),
++                    padding: const EdgeInsets.symmetric(
++                        horizontal: 14, vertical: 12),
++                    decoration: BoxDecoration(
++                      gradient: LinearGradient(
++                        begin: Alignment.topLeft,
++                        end: Alignment.bottomRight,
++                        colors: isDark
++                            ? const [Color(0xFF131D3B), Color(0xFF1A284F)]
++                            : const [Color(0xFFF0F9FF), Color(0xFFECFEFF)],
 +                      ),
-+                    ),
-+                    Container(
-+                      padding: const EdgeInsets.symmetric(
-+                          horizontal: 8, vertical: 4),
-+                      decoration: BoxDecoration(
++                      borderRadius: BorderRadius.circular(16),
++                      border: Border.all(
 +                        color: isDark
-+                            ? const Color(0x2622C55E)
-+                            : const Color(0xFFDCFCE7),
-+                        borderRadius: BorderRadius.circular(20),
++                            ? const Color(0x6638BDF8)
++                            : const Color(0xFFBAE6FD),
++                        width: 1.1,
 +                      ),
-+                      child: Text(
-+                        '就绪',
-+                        style: TextStyle(
-+                          color: isDark
-+                              ? const Color(0xFF86EFAC)
-+                              : const Color(0xFF15803D),
-+                          fontSize: 11,
-+                          fontWeight: FontWeight.w600,
-+                        ),
-+                      ),
++                      boxShadow: isDark
++                          ? const [
++                              BoxShadow(
++                                color: Color(0x330EA5E9),
++                                blurRadius: 14,
++                                offset: Offset(0, 4),
++                              )
++                            ]
++                          : null,
 +                    ),
-+                  ],
++                    child: Row(
++                      children: [
++                        Container(
++                          width: 40,
++                          height: 40,
++                          decoration: BoxDecoration(
++                            borderRadius: BorderRadius.circular(11),
++                            boxShadow: const [
++                              BoxShadow(
++                                color: Color(0x4438BDF8),
++                                blurRadius: 8,
++                                offset: Offset(0, 2),
++                              )
++                            ],
++                          ),
++                          child: ClipRRect(
++                            borderRadius: BorderRadius.circular(11),
++                            child: loadIcon(40),
++                          ),
++                        ),
++                        const SizedBox(width: 12),
++                        Expanded(
++                          child: Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Row(
++                                children: [
++                                  Text(
++                                    MyTheme.appName,
++                                    style: TextStyle(
++                                      color: isDark
++                                          ? Colors.white
++                                          : const Color(0xFF0F172A),
++                                      fontSize: 14.5,
++                                      fontWeight: FontWeight.w700,
++                                      letterSpacing: 0.2,
++                                    ),
++                                  ),
++                                  const SizedBox(width: 6),
++                                  Container(
++                                    padding: const EdgeInsets.symmetric(
++                                        horizontal: 6, vertical: 1.5),
++                                    decoration: BoxDecoration(
++                                      color: isDark
++                                          ? const Color(0x2E38BDF8)
++                                          : const Color(0xFFE0F2FE),
++                                      borderRadius: BorderRadius.circular(6),
++                                    ),
++                                    child: Text(
++                                      MyTheme.appVersion,
++                                      style: TextStyle(
++                                        color: isDark
++                                            ? const Color(0xFF7DD3FC)
++                                            : const Color(0xFF0369A1),
++                                        fontSize: 10.5,
++                                        fontWeight: FontWeight.w600,
++                                      ),
++                                    ),
++                                  ),
++                                ],
++                              ),
++                              const SizedBox(height: 3),
++                              Text(
++                                '语音控屏 · 极速运维 · 隐私屏 · 远程终端',
++                                maxLines: 1,
++                                overflow: TextOverflow.ellipsis,
++                                style: TextStyle(
++                                  color: isDark
++                                      ? const Color(0xFF94A3B8)
++                                      : const Color(0xFF475569),
++                                  fontSize: 11.5,
++                                ),
++                              ),
++                            ],
++                          ),
++                        ),
++                        Container(
++                          padding: const EdgeInsets.symmetric(
++                              horizontal: 9, vertical: 4),
++                          decoration: BoxDecoration(
++                            color: isDark
++                                ? const Color(0x2622C55E)
++                                : const Color(0xFFDCFCE7),
++                            borderRadius: BorderRadius.circular(20),
++                            border: Border.all(
++                              color: isDark
++                                  ? const Color(0x6622C55E)
++                                  : const Color(0xFF86EFAC),
++                              width: 0.8,
++                            ),
++                          ),
++                          child: Row(
++                            mainAxisSize: MainAxisSize.min,
++                            children: [
++                              Container(
++                                width: 6,
++                                height: 6,
++                                decoration: const BoxDecoration(
++                                  shape: BoxShape.circle,
++                                  color: Color(0xFF22C55E),
++                                ),
++                              ),
++                              const SizedBox(width: 5),
++                              Text(
++                                '就绪',
++                                style: TextStyle(
++                                  color: isDark
++                                      ? const Color(0xFF86EFAC)
++                                      : const Color(0xFF15803D),
++                                  fontSize: 11,
++                                  fontWeight: FontWeight.w600,
++                                ),
++                              ),
++                            ],
++                          ),
++                        ),
++                      ],
++                    ),
++                  ),
 +                ),
 +              );
 +            }),
@@ -354,6 +938,32 @@ index ff5dc82..6f566a0 100644
              Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
            _buildRemoteIDTextField(),
          ])),
+diff --git a/flutter/lib/mobile/pages/home_page.dart b/flutter/lib/mobile/pages/home_page.dart
+index fbf8825..c65d0ac 100644
+--- a/flutter/lib/mobile/pages/home_page.dart
++++ b/flutter/lib/mobile/pages/home_page.dart
+@@ -150,7 +150,20 @@ class HomePageState extends State<HomePage> {
+         ],
+       );
+     }
+-    return Text(bind.mainGetAppNameSync());
++    return Row(
++      mainAxisSize: MainAxisSize.min,
++      children: [
++        ClipRRect(
++          borderRadius: BorderRadius.circular(6),
++          child: loadIcon(24),
++        ),
++        const SizedBox(width: 8),
++        const Text(
++          MyTheme.appName,
++          style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3),
++        ),
++      ],
++    );
+   }
+ }
+ 
 diff --git a/flutter/lib/mobile/pages/remote_page.dart b/flutter/lib/mobile/pages/remote_page.dart
 index 331be08..c64c1b6 100644
 --- a/flutter/lib/mobile/pages/remote_page.dart
@@ -512,9 +1122,18 @@ index 331be08..c64c1b6 100644
  
    Widget getBodyForMobile() {
 diff --git a/flutter/lib/mobile/pages/settings_page.dart b/flutter/lib/mobile/pages/settings_page.dart
-index 7fb7810..a6f5c28 100644
+index 7fb7810..0d824c1 100644
 --- a/flutter/lib/mobile/pages/settings_page.dart
 +++ b/flutter/lib/mobile/pages/settings_page.dart
+@@ -584,7 +584,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+               title: Column(
+                   crossAxisAlignment: CrossAxisAlignment.start,
+                   children: [
+-                    Text(translate('Keep RustDesk background service')),
++                    const Text('保持 SorDesk AI 后台服务运行'),
+                     Text('* ${translate('Ignore Battery Optimizations')}',
+                         style: Theme.of(context).textTheme.bodySmall),
+                   ]),
 @@ -647,7 +647,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
            gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
          }));
@@ -535,29 +1154,135 @@ index 7fb7810..a6f5c28 100644
            SettingsSection(
              title: Text(translate('Account')),
              tiles: [
-@@ -1060,18 +1062,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
-           title: Text(translate("About")),
+@@ -1057,51 +1059,67 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+             tiles: enhancementsTiles,
+           ),
+         SettingsSection(
+-          title: Text(translate("About")),
++          title: const Text('关于 SorDesk AI'),
            tiles: [
              SettingsTile(
 -                onPressed: (context) async {
 -                  await launchUrl(Uri.parse(url));
 -                },
 -                title: Text('${translate('Version')}: $version'),
-+                title: Text('SorDesk AI v2.7.0'),
-                 value: Padding(
+-                value: Padding(
 -                  padding: EdgeInsets.symmetric(vertical: 8),
 -                  child: Text('rustdesk.com',
 -                      style: TextStyle(
 -                        decoration: TextDecoration.underline,
 -                      )),
-+                  padding: const EdgeInsets.symmetric(vertical: 8),
-+                  child: Text('基于开源 RustDesk $version (AGPL-3.0) · AI 语音控屏'),
++                title: Text('${MyTheme.appName} ${MyTheme.appVersion}'),
++                value: const Padding(
++                  padding: EdgeInsets.symmetric(vertical: 6),
++                  child: Text('AI 原生跨平台远程桌面 · 语音控屏 · 极速运维'),
++                ),
++                leading: ClipRRect(
++                  borderRadius: BorderRadius.circular(7),
++                  child: loadIcon(28),
++                )),
++            SettingsTile(
++                title: const Text('开源仓库主页'),
++                value: const Padding(
++                  padding: EdgeInsets.symmetric(vertical: 6),
++                  child: Text('gitee.com/keep__out/recommend'),
++                ),
++                onPressed: (context) => launchUrlString(MyTheme.repoUrl),
++                leading: const Icon(Icons.code_rounded)),
++            SettingsTile(
++                title: const Text('全平台版本下载'),
++                value: const Padding(
++                  padding: EdgeInsets.symmetric(vertical: 6),
++                  child: Text('Android / Windows / Linux 发行版'),
                  ),
 -                leading: Icon(Icons.info)),
-+                leading: Icon(Icons.auto_awesome)),
++                onPressed: (context) => launchUrlString(MyTheme.releaseUrl),
++                leading: const Icon(Icons.system_update_alt_rounded)),
              SettingsTile(
                  title: Text(translate("Build Date")),
                  value: Padding(
+-                  padding: EdgeInsets.symmetric(vertical: 8),
++                  padding: EdgeInsets.symmetric(vertical: 6),
+                   child: Text(_buildDate),
+                 ),
+-                leading: Icon(Icons.query_builder)),
++                leading: const Icon(Icons.query_builder)),
+             if (isAndroid)
+               SettingsTile(
+                   onPressed: (context) => onCopyFingerprint(_fingerprint),
+                   title: Text(translate("Fingerprint")),
+                   value: Padding(
+-                    padding: EdgeInsets.symmetric(vertical: 8),
++                    padding: EdgeInsets.symmetric(vertical: 6),
+                     child: Text(_fingerprint),
+                   ),
+-                  leading: Icon(Icons.fingerprint)),
++                  leading: const Icon(Icons.fingerprint)),
+             SettingsTile(
+                 onPressed: (context) => onCopyId(_myId),
+                 title: Text(translate("ID")),
+                 value: Padding(
+-                  padding: EdgeInsets.symmetric(vertical: 8),
++                  padding: EdgeInsets.symmetric(vertical: 6),
+                   child: Text(_myId),
+                 ),
+-                leading: Icon(Icons.perm_identity)),
++                leading: const Icon(Icons.perm_identity)),
+             SettingsTile(
+-              title: Text(translate("Privacy Statement")),
+-              onPressed: (context) =>
+-                  launchUrlString('https://rustdesk.com/privacy.html'),
+-              leading: Icon(Icons.privacy_tip),
+-            )
++              title: const Text('开源协议与致谢'),
++              value: Padding(
++                padding: EdgeInsets.symmetric(vertical: 6),
++                child: Text('GNU AGPL-3.0 · 基于开源 RustDesk $version 构建'),
++              ),
++              onPressed: (context) => launchUrlString(MyTheme.licenseUrl),
++              leading: const Icon(Icons.verified_user_outlined),
++            ),
+           ],
+         ),
+       ],
+@@ -1207,18 +1225,29 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
+ void showAbout(OverlayDialogManager dialogManager) {
+   dialogManager.show((setState, close, context) {
+     return CustomAlertDialog(
+-      title: Text(translate('About RustDesk')),
+-      content: Wrap(direction: Axis.vertical, spacing: 12, children: [
+-        Text('Version: $version'),
++      title: Row(
++        children: [
++          ClipRRect(
++            borderRadius: BorderRadius.circular(8),
++            child: loadIcon(28),
++          ),
++          const SizedBox(width: 10),
++          const Text('关于 SorDesk AI'),
++        ],
++      ),
++      content: Wrap(direction: Axis.vertical, spacing: 10, children: [
++        Text('版本: ${MyTheme.appName} ${MyTheme.appVersion}'),
++        Text('底层内核: RustDesk $version (AGPL-3.0)'),
++        const Text('AI 原生跨平台远程桌面 · 语音控屏 · 极速运维'),
+         InkWell(
+             onTap: () async {
+-              const url = 'https://rustdesk.com/';
+-              await launchUrl(Uri.parse(url));
++              await launchUrl(Uri.parse(MyTheme.repoUrl));
+             },
+-            child: Padding(
+-              padding: EdgeInsets.symmetric(vertical: 8),
+-              child: Text('rustdesk.com',
++            child: const Padding(
++              padding: EdgeInsets.symmetric(vertical: 6),
++              child: Text('gitee.com/keep__out/recommend',
+                   style: TextStyle(
++                    color: Color(0xFF38BDF8),
+                     decoration: TextDecoration.underline,
+                   )),
+             )),
 diff --git a/flutter/lib/models/chat_model.dart b/flutter/lib/models/chat_model.dart
 index 1f0baf1..fbace14 100644
 --- a/flutter/lib/models/chat_model.dart

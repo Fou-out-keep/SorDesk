@@ -40,7 +40,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("recommend.main")
 
-app = FastAPI(title="SorDesk AI Remote & Voice Control Engine", version="2.7.0")
+app = FastAPI(title="SorDesk AI Remote & Voice Control Engine", version="2.7.1")
 
 _portal_watchdog_task: asyncio.Task | None = None
 _screen_kw_task: asyncio.Task | None = None
@@ -278,7 +278,7 @@ async def index():
     return JSONResponse(
         {
             "service": "sordesk-ai-engine",
-            "version": "2.7.0",
+            "version": "2.7.1",
             "status": "running",
             "web_ui": False,
             "note": "请在 SorDesk AI 手机端或电脑端原生界面内使用与配置。",
@@ -560,7 +560,7 @@ async def clarify_task(request: Request, body: ClarifyReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.7.0",
+        "version": "2.7.1",
         "architecture": "external_api_plus_cpu_base",
         "web_ui_enabled": False,
         "ocr": await ocr_service.status(),

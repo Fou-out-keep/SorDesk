@@ -2,7 +2,7 @@
 # Usage:
 #   irm https://gitee.com/keep__out/recommend/raw/main/scripts/install_windows.ps1 | iex
 param(
-    [string]$Version = "v2.7.0",
+    [string]$Version = "v2.7.1",
     [string]$RepoUrl = "https://gitee.com/keep__out/recommend"
 )
 

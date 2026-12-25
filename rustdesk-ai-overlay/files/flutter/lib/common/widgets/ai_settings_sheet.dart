@@ -3,13 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../ai_bridge.dart';
 
-/// Official RustDesk brand blue (`MyTheme.accent` in `common.dart`), kept local here so
-/// widget tests can run without loading native Rust FFI libraries.
-const Color _kRdAccent = Color(0xFF0071FF);
-const Color _kRdDarkBg = Color(0xFF18191E);
-const Color _kRdDarkCard = Color(0xFF24252B);
-const Color _kRdLightCard = Color(0xFFF4F5F8);
-const Color _kRdLightBorder = Color(0xFFE2E4EA);
+/// SorDesk AI deep-indigo & cyan-blue visual palette matching the brand system,
+/// kept local here so widget tests can run without loading native Rust FFI libraries.
+const Color _kRdAccent = Color(0xFF0284C7);
+const Color _kRdDarkBg = Color(0xFF0F1526);
+const Color _kRdDarkCard = Color(0xFF172038);
+const Color _kRdLightCard = Color(0xFFF1F5F9);
+const Color _kRdLightBorder = Color(0xFFCBD5E1);
 
 /// Unified native AI Model & Engine Settings page/dialog shared by BOTH Mobile (via __RDAI__
 /// encrypted tunnel to the controlled host) and Desktop (direct local host).
