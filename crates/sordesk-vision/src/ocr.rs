@@ -101,8 +101,8 @@ impl PpOcrV6Engine {
             return Ok(Vec::new());
         }
 
-        // 1. Resize to multiple of 32 (max side 768px for crisp <80ms CPU detection)
-        let max_side = 768.0f32;
+        // 1. Resize to multiple of 32 (max side 960px for crisp bottom-bar & tiny UI text detection)
+        let max_side = 960.0f32;
         let scale = (max_side / orig_w.max(orig_h) as f32).min(1.0);
         let det_w = (((orig_w as f32 * scale) / 32.0).round().max(1.0) as u32) * 32;
         let det_h = (((orig_h as f32 * scale) / 32.0).round().max(1.0) as u32) * 32;
@@ -129,14 +129,14 @@ impl PpOcrV6Engine {
         };
 
         // 2. Fast connected-component text-box extraction on probability map
-        let boxes = extract_text_boxes(&prob_map, det_w as usize, det_h as usize, 0.32);
+        let boxes = extract_text_boxes(&prob_map, det_w as usize, det_h as usize, 0.28);
         if boxes.is_empty() {
             return Ok(Vec::new());
         }
 
-        // 3. Prepare crops sorted by width so batched ONNX inference wastes minimal padding (3x faster!)
-        let mut prepared: Vec<(u32, i32, i32, DynamicImage)> = Vec::with_capacity(boxes.len().min(55));
-        for (bx0, by0, bx1, by1) in boxes.into_iter().take(55) {
+        // 3. Prepare up to 130 boxes (never truncate bottom-of-screen buttons/tabs/toasts!)
+        let mut prepared: Vec<(u32, i32, i32, DynamicImage)> = Vec::with_capacity(boxes.len().min(130));
+        for (bx0, by0, bx1, by1) in boxes.into_iter().take(130) {
             let pad_x = ((bx1 - bx0) as f32 * 0.06).max(3.0);
             let pad_y = ((by1 - by0) as f32 * 0.28).max(3.0);
             let x0 = (((bx0 as f32 - pad_x) / det_w as f32) * orig_w as f32).clamp(0.0, orig_w as f32 - 2.0) as u32;
@@ -157,7 +157,7 @@ impl PpOcrV6Engine {
 
         let mut items = Vec::with_capacity(prepared.len());
         let mut rec_sess = rec_mtx.lock().map_err(|_| anyhow!("rec lock poisoned"))?;
-        for batch in prepared.chunks(8) {
+        for batch in prepared.chunks(12) {
             let max_w = batch.iter().map(|b| b.0).max().unwrap_or(64) as usize;
             let bsz = batch.len();
             let mut rec_in = Array4::<f32>::zeros((bsz, 3, 48, max_w));
@@ -281,7 +281,7 @@ fn extract_text_boxes(
 
             let bw = x1 - x0 + 1;
             let bh = y1 - y0 + 1;
-            if area >= 12 && bw >= 6 && bh >= 4 {
+            if area >= 8 && bw >= 5 && bh >= 3 {
                 boxes.push((x0, y0, x1, y1));
             }
         }

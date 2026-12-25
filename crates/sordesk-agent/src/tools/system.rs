@@ -13,14 +13,15 @@ impl Tool for OpenAppTool {
         "open_app"
     }
     fn description(&self) -> &str {
-        "在宿主机桌面环境打开指定应用程序（例如 chrome、code、wechat、terminal、files；也可传 url 直接用该浏览器打开网页）"
+        "在宿主机桌面打开指定应用或 IDE 项目（支持 chrome/vscode/wechat/terminal/files；传 path 自动模糊解析本机工作区并在 VSCode 打开；传 url 直接打开网页）"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "应用名称或命令名（例如 chrome、wechat、terminal、files）" },
-                "url": { "type": "string", "description": "可选网址，传入时直接用该浏览器打开网页" }
+                "name": { "type": "string", "description": "应用名（chrome / vscode / wechat / terminal / files）" },
+                "path": { "type": "string", "description": "可选工作区目录或项目名（配合 vscode/code）" },
+                "url": { "type": "string", "description": "可选网址（配合浏览器）" }
             },
             "required": ["name"]
         })
@@ -40,12 +41,33 @@ impl Tool for OpenAppTool {
         if let Some(u) = url {
             let browser = if name.is_empty() { None } else { Some(name) };
             let msg = ctx.app_launcher.open_url(u, browser)?;
+            ctx.desktop.record_launched_app(browser.unwrap_or("chrome"));
             return Ok(json!({ "ok": true, "url": u, "message": msg }));
+        }
+        let low = name.to_lowercase();
+        let path_arg = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if matches!(low.as_str(), "vscode" | "vs code" | "code") || (name.is_empty() && path_arg.is_some()) {
+            let resolved = if let Some(q) = path_arg {
+                if std::path::Path::new(q).exists() {
+                    Some(q.to_string())
+                } else {
+                    let idx = ctx.workspace.read().await;
+                    idx.resolve_project(q)
+                        .map(|p| p.to_string_lossy().to_string())
+                        .or_else(|| Some(q.to_string()))
+                }
+            } else {
+                None
+            };
+            let msg = ctx.app_launcher.open_vscode(resolved.as_deref())?;
+            ctx.desktop.record_launched_app("vscode");
+            return Ok(json!({ "ok": true, "path": resolved, "message": msg }));
         }
         if name.is_empty() {
             return Err(anyhow!("Missing required field: name"));
         }
         let msg = ctx.app_launcher.open_app(name)?;
+        ctx.desktop.record_launched_app(name);
         Ok(json!({ "ok": true, "message": msg }))
     }
 }

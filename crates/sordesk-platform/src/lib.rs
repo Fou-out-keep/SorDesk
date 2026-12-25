@@ -9,7 +9,7 @@ pub mod linux_portal;
 pub mod windows;
 
 pub use keymap::{key_to_win_vk, key_to_x11_keysym, mouse_button_to_evdev};
-pub use traits::{AppLauncher, DesktopController, DisplayOps};
+pub use traits::{prune_ui_elements, AppLauncher, DesktopController, DisplayOps};
 
 use std::path::PathBuf;
 use std::sync::Arc;

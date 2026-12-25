@@ -6,10 +6,11 @@ members = [
     "crates/sordesk-vision",
     "crates/sordesk-agent",
     "crates/sordesk-hub",
+    "crates/sordesk-eval",
 ]
 
 [workspace.package]
-version = "2.9.3"
+version = "3.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/Fou-out-keep/SorDesk"

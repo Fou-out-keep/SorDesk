@@ -139,6 +139,9 @@ mod tests {
             desktop: create_desktop_controller(dir.join("data")),
             ocr: Arc::new(PpOcrV6Engine::load(&dir)),
             workspace: Arc::new(RwLock::new(WorkspaceIndex::default())),
+            latest_ui_elements: RwLock::new(Vec::new()),
+            latest_ocr_items: RwLock::new(Vec::new()),
+            latest_som_marks: RwLock::new(Vec::new()),
         };
 
         let init = bridge

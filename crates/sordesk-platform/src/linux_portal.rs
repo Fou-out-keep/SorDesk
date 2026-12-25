@@ -80,6 +80,8 @@ pub struct LinuxPortalController {
     /// NEVER gets cleared on drop before Ctrl+V executes!
     clipboard: StdMutex<Option<arboard::Clipboard>>,
     last_activity: StdRwLock<Instant>,
+    /// Lightweight fallback for Wayland windows where `_NET_ACTIVE_WINDOW` is unavailable (zero `libatspi`!).
+    last_launched_app: StdRwLock<Option<(String, Instant)>>,
 }
 
 impl LinuxPortalController {
@@ -98,6 +100,7 @@ impl LinuxPortalController {
             frame: Arc::new(StdRwLock::new(FrameState::default())),
             clipboard: StdMutex::new(None),
             last_activity: StdRwLock::new(Instant::now()),
+            last_launched_app: StdRwLock::new(None),
         }
     }
 
@@ -833,7 +836,33 @@ impl DesktopController for LinuxPortalController {
     }
 
     fn active_window(&self) -> ActiveWindowInfo {
+        // Zero-libatspi active window probe:
+        // 1) Try XWayland / X11 `_NET_ACTIVE_WINDOW` via `xprop` (~3ms, 0% GNOME D-Bus crash risk)
+        if let Some(info) = probe_x11_active_window() {
+            return info;
+        }
+        // 2) Fallback to recently launched app (keeps Wayland playbooks active!)
+        if let Ok(g) = self.last_launched_app.read() {
+            if let Some((ref app, ts)) = *g {
+                if ts.elapsed().as_secs() < 600 && !app.is_empty() {
+                    return ActiveWindowInfo {
+                        app: app.clone(),
+                        title: app.clone(),
+                        summary: format!("{app} (recent)"),
+                    };
+                }
+            }
+        }
         ActiveWindowInfo::default()
+    }
+
+    fn record_launched_app(&self, app: &str) {
+        let clean = app.trim().to_string();
+        if !clean.is_empty() {
+            if let Ok(mut g) = self.last_launched_app.write() {
+                *g = Some((clean, Instant::now()));
+            }
+        }
     }
 
     fn idle_secs(&self) -> u64 {
@@ -842,4 +871,71 @@ impl DesktopController for LinuxPortalController {
             .map(|t| t.elapsed().as_secs())
             .unwrap_or(0)
     }
+}
+
+/// Safe zero-libatspi X11/XWayland active window probe using `xprop` + `/proc/<pid>/comm`.
+fn probe_x11_active_window() -> Option<ActiveWindowInfo> {
+    let launcher = LinuxAppLauncher::new();
+    let env = launcher.desktop_env();
+    let display = env.get("DISPLAY")?;
+
+    let root_out = std::process::Command::new("xprop")
+        .env("DISPLAY", display)
+        .args(["-root", "_NET_ACTIVE_WINDOW"])
+        .output()
+        .ok()?;
+    if !root_out.status.success() {
+        return None;
+    }
+    let root_txt = String::from_utf8_lossy(&root_out.stdout);
+    let wid = root_txt
+        .split_whitespace()
+        .find(|tok| tok.starts_with("0x"))?
+        .trim_end_matches(',');
+    if wid == "0x0" || wid.len() < 3 {
+        return None;
+    }
+
+    let win_out = std::process::Command::new("xprop")
+        .env("DISPLAY", display)
+        .args(["-id", wid, "_NET_WM_NAME", "WM_CLASS", "_NET_WM_PID"])
+        .output()
+        .ok()?;
+    if !win_out.status.success() {
+        return None;
+    }
+    let win_txt = String::from_utf8_lossy(&win_out.stdout);
+    let mut title = String::new();
+    let mut app = String::new();
+    for line in win_txt.lines() {
+        if line.contains("_NET_WM_NAME") {
+            if let Some((_, rhs)) = line.split_once('=') {
+                title = rhs.trim().trim_matches('"').to_string();
+            }
+        } else if line.contains("WM_CLASS") {
+            if let Some((_, rhs)) = line.split_once('=') {
+                let last = rhs.split(',').last().unwrap_or(rhs);
+                app = last.trim().trim_matches('"').to_string();
+            }
+        } else if app.is_empty() && line.contains("_NET_WM_PID") {
+            if let Some((_, rhs)) = line.split_once('=') {
+                if let Ok(pid) = rhs.trim().parse::<u32>() {
+                    if let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) {
+                        app = comm.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    if app.is_empty() && title.is_empty() {
+        return None;
+    }
+    let summary = if !app.is_empty() && !title.is_empty() {
+        format!("{app} — {title}")
+    } else if !title.is_empty() {
+        title.clone()
+    } else {
+        app.clone()
+    };
+    Some(ActiveWindowInfo { app, title, summary })
 }

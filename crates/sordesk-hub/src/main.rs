@@ -1235,6 +1235,9 @@ async fn main() -> anyhow::Result<()> {
         desktop: desktop.clone(),
         ocr: ocr.clone(),
         workspace: workspace.clone(),
+        latest_ui_elements: RwLock::new(Vec::new()),
+        latest_ocr_items: RwLock::new(Vec::new()),
+        latest_som_marks: RwLock::new(Vec::new()),
     });
     let mcp = Arc::new(McpBridge::new(&root_dir, tools.clone()));
     let orchestrator = Arc::new(AgentOrchestrator::new(tools.clone(), playbooks, tool_ctx));

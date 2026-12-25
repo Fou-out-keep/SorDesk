@@ -2,10 +2,43 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 use sordesk_protocol::{
-    ActiveWindowInfo, OpsActionResult, OpsTelemetry, PortalSummary, PrivacyState,
+    ActiveWindowInfo, OpsActionResult, OpsTelemetry, PortalSummary, PrivacyState, UiElement,
     VirtualDisplayStatus,
 };
 use std::collections::HashMap;
+
+/// UFO²-inspired interactive UI control pruning:
+/// removes empty/off-screen/tiny controls and deduplicates overlapping boxes (>75% IoU or same label+center)
+/// so the LLM receives at most `max_count` crisp, non-redundant structural elements.
+pub fn prune_ui_elements(elements: Vec<UiElement>, max_count: usize) -> Vec<UiElement> {
+    let mut kept: Vec<UiElement> = Vec::with_capacity(elements.len().min(max_count));
+    for mut el in elements {
+        let name = el.name.trim().to_string();
+        if name.is_empty() && el.role.trim().is_empty() {
+            continue;
+        }
+        if el.nx < 0.0 || el.nx > 1.0 || el.ny < 0.0 || el.ny > 1.0 {
+            continue;
+        }
+        if el.bw < 0.002 || el.bh < 0.002 {
+            continue;
+        }
+        el.name = name;
+        let dup = kept.iter().any(|k| {
+            let dx = (k.nx - el.nx).abs();
+            let dy = (k.ny - el.ny).abs();
+            dx < 0.012 && dy < 0.012 && k.name.eq_ignore_ascii_case(&el.name)
+        });
+        if !dup {
+            el.id = kept.len();
+            kept.push(el);
+            if kept.len() >= max_count {
+                break;
+            }
+        }
+    }
+    kept
+}
 
 /// Compile-time OS abstraction for instant (<1ms) hardware telemetry,
 /// local physical privacy screen, lock screen, and virtual display detection.
@@ -63,6 +96,12 @@ pub trait DesktopController: Send + Sync {
     fn get_clipboard(&self) -> Result<String>;
     fn set_clipboard(&self, text: &str) -> Result<()>;
     fn active_window(&self) -> ActiveWindowInfo;
+    /// Tier-0 OS structural UI elements (Win32 UIA/controls on Windows; empty on Linux to keep 0-crash safety).
+    async fn inspect_ui_elements(&self) -> Vec<UiElement> {
+        Vec::new()
+    }
+    /// Record recently launched application to assist Wayland active-window playbook matching without `libatspi`.
+    fn record_launched_app(&self, _app: &str) {}
     fn idle_secs(&self) -> u64 {
         0
     }

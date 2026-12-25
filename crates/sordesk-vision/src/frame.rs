@@ -7,6 +7,13 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::OnceLock;
 
+/// Read decoded image pixel dimensions `(width, height)` cleanly without re-exporting `image` crate.
+pub fn image_dimensions(img_bytes: &[u8]) -> Option<(u32, u32)> {
+    image::load_from_memory(img_bytes)
+        .ok()
+        .map(|im| im.dimensions())
+}
+
 /// Downsample a JPEG/PNG screenshot to a 64x36 grayscale signature for ultra-fast frame-diffing.
 pub fn frame_signature(img_bytes: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(img_bytes).ok()?;
@@ -255,39 +262,159 @@ fn draw_tiny_number(img: &mut image::RgbImage, cx: i32, cy: i32, num: usize, fg:
     }
 }
 
-/// Parse MAI-UI / Qwen-VL coordinate formats:
-/// - `<answer>{"coordinate": [x, y]}</answer>`
-/// - `{"point": [x, y]}` or `[x, y]` or `[x1, y1, x2, y2]` (normalized 0..1000).
-pub fn parse_mai_coordinate(text: &str) -> Option<(f64, f64)> {
-    static RE_PAIR: OnceLock<Regex> = OnceLock::new();
-    static RE_BBOX: OnceLock<Regex> = OnceLock::new();
-    let re_pair = RE_PAIR.get_or_init(|| {
-        Regex::new(r#"(?:"coordinate"|"point")\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"#).unwrap()
+/// Qwen-VL / UI-TARS `smart_resize`: align image dimensions to a multiple of `factor` (typically 28)
+/// while clamping total pixels within `[min_pixels, max_pixels]` and preserving aspect ratio.
+pub fn smart_resize_dims(
+    w: u32,
+    h: u32,
+    factor: u32,
+    min_pixels: u64,
+    max_pixels: u64,
+) -> (u32, u32) {
+    let f = factor.max(1) as f64;
+    let w_f = w.max(factor) as f64;
+    let h_f = h.max(factor) as f64;
+    let mut h_bar = ((h_f / f).round() * f).max(f);
+    let mut w_bar = ((w_f / f).round() * f).max(f);
+    let area = h_bar * w_bar;
+    if area > max_pixels as f64 {
+        let beta = (w_f * h_f / max_pixels as f64).sqrt();
+        h_bar = ((h_f / beta / f).floor() * f).max(f);
+        w_bar = ((w_f / beta / f).floor() * f).max(f);
+    } else if area < min_pixels as f64 {
+        let beta = (min_pixels as f64 / (w_f * h_f)).sqrt();
+        h_bar = ((h_f * beta / f).ceil() * f).max(f);
+        w_bar = ((w_f * beta / f).ceil() * f).max(f);
+    }
+    (w_bar as u32, h_bar as u32)
+}
+
+/// Crop a normalized `[x1, y1, x2, y2]` (`0.0..1.0`) region from a screenshot at native 1:1
+/// resolution (up to `max_w`, factor-28 aligned) — powers Claude CUA-style `ui_zoom` & Zoom-In grounding.
+/// Returns `(jpeg_bytes, crop_x0, crop_y0, crop_w, crop_h)` in original pixel space.
+pub fn crop_region_hd(
+    img_bytes: &[u8],
+    x1_norm: f64,
+    y1_norm: f64,
+    x2_norm: f64,
+    y2_norm: f64,
+    max_w: u32,
+) -> Result<(Vec<u8>, u32, u32, u32, u32)> {
+    let img = image::load_from_memory(img_bytes)?;
+    let (w, h) = img.dimensions();
+    let nx1 = x1_norm.min(x2_norm).clamp(0.0, 0.98);
+    let ny1 = y1_norm.min(y2_norm).clamp(0.0, 0.98);
+    let nx2 = x1_norm.max(x2_norm).clamp((nx1 + 0.04).min(1.0), 1.0);
+    let ny2 = y1_norm.max(y2_norm).clamp((ny1 + 0.04).min(1.0), 1.0);
+
+    let x0 = ((nx1 * w as f64).floor() as u32).min(w.saturating_sub(2));
+    let y0 = ((ny1 * h as f64).floor() as u32).min(h.saturating_sub(2));
+    let x1 = ((nx2 * w as f64).ceil() as u32).clamp(x0 + 2, w);
+    let y1 = ((ny2 * h as f64).ceil() as u32).clamp(y0 + 2, h);
+    let cw = x1 - x0;
+    let ch = y1 - y0;
+
+    let crop = img.crop_imm(x0, y0, cw, ch);
+    let out_img = if cw > max_w {
+        let nh = ((ch as f64) * (max_w as f64 / cw as f64)).round().max(28.0) as u32;
+        let (rw, rh) = smart_resize_dims(max_w, nh, 28, 28 * 28 * 4, (max_w as u64) * (nh as u64));
+        crop.resize_exact(rw, rh, FilterType::CatmullRom)
+    } else {
+        crop
+    };
+
+    let mut buf = Cursor::new(Vec::new());
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+    enc.encode_image(&out_img)?;
+    Ok((buf.into_inner(), x0, y0, cw, ch))
+}
+
+/// Multi-protocol coordinate parser supporting:
+/// - MAI-UI: `<answer>{"coordinate": [x, y]}</answer>`
+/// - UI-TARS: `start_box='(x,y)'` / `<|box_start|>(x,y)<|box_end|>` / `point=[x,y]`
+/// - Qwen-VL / Generic: `[x1, y1, x2, y2]` bbox center, `{"x":..., "y":...}`, `(x, y)`
+/// Auto-normalizes `[0..1]`, `[0..1000]`, or pixel space `(resized_w, resized_h)` to `[0.0, 1.0]`.
+pub fn parse_grounder_coordinate(text: &str, resized_w: u32, resized_h: u32) -> Option<(f64, f64)> {
+    let normalize = |x: f64, y: f64| -> (f64, f64) {
+        if x <= 1.0 && y <= 1.0 && x >= 0.0 && y >= 0.0 {
+            (x, y)
+        } else if x <= 1000.0 && y <= 1000.0 && x >= 0.0 && y >= 0.0 {
+            (x / 1000.0, y / 1000.0)
+        } else {
+            let rw = (resized_w.max(1)) as f64;
+            let rh = (resized_h.max(1)) as f64;
+            ((x / rw).clamp(0.0, 1.0), (y / rh).clamp(0.0, 1.0))
+        }
+    };
+
+    // Strip any `<think>...</think>` prefix so reasoning numbers never confuse regex
+    let body = if let Some(idx) = text.rfind("</think>") {
+        &text[idx + 8..]
+    } else {
+        text
+    };
+
+    // 1. UI-TARS `start_box='(x1,y1,x2,y2)'` or `start_box='(x,y)'`
+    static RE_UITARS_BOX: OnceLock<Regex> = OnceLock::new();
+    let re_uitars_box = RE_UITARS_BOX.get_or_init(|| {
+        Regex::new(r"start_box\s*=\s*['\x22]?(?:<\|box_start\|>)?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?))?\s*\)").unwrap()
     });
+    if let Some(c) = re_uitars_box.captures(body) {
+        let x1: f64 = c[1].parse().ok()?;
+        let y1: f64 = c[2].parse().ok()?;
+        if let (Some(mx2), Some(my2)) = (c.get(3), c.get(4)) {
+            let x2: f64 = mx2.as_str().parse().ok()?;
+            let y2: f64 = my2.as_str().parse().ok()?;
+            return Some(normalize((x1 + x2) * 0.5, (y1 + y2) * 0.5));
+        }
+        return Some(normalize(x1, y1));
+    }
+
+    // 2. Named JSON pair: `"coordinate": [x, y]` / `"point": [x, y]` / `"bbox": [x1,y1,x2,y2]`
+    static RE_PAIR: OnceLock<Regex> = OnceLock::new();
+    let re_pair = RE_PAIR.get_or_init(|| {
+        Regex::new(r#"(?:"coordinate"|"point"|"center")\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"#).unwrap()
+    });
+    if let Some(c) = re_pair.captures(body) {
+        return Some(normalize(c[1].parse().ok()?, c[2].parse().ok()?));
+    }
+
+    // 3. Explicit JSON object `{"x": ..., "y": ...}`
+    static RE_XY_OBJ: OnceLock<Regex> = OnceLock::new();
+    let re_xy_obj = RE_XY_OBJ.get_or_init(|| {
+        Regex::new(r#""x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)"#).unwrap()
+    });
+    if let Some(c) = re_xy_obj.captures(body) {
+        return Some(normalize(c[1].parse().ok()?, c[2].parse().ok()?));
+    }
+
+    // 4. 4-number bbox `[x1, y1, x2, y2]`
+    static RE_BBOX: OnceLock<Regex> = OnceLock::new();
     let re_bbox = RE_BBOX.get_or_init(|| {
         Regex::new(r"\[\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\]").unwrap()
     });
-
-    if let Some(c) = re_pair.captures(text) {
-        let x: f64 = c[1].parse().ok()?;
-        let y: f64 = c[2].parse().ok()?;
-        return Some((x.clamp(0.0, 1000.0), y.clamp(0.0, 1000.0)));
-    }
-    if let Some(c) = re_bbox.captures(text) {
+    if let Some(c) = re_bbox.captures(body) {
         let x1: f64 = c[1].parse().ok()?;
         let y1: f64 = c[2].parse().ok()?;
         let x2: f64 = c[3].parse().ok()?;
         let y2: f64 = c[4].parse().ok()?;
-        return Some((((x1 + x2) * 0.5).clamp(0.0, 1000.0), ((y1 + y2) * 0.5).clamp(0.0, 1000.0)));
+        return Some(normalize((x1 + x2) * 0.5, (y1 + y2) * 0.5));
     }
+
+    // 5. Simple `[x, y]` or `(x, y)`
     static RE_SIMPLE: OnceLock<Regex> = OnceLock::new();
-    let re_simple = RE_SIMPLE.get_or_init(|| Regex::new(r"\[\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\]").unwrap());
-    if let Some(c) = re_simple.captures(text) {
-        let x: f64 = c[1].parse().ok()?;
-        let y: f64 = c[2].parse().ok()?;
-        return Some((x.clamp(0.0, 1000.0), y.clamp(0.0, 1000.0)));
+    let re_simple = RE_SIMPLE.get_or_init(|| {
+        Regex::new(r"[\[\(]\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*[\]\)]").unwrap()
+    });
+    if let Some(c) = re_simple.captures(body) {
+        return Some(normalize(c[1].parse().ok()?, c[2].parse().ok()?));
     }
     None
+}
+
+/// Legacy wrapper kept for backward compatibility (returns `0..1000` pair).
+pub fn parse_mai_coordinate(text: &str) -> Option<(f64, f64)> {
+    parse_grounder_coordinate(text, 1000, 1000).map(|(nx, ny)| (nx * 1000.0, ny * 1000.0))
 }
 
 #[cfg(test)]

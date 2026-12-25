@@ -1,12 +1,12 @@
 use crate::keymap::key_to_win_vk;
-use crate::traits::{AppLauncher, DesktopController, DisplayOps};
+use crate::traits::{prune_ui_elements, AppLauncher, DesktopController, DisplayOps};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use image::{imageops::FilterType, DynamicImage, ImageFormat, RgbImage};
 use serde_json::{json, Value};
 use sordesk_protocol::{
     ActiveWindowInfo, DiskTelemetry, GpuTelemetry, OpsActionResult, OpsTelemetry, PortalSummary,
-    PrivacyState, RamTelemetry, VirtualDisplayStatus,
+    PrivacyState, RamTelemetry, UiElement, VirtualDisplayStatus,
 };
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -24,15 +25,16 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
+    mouse_event, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, SendMessageW, HWND_BROADCAST,
-    SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, WM_SYSCOMMAND,
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextW, IsWindowVisible, SendMessageW, HWND_BROADCAST, SC_MONITORPOWER, SM_CXSCREEN,
+    SM_CYSCREEN, WM_SYSCOMMAND,
 };
 
 pub struct WindowsDisplayOps {
@@ -689,11 +691,94 @@ impl DesktopController for WindowsDesktopController {
             } else {
                 String::new()
             };
+            let mut cls = [0u16; 128];
+            let cn = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            let app = if cn > 0 {
+                String::from_utf16_lossy(&cls[..cn as usize])
+            } else {
+                String::new()
+            };
             ActiveWindowInfo {
-                app: String::new(),
+                app,
                 title: title.clone(),
                 summary: title,
             }
         }
+    }
+
+    /// UFO²-inspired Tier-0 Windows foreground control tree probe (<15ms, zero external deps).
+    async fn inspect_ui_elements(&self) -> Vec<UiElement> {
+        tokio::task::spawn_blocking(|| {
+            struct Collector {
+                sw: f64,
+                sh: f64,
+                items: Vec<UiElement>,
+            }
+            unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                let col = &mut *(lparam as *mut Collector);
+                if col.items.len() >= 180 {
+                    return 0;
+                }
+                if IsWindowVisible(hwnd) == 0 || IsWindowEnabled(hwnd) == 0 {
+                    return 1;
+                }
+                let mut rect: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut rect) == 0 {
+                    return 1;
+                }
+                let w = (rect.right - rect.left) as f64;
+                let h = (rect.bottom - rect.top) as f64;
+                if w < 6.0 || h < 6.0 {
+                    return 1;
+                }
+                let mut tbuf = [0u16; 128];
+                let tn = GetWindowTextW(hwnd, tbuf.as_mut_ptr(), tbuf.len() as i32);
+                let name = if tn > 0 {
+                    String::from_utf16_lossy(&tbuf[..tn as usize]).trim().to_string()
+                } else {
+                    String::new()
+                };
+                let mut cbuf = [0u16; 64];
+                let cn = GetClassNameW(hwnd, cbuf.as_mut_ptr(), cbuf.len() as i32);
+                let role = if cn > 0 {
+                    String::from_utf16_lossy(&cbuf[..cn as usize]).trim().to_string()
+                } else {
+                    "control".to_string()
+                };
+                if name.is_empty() && !matches!(role.to_lowercase().as_str(), "edit" | "richedit" | "button" | "combobox") {
+                    return 1;
+                }
+                col.items.push(UiElement {
+                    id: col.items.len(),
+                    role,
+                    name,
+                    nx: ((rect.left as f64 + w * 0.5) / col.sw).clamp(0.0, 1.0),
+                    ny: ((rect.top as f64 + h * 0.5) / col.sh).clamp(0.0, 1.0),
+                    bw: (w / col.sw).clamp(0.0, 1.0),
+                    bh: (h / col.sh).clamp(0.0, 1.0),
+                    source: "win_uia".to_string(),
+                    is_new: false,
+                });
+                1
+            }
+
+            unsafe {
+                let fg = GetForegroundWindow();
+                if fg.is_null() {
+                    return Vec::new();
+                }
+                let sw = GetSystemMetrics(SM_CXSCREEN).max(1) as f64;
+                let sh = GetSystemMetrics(SM_CYSCREEN).max(1) as f64;
+                let mut col = Collector {
+                    sw,
+                    sh,
+                    items: Vec::new(),
+                };
+                EnumChildWindows(fg, Some(enum_cb), (&mut col as *mut Collector) as LPARAM);
+                prune_ui_elements(col.items, 55)
+            }
+        })
+        .await
+        .unwrap_or_default()
     }
 }

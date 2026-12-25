@@ -1,11 +1,19 @@
+pub mod code_worker;
+pub mod grounding_router;
 pub mod instant;
 pub mod llm;
 pub mod mcp;
 pub mod orchestrator;
 pub mod playbooks;
+pub mod policy;
+pub mod reflector;
+pub mod safety;
 pub mod tools;
 pub mod workspace;
 
+pub use grounding_router::{
+    match_tier1_ocr, requires_visual_icon_grounding, resolve_target_unified, ResolvedTarget,
+};
 pub use instant::{is_barge_in_stop_phrase, match_instant_command, InstantCommand};
 pub use llm::{
     extract_streaming_thought, is_endpoint_tripped, is_local_or_lan_url, mark_endpoint_down,
@@ -15,5 +23,11 @@ pub use llm::{
 pub use mcp::McpBridge;
 pub use orchestrator::{needs_screen_vision, AgentOrchestrator};
 pub use playbooks::PlaybookRegistry;
+pub use policy::{select_policy, AgentPolicy, HybridAciPolicy, NativeGuiPolicy, PlannedTurn};
+pub use reflector::{StagnationReflector, StepTelemetry};
+pub use safety::{
+    detect_prompt_injection_signals, evaluate_action_safety, evaluate_shell_safety,
+    wrap_untrusted_screen_data, SafetyDecision, ShellSafetyTier,
+};
 pub use tools::{Tool, ToolContext, ToolRegistry};
 pub use workspace::WorkspaceIndex;

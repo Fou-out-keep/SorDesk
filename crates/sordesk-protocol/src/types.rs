@@ -109,6 +109,24 @@ pub struct OcrItem {
     pub score: f32,
 }
 
+/// Unified interactive UI element descriptor produced by Tier-0 structural perception
+/// (Chrome CDP `buildDomTree.js` or Windows Win32 UI Automation / UFO² pruned tree).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiElement {
+    pub id: usize,
+    pub role: String,
+    pub name: String,
+    /// Normalized `[0.0, 1.0]` center coordinates & box dimensions
+    pub nx: f64,
+    pub ny: f64,
+    pub bw: f64,
+    pub bh: f64,
+    /// Origin channel: `"cdp_dom"` | `"win_uia"` | `"ocr"`
+    pub source: String,
+    #[serde(default)]
+    pub is_new: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,

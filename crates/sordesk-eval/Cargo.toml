@@ -1,0 +1,16 @@
+[package]
+name = "sordesk-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reproducible Multi-Benchmark Evaluator for SorDesk AI (ScreenSpot-Pro, OSWorld-G, OS-Harm)"
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+sordesk-protocol = { path = "../sordesk-protocol" }
+sordesk-vision = { path = "../sordesk-vision" }
+sordesk-agent = { path = "../sordesk-agent" }

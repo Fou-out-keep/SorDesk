@@ -10,10 +10,11 @@ pub use audio::{
     whisper_log_mel_80x800, TrimStats,
 };
 pub use frame::{
-    annotate_som_badges, find_duplicate_ocr_candidates, frame_diff_score, frame_signature,
-    local_patch_signature, parse_mai_coordinate, parse_video_timecode_from_ocr, SomCandidate,
+    annotate_som_badges, crop_region_hd, find_duplicate_ocr_candidates, frame_diff_score,
+    frame_signature, image_dimensions, local_patch_signature, parse_grounder_coordinate,
+    parse_mai_coordinate, parse_video_timecode_from_ocr, smart_resize_dims, SomCandidate,
 };
-pub use grounder::GuiGrounder;
+pub use grounder::{GrounderHit, GuiGrounder};
 pub use ocr::{OcrProvider, PpOcrV6Engine};
 pub use sensevoice::{ensure_wav_16k_bytes, SenseVoiceEngine, SenseVoiceResult};
 pub use turn::{

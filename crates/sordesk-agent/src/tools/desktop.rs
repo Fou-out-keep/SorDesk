@@ -220,7 +220,11 @@ impl Tool for DesktopOcrClickTool {
         })
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
-        let query = args["text"].as_str().unwrap_or("").trim();
+        let query = args["target"]
+            .as_str()
+            .or_else(|| args["text"].as_str())
+            .unwrap_or("")
+            .trim();
         let btn = args["button"].as_str().unwrap_or("left");
         let clicks = args["clicks"].as_u64().unwrap_or(1) as u32;
         let (jpeg, items) = run_ocr_on_latest(ctx).await?;
@@ -440,7 +444,11 @@ impl Tool for DesktopScrollFindTool {
         })
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
-        let query = args["text"].as_str().unwrap_or("").trim();
+        let query = args["target"]
+            .as_str()
+            .or_else(|| args["text"].as_str())
+            .unwrap_or("")
+            .trim();
         let nx = norm_coord(args["x"].as_f64().unwrap_or(500.0));
         let ny = norm_coord(args["y"].as_f64().unwrap_or(500.0));
         let dir = args["direction"].as_str().unwrap_or("down");

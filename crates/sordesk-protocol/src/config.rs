@@ -57,6 +57,12 @@ pub struct AppConfig {
     pub omni_front_mode: String,
     pub short_thinking_enabled: bool,
 
+    // 7. v3.0 Harness Policy, Grounder Protocol & OS-Harm Safety Controls
+    pub agent_policy: String,
+    pub gui_protocol: String,
+    pub confirm_chat_send: bool,
+    pub speculative_batch_enabled: bool,
+
     #[serde(skip)]
     pub access_token: String,
 }
@@ -86,6 +92,10 @@ pub struct SettingsPatch {
     pub asr_language: Option<String>,
     pub workspace_roots: Option<String>,
     pub omni_front_mode: Option<String>,
+    pub agent_policy: Option<String>,
+    pub gui_protocol: Option<String>,
+    pub confirm_chat_send: Option<bool>,
+    pub speculative_batch_enabled: Option<bool>,
 }
 
 fn parse_env_file(path: &Path) -> HashMap<String, String> {
@@ -198,6 +208,16 @@ impl AppConfig {
                 get("SHORT_THINKING_ENABLED", "true").to_lowercase().as_str(),
                 "1" | "true" | "yes"
             ),
+            agent_policy: clean_str(&get("AGENT_POLICY", "hybrid_aci")),
+            gui_protocol: clean_str(&get("GUI_PROTOCOL", "auto")),
+            confirm_chat_send: matches!(
+                get("CONFIRM_CHAT_SEND", "true").to_lowercase().as_str(),
+                "1" | "true" | "yes"
+            ),
+            speculative_batch_enabled: matches!(
+                get("SPECULATIVE_BATCH_ENABLED", "true").to_lowercase().as_str(),
+                "1" | "true" | "yes"
+            ),
             access_token,
         };
         cfg.load_runtime_overrides();
@@ -251,6 +271,14 @@ impl AppConfig {
         apply_str(&mut self.asr_language, "asr_language");
         apply_str(&mut self.workspace_roots, "workspace_roots");
         apply_str(&mut self.omni_front_mode, "omni_front_mode");
+        apply_str(&mut self.agent_policy, "agent_policy");
+        apply_str(&mut self.gui_protocol, "gui_protocol");
+        if let Some(b) = obj.get("confirm_chat_send").and_then(Value::as_bool) {
+            self.confirm_chat_send = b;
+        }
+        if let Some(b) = obj.get("speculative_batch_enabled").and_then(Value::as_bool) {
+            self.speculative_batch_enabled = b;
+        }
     }
 
     pub fn update_runtime_overrides(&mut self, patch: SettingsPatch) -> Result<()> {
@@ -312,6 +340,16 @@ impl AppConfig {
         set_str!(asr_language);
         set_str!(workspace_roots);
         set_str!(omni_front_mode);
+        set_str!(agent_policy);
+        set_str!(gui_protocol);
+        if let Some(v) = patch.confirm_chat_send {
+            self.confirm_chat_send = v;
+            existing.insert("confirm_chat_send".to_string(), Value::Bool(v));
+        }
+        if let Some(v) = patch.speculative_batch_enabled {
+            self.speculative_batch_enabled = v;
+            existing.insert("speculative_batch_enabled".to_string(), Value::Bool(v));
+        }
 
         for dead in [
             "asr_gpu_enabled",
@@ -421,6 +459,10 @@ impl AppConfig {
             "asr_language": self.asr_language,
             "workspace_roots": self.workspace_roots,
             "omni_front_mode": self.omni_front_mode,
+            "agent_policy": self.agent_policy,
+            "gui_protocol": self.gui_protocol,
+            "confirm_chat_send": self.confirm_chat_send,
+            "speculative_batch_enabled": self.speculative_batch_enabled,
         })
     }
 }
