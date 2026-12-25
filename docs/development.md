@@ -1,9 +1,9 @@
 # 🛠️ 开发、源码构建与发布指南
 
 本仓库同时维护：
-1. **Rust 原生主机 AI 与运维中枢 (`crates/` + `playbooks/`, v2.8.0+)**：5-Crate Cargo Workspace（Axum + Tokio + `ort` ONNX + `zbus` / `windows-sys` + 双向 MCP JSON-RPC 2.0），单文件 9.5 MB 二进制，与现有客户端 100% 协议兼容。
-2. **Python 兼容引擎 (`app/`)**：Python 3.12 + FastAPI（含完整 Wayland Portal / DXGI 捕获与旧版兼容运行入口）。
-3. **RustDesk 1.5.5 开源客户端补丁层 (`rustdesk-ai-overlay/`)**：包含全部自定义 Kotlin / Dart 源码、SorDesk AI 全平台图标以及针对上游 `rustdesk` 1.5.5 的干净补丁 `rustdesk-ai.patch`。
+1. **100% 纯 Rust 主机 AI 与桌控中枢 (`crates/` + `playbooks/`, v2.9.0+ 默认主引擎)**：5-Crate Cargo Workspace（Axum + Tokio + `zbus` Wayland Portal / `windows-sys` Win32 + `ort` SenseVoice/PP-OCRv6/Smart Turn + 31 项工具 + 双向 MCP JSON-RPC 2.0），单文件 ~13 MB 二进制，与手机/桌面客户端 100% 协议兼容。
+2. **RustDesk 1.5.5 开源客户端补丁层 (`rustdesk-ai-overlay/`)**：包含全部自定义 Kotlin / Dart 源码、SorDesk AI 全平台图标以及针对上游 `rustdesk` 1.5.5 的干净补丁 `rustdesk-ai.patch`。
+3. **Python 旧版参考归档 (`app/`)**：保留作历史对照与旧环境回退，生产部署默认运行纯 Rust `sordesk-hub`。
 
 ---
 

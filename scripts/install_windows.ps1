@@ -1,21 +1,21 @@
-﻿# SorDesk AI — One-Line Windows 10/11 Installer (PowerShell)
+﻿# SorDesk AI v2.9.0 — One-Line Windows 10/11 Installer (PowerShell, 100% Native Rust Hub)
 # Usage:
 #   irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 | iex
 param(
-    [string]$Version = "v2.7.2",
+    [string]$Version = "v2.9.0",
     [string]$RepoUrl = "https://github.com/Fou-out-keep/SorDesk"
 )
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================"
-Write-Host "  SorDesk AI $Version — Windows x64 一键安装"
+Write-Host "  SorDesk AI $Version — Windows x64 Rust 原生一键安装"
 Write-Host "============================================================"
 
 $SetupName = "sordesk-ai-$Version-windows-x64-setup.exe"
 $SetupUrl = "$RepoUrl/releases/download/$Version/$SetupName"
 $TmpExe = Join-Path $env:TEMP $SetupName
 
-Write-Host "[1/2] 正在下载 Windows 安装包: $SetupUrl ..."
+Write-Host "[1/2] 正在下载 Windows 集成安装包: $SetupUrl ..."
 try {
     Invoke-WebRequest -Uri $SetupUrl -OutFile $TmpExe
     Write-Host "[2/2] 正在启动安装向导 ..."
@@ -23,13 +23,12 @@ try {
     Remove-Item -Force $TmpExe -ErrorAction SilentlyContinue
     Write-Host "✅ 安装完成！请打开桌面的 SorDesk AI，在左侧「SorDesk AI」填入大模型接口即可。"
 } catch {
-    Write-Warning "尚未在 Release 找到 $SetupName，切换为源码一键部署模式 ..."
-    $InstallDir = Join-Path $env:LOCALAPPDATA "SorDeskAI\src"
-    if (-not (Test-Path $InstallDir)) {
-        git clone --depth 1 "$RepoUrl.git" $InstallDir
-    }
-    Set-Location $InstallDir
-    powershell -ExecutionPolicy Bypass -File "scripts\build_windows_bundle.ps1" -OutDir "..\runtime" -DownloadModels
-    Start-Process -FilePath "..\runtime\hub\python\pythonw.exe" -ArgumentList "-m app.run_dual" -WorkingDirectory "..\runtime\hub"
-    Write-Host "✅ Windows AI 引擎已在 127.0.0.1:8770 启动完成！"
+    Write-Warning "尚未在 Release 找到 $SetupName，切换为 Rust 原生独立引擎部署模式 ..."
+    $HubDir = Join-Path $env:LOCALAPPDATA "SorDeskAI\hub"
+    New-Item -ItemType Directory -Force -Path $HubDir | Out-Null
+    $HubExe = Join-Path $HubDir "sordesk-hub.exe"
+    $HubUrl = "$RepoUrl/releases/download/$Version/sordesk-hub-$Version-windows-x64.exe"
+    Invoke-WebRequest -Uri $HubUrl -OutFile $HubExe
+    Start-Process -FilePath $HubExe -WorkingDirectory $HubDir -WindowStyle Hidden
+    Write-Host "✅ Rust 原生引擎 (sordesk-hub.exe) 已在 127.0.0.1:8770 启动完成！"
 }

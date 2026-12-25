@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# SorDesk AI — One-Line Ubuntu / Debian Linux Installer
+# SorDesk AI v2.9.0 — One-Line Ubuntu / Debian Linux Installer (100% Pure Rust Hub!)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh | bash
 set -euo pipefail
 
-VERSION="${SORDESK_VERSION:-v2.7.2}"
+VERSION="${SORDESK_VERSION:-v2.9.0}"
 REPO_URL="${SORDESK_REPO_URL:-https://github.com/Fou-out-keep/SorDesk}"
 INSTALL_DIR="${SORDESK_DIR:-$HOME/sordesk-ai}"
 
 echo "============================================================"
-echo "  SorDesk AI ${VERSION} — Ubuntu / Debian 一键安装"
+echo "  SorDesk AI ${VERSION} — Ubuntu / Debian Rust 原生一键安装"
 echo "============================================================"
 
 if [ ! -d "$INSTALL_DIR/.git" ]; then
@@ -20,8 +20,20 @@ else
   git -C "$INSTALL_DIR" pull --ff-only || true
 fi
 
-echo "[2/4] 安装 Python 虚拟环境与 250 MB 纯 CPU 零配置底座 ..."
-bash "$INSTALL_DIR/scripts/setup.sh"
+mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/logs" "$INSTALL_DIR/data"
+
+echo "[2/4] 获取纯 Rust 主机中枢二进制 (sordesk-hub, ~10 MB) ..."
+HUB_BIN="$INSTALL_DIR/bin/sordesk-hub"
+HUB_URL="${REPO_URL}/releases/download/${VERSION}/sordesk-hub-${VERSION}-linux-amd64"
+if curl -fL "$HUB_URL" -o "$HUB_BIN"; then
+  chmod +x "$HUB_BIN"
+elif command -v cargo >/dev/null 2>&1; then
+  echo "    本地使用 Cargo 编译 Rust 原生中枢 ..."
+  (cd "$INSTALL_DIR" && cargo build --release --bin sordesk-hub && cp target/release/sordesk-hub "$HUB_BIN")
+else
+  echo "⚠️ 未下载到预编译二进制且未安装 Rust，回退到 Python 底座安装 ..."
+  bash "$INSTALL_DIR/scripts/setup.sh"
+fi
 
 echo "[3/4] 下载并安装 SorDesk AI Linux 客户端 (.deb) ..."
 DEB_NAME="sordesk-ai-${VERSION}-linux-amd64.deb"
@@ -34,11 +46,16 @@ else
   echo "⚠️ 暂未从 Release 拉取到 $DEB_NAME，请手动从 ${REPO_URL}/releases 下载安装。"
 fi
 
+EXEC_LINE="$INSTALL_DIR/.venv/bin/python -m app.run_dual"
+if [ -x "$HUB_BIN" ]; then
+  EXEC_LINE="$HUB_BIN"
+fi
+
 echo "[4/4] 注册并启动 systemd 用户后台引擎 (recommend-hub.service) ..."
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/recommend-hub.service" <<EOF
 [Unit]
-Description=SorDesk AI Voice & Desktop Control Hub
+Description=SorDesk AI Native Rust Host Hub
 After=graphical-session.target xdg-desktop-portal.service network-online.target
 PartOf=graphical-session.target
 
@@ -51,9 +68,8 @@ Environment=WAYLAND_DISPLAY=wayland-0
 Environment=DISPLAY=:0
 Environment=XDG_SESSION_TYPE=wayland
 Environment=ELECTRON_OZONE_PLATFORM_HINT=auto
-Environment=HF_HOME=$INSTALL_DIR/data/models/hf_cache
-Environment=HF_ENDPOINT=https://hf-mirror.com
-ExecStart=$INSTALL_DIR/.venv/bin/python -m app.run_dual
+Environment=SORDESK_ROOT=$INSTALL_DIR
+ExecStart=$EXEC_LINE
 Restart=always
 RestartSec=3
 TimeoutStopSec=5
@@ -68,5 +84,5 @@ systemctl --user daemon-reload
 systemctl --user enable --now recommend-hub.service
 
 echo ""
-echo "✅ SorDesk AI ${VERSION} 安装完成！"
+echo "✅ SorDesk AI ${VERSION} (Rust 原生引擎) 安装完成！"
 echo "   下一步：打开桌面端 SorDesk AI → 左侧栏「SorDesk AI」→ 填入主大脑 API URL/Key 即可使用。"

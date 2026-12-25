@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.8.0)'
+        description: 'Release tag name (e.g. v2.9.0)'
         required: true
-        default: 'v2.8.0'
+        default: 'v2.9.0'
 
 permissions:
   contents: write
@@ -119,24 +119,30 @@ jobs:
           path: release-artifacts/*.apk
 
   build-windows-setup:
-    name: Build Windows x64 Setup (.exe)
-    needs: test-python-backend
+    name: Build Windows x64 Setup (.exe, Pure Rust Hub)
+    needs: [test-rust-workspace, build-rust-hub]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
-      - name: Build portable Windows Python AI hub bundle
+      - name: Build native Rust sordesk-hub.exe & stage hub bundle
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File scripts\build_windows_bundle.ps1 -OutDir build\win_bundle -DownloadModels
-      - name: Clone RustDesk upstream & apply Recommend AI overlay
+          cargo build --release --bin sordesk-hub
+          New-Item -ItemType Directory -Force -Path build\win_rust_hub\playbooks | Out-Null
+          Copy-Item target\release\sordesk-hub.exe build\win_rust_hub\sordesk-hub.exe
+          Copy-Item playbooks\*.toml build\win_rust_hub\playbooks\
+          Copy-Item assets\sordesk-ai.ico build\win_rust_hub\sordesk-ai.ico
+      - name: Clone RustDesk upstream & apply SorDesk AI overlay
         shell: bash
         run: |
           git clone --depth 1 --branch "$RUSTDESK_UPSTREAM_TAG" https://github.com/rustdesk/rustdesk.git rustdesk-ai
           bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-ai
-      - name: Build RustDesk AI Windows Flutter Client
+      - name: Build SorDesk AI Windows Flutter Client
         shell: pwsh
         working-directory: rustdesk-ai\flutter
         run: |

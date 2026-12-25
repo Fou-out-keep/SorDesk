@@ -1,6 +1,10 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use sordesk_protocol::{OpsActionResult, OpsTelemetry, PortalSummary, PrivacyState, VirtualDisplayStatus};
+use serde_json::Value;
+use sordesk_protocol::{
+    ActiveWindowInfo, OpsActionResult, OpsTelemetry, PortalSummary, PrivacyState,
+    VirtualDisplayStatus,
+};
 use std::collections::HashMap;
 
 /// Compile-time OS abstraction for instant (<1ms) hardware telemetry,
@@ -28,15 +32,34 @@ pub trait AppLauncher: Send + Sync {
     fn open_vscode(&self, path: Option<&str>) -> Result<String>;
 }
 
-/// Compile-time OS abstraction for screen capture and mouse/keyboard injection.
+/// Compile-time OS abstraction for screen capture, clipboard, active-window inspection,
+/// and mouse/keyboard injection (Linux xdg-desktop-portal + PipeWire / Windows Win32 GDI + SendInput).
+#[async_trait]
 pub trait DesktopController: Send + Sync {
+    async fn start(&self, force_reprompt: bool) -> Result<Value>;
+    async fn stop(&self) -> Result<Value>;
     fn status(&self) -> PortalSummary;
+    fn status_json(&self) -> Value;
     fn latest_frame(&self) -> Option<(Vec<u8>, u64, u32, u32)>;
-    fn click_norm(&self, nx: f64, ny: f64, button: &str, double: bool) -> Result<(f64, f64)>;
-    fn move_mouse_norm(&self, nx: f64, ny: f64) -> Result<(f64, f64)>;
-    fn drag_norm(&self, x1: f64, y1: f64, x2: f64, y2: f64, duration_ms: u64) -> Result<()>;
-    fn scroll_at_norm(&self, nx: f64, ny: f64, dx: f64, dy: f64) -> Result<(f64, f64)>;
-    fn tap_key(&self, key: &str) -> Result<()>;
-    fn press_combo(&self, keys: &[String]) -> Result<()>;
-    fn type_text(&self, text: &str) -> Result<()>;
+
+    async fn move_mouse_norm(&self, nx: f64, ny: f64) -> Result<(f64, f64)>;
+    async fn click_norm(&self, nx: f64, ny: f64, button: &str, clicks: u32) -> Result<(f64, f64)>;
+    async fn drag_norm(
+        &self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        button: &str,
+        duration_ms: u64,
+    ) -> Result<()>;
+    async fn scroll_at_norm(&self, nx: f64, ny: f64, dx: f64, dy: f64) -> Result<(f64, f64)>;
+    async fn tap_key(&self, key: &str) -> Result<()>;
+    async fn press_combo(&self, keys: &[String]) -> Result<()>;
+    async fn type_text(&self, text: &str) -> Result<()>;
+    async fn paste_text(&self, text: &str, terminal_mode: bool, press_enter: bool) -> Result<bool>;
+
+    fn get_clipboard(&self) -> Result<String>;
+    fn set_clipboard(&self, text: &str) -> Result<()>;
+    fn active_window(&self) -> ActiveWindowInfo;
 }

@@ -1,19 +1,38 @@
-use crate::traits::{AppLauncher, DisplayOps};
+use crate::keymap::key_to_win_vk;
+use crate::traits::{AppLauncher, DesktopController, DisplayOps};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
+use image::{imageops::FilterType, DynamicImage, ImageFormat, RgbImage};
+use serde_json::{json, Value};
 use sordesk_protocol::{
-    DiskTelemetry, GpuTelemetry, OpsActionResult, OpsTelemetry, PortalSummary, PrivacyState,
-    RamTelemetry, VirtualDisplayStatus,
+    ActiveWindowInfo, DiskTelemetry, GpuTelemetry, OpsActionResult, OpsTelemetry, PortalSummary,
+    PrivacyState, RamTelemetry, VirtualDisplayStatus,
 };
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+};
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_MOVE};
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND,
+    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, SendMessageW, HWND_BROADCAST,
+    SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, WM_SYSCOMMAND,
 };
 
 pub struct WindowsDisplayOps {
@@ -282,5 +301,374 @@ impl AppLauncher for WindowsAppLauncher {
         }
         cmd.spawn()?;
         Ok("已启动 VSCode".to_string())
+    }
+}
+
+/// Native Win32 Desktop Controller (GDI screen capture + SendInput injection + arboard clipboard).
+pub struct WindowsDesktopController {
+    active: Arc<AtomicBool>,
+    seq: Arc<AtomicU64>,
+    frame: Arc<StdRwLock<(Vec<u8>, u32, u32)>>,
+    clip_lock: StdMutex<()>,
+}
+
+impl Default for WindowsDesktopController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowsDesktopController {
+    pub fn new() -> Self {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        Self {
+            active: Arc::new(AtomicBool::new(false)),
+            seq: Arc::new(AtomicU64::new(0)),
+            frame: Arc::new(StdRwLock::new((Vec::new(), 1920, 1080))),
+            clip_lock: StdMutex::new(()),
+        }
+    }
+
+    fn capture_once_jpeg() -> Option<(Vec<u8>, u32, u32)> {
+        unsafe {
+            let w = GetSystemMetrics(SM_CXSCREEN);
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            let hdc_screen = GetDC(std::ptr::null_mut());
+            if hdc_screen.is_null() {
+                return None;
+            }
+            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+            let old = SelectObject(hdc_mem, hbm as _);
+            let ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY) != 0;
+
+            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            if ok {
+                let mut bi: BITMAPINFO = std::mem::zeroed();
+                bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bi.bmiHeader.biWidth = w;
+                bi.bmiHeader.biHeight = -h; // top-down DIB
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                GetDIBits(
+                    hdc_mem,
+                    hbm,
+                    0,
+                    h as u32,
+                    bgra.as_mut_ptr() as *mut _,
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
+            }
+            SelectObject(hdc_mem, old);
+            DeleteObject(hbm as _);
+            DeleteDC(hdc_mem);
+            ReleaseDC(std::ptr::null_mut(), hdc_screen);
+
+            if !ok {
+                return None;
+            }
+
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for px in bgra.chunks_exact(4) {
+                rgb.push(px[2]);
+                rgb.push(px[1]);
+                rgb.push(px[0]);
+            }
+            let img = RgbImage::from_raw(w as u32, h as u32, rgb)?;
+            let mut dyn_img = DynamicImage::ImageRgb8(img);
+            if w > 1280 {
+                let nh = ((h as f64) * (1280.0 / w as f64)).round().max(1.0) as u32;
+                dyn_img = dyn_img.resize_exact(1280, nh, FilterType::Triangle);
+            }
+            let mut cur = Cursor::new(Vec::new());
+            dyn_img.write_to(&mut cur, ImageFormat::Jpeg).ok()?;
+            Some((cur.into_inner(), w as u32, h as u32))
+        }
+    }
+
+    fn send_mouse(dx: i32, dy: i32, data: u32, flags: u32) {
+        unsafe {
+            let inp = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx,
+                        dy,
+                        mouseData: data,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    fn send_vk(vk: u16, up: bool) {
+        let mut flags = if up { KEYEVENTF_KEYUP } else { 0 };
+        if matches!(
+            vk,
+            0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x2D | 0x2E | 0x5B
+        ) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        unsafe {
+            let inp = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+#[async_trait]
+impl DesktopController for WindowsDesktopController {
+    async fn start(&self, _force_reprompt: bool) -> Result<Value> {
+        if !self.active.swap(true, Ordering::SeqCst) {
+            let active = self.active.clone();
+            let seq = self.seq.clone();
+            let frame = self.frame.clone();
+            std::thread::spawn(move || {
+                while active.load(Ordering::Relaxed) {
+                    if let Some((jpeg, w, h)) = Self::capture_once_jpeg() {
+                        if let Ok(mut g) = frame.write() {
+                            *g = (jpeg, w, h);
+                        }
+                        seq.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            });
+        }
+        Ok(self.status_json())
+    }
+
+    async fn stop(&self) -> Result<Value> {
+        self.active.store(false, Ordering::SeqCst);
+        Ok(self.status_json())
+    }
+
+    fn status(&self) -> PortalSummary {
+        let (_, w, h) = self.frame.read().map(|g| ((), g.1, g.2)).unwrap_or(((), 1920, 1080));
+        let act = self.active.load(Ordering::Relaxed);
+        PortalSummary {
+            active: act,
+            width: w,
+            height: h,
+            state: if act { "active" } else { "idle" }.to_string(),
+        }
+    }
+
+    fn status_json(&self) -> Value {
+        let s = self.status();
+        json!({
+            "state": s.state,
+            "active": s.active,
+            "engine": "rust_win32_gdi_sendinput",
+            "width": s.width,
+            "height": s.height,
+            "frame_seq": self.seq.load(Ordering::Relaxed),
+            "fps": 8,
+            "needs_reauth": false,
+        })
+    }
+
+    fn latest_frame(&self) -> Option<(Vec<u8>, u64, u32, u32)> {
+        let g = self.frame.read().ok()?;
+        if !g.0.is_empty() {
+            return Some((g.0.clone(), self.seq.load(Ordering::Relaxed), g.1, g.2));
+        }
+        drop(g);
+        let (jpeg, w, h) = Self::capture_once_jpeg()?;
+        Some((jpeg, 1, w, h))
+    }
+
+    async fn move_mouse_norm(&self, nx: f64, ny: f64) -> Result<(f64, f64)> {
+        let dx = (nx.clamp(0.0, 1.0) * 65535.0).round() as i32;
+        let dy = (ny.clamp(0.0, 1.0) * 65535.0).round() as i32;
+        Self::send_mouse(dx, dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
+        let s = self.status();
+        Ok((nx * s.width as f64, ny * s.height as f64))
+    }
+
+    async fn click_norm(&self, nx: f64, ny: f64, button: &str, clicks: u32) -> Result<(f64, f64)> {
+        let pos = self.move_mouse_norm(nx, ny).await?;
+        let (down, up) = match button.trim().to_lowercase().as_str() {
+            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        };
+        for i in 0..clicks.clamp(1, 3) {
+            Self::send_mouse(0, 0, 0, down);
+            tokio::time::sleep(Duration::from_millis(24)).await;
+            Self::send_mouse(0, 0, 0, up);
+            if i + 1 < clicks {
+                tokio::time::sleep(Duration::from_millis(55)).await;
+            }
+        }
+        Ok(pos)
+    }
+
+    async fn drag_norm(
+        &self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        button: &str,
+        duration_ms: u64,
+    ) -> Result<()> {
+        let (down, up) = match button.trim().to_lowercase().as_str() {
+            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        };
+        self.move_mouse_norm(x1, y1).await?;
+        Self::send_mouse(0, 0, 0, down);
+        let steps = 12u64;
+        let step_ms = (duration_ms / steps).clamp(8, 40);
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let _ = self
+                .move_mouse_norm(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+                .await;
+            tokio::time::sleep(Duration::from_millis(step_ms)).await;
+        }
+        Self::send_mouse(0, 0, 0, up);
+        Ok(())
+    }
+
+    async fn scroll_at_norm(&self, nx: f64, ny: f64, dx: f64, dy: f64) -> Result<(f64, f64)> {
+        let pos = self.move_mouse_norm(nx, ny).await?;
+        if dy.abs() >= 0.01 {
+            // Win32 WHEEL_DELTA = 120; positive dy = scroll down -> negative wheel delta
+            let delta = (-(dy * 120.0).round() as i32) as u32;
+            Self::send_mouse(0, 0, delta, MOUSEEVENTF_WHEEL);
+        }
+        if dx.abs() >= 0.01 {
+            let delta = ((dx * 120.0).round() as i32) as u32;
+            Self::send_mouse(0, 0, delta, MOUSEEVENTF_HWHEEL);
+        }
+        Ok(pos)
+    }
+
+    async fn tap_key(&self, key: &str) -> Result<()> {
+        if let Some(vk) = key_to_win_vk(key) {
+            Self::send_vk(vk, false);
+            tokio::time::sleep(Duration::from_millis(18)).await;
+            Self::send_vk(vk, true);
+        }
+        Ok(())
+    }
+
+    async fn press_combo(&self, keys: &[String]) -> Result<()> {
+        let vks: Vec<u16> = keys.iter().filter_map(|k| key_to_win_vk(k)).collect();
+        for &vk in &vks {
+            Self::send_vk(vk, false);
+            tokio::time::sleep(Duration::from_millis(18)).await;
+        }
+        for &vk in vks.iter().rev() {
+            Self::send_vk(vk, true);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok(())
+    }
+
+    async fn type_text(&self, text: &str) -> Result<()> {
+        for u in text.encode_utf16() {
+            unsafe {
+                let down = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: 0,
+                            wScan: u,
+                            dwFlags: KEYEVENTF_UNICODE,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                let up = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: 0,
+                            wScan: u,
+                            dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                SendInput(1, &down, std::mem::size_of::<INPUT>() as i32);
+                SendInput(1, &up, std::mem::size_of::<INPUT>() as i32);
+            }
+        }
+        Ok(())
+    }
+
+    async fn paste_text(&self, text: &str, _terminal_mode: bool, press_enter: bool) -> Result<bool> {
+        if self.set_clipboard(text).is_ok() {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            self.press_combo(&["ctrl".into(), "v".into()]).await?;
+        } else {
+            self.type_text(text).await?;
+        }
+        if press_enter {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            self.tap_key("Return").await?;
+        }
+        Ok(true)
+    }
+
+    fn get_clipboard(&self) -> Result<String> {
+        let _g = self.clip_lock.lock().map_err(|_| anyhow!("clip lock"))?;
+        let mut cb = arboard::Clipboard::new()?;
+        Ok(cb.get_text().unwrap_or_default())
+    }
+
+    fn set_clipboard(&self, text: &str) -> Result<()> {
+        let _g = self.clip_lock.lock().map_err(|_| anyhow!("clip lock"))?;
+        let mut cb = arboard::Clipboard::new()?;
+        cb.set_text(text.to_string())?;
+        Ok(())
+    }
+
+    fn active_window(&self) -> ActiveWindowInfo {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return ActiveWindowInfo::default();
+            }
+            let mut buf = [0u16; 256];
+            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            let title = if n > 0 {
+                String::from_utf16_lossy(&buf[..n as usize])
+            } else {
+                String::new()
+            };
+            ActiveWindowInfo {
+                app: String::new(),
+                title: title.clone(),
+                summary: title,
+            }
+        }
     }
 }

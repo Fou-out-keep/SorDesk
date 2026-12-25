@@ -10,8 +10,25 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 export DISPLAY="${DISPLAY:-:0}"
-export HF_HOME="$ROOT_DIR/data/models/hf_cache"
-export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+export SORDESK_ROOT="$ROOT_DIR"
+
+# Prefer native Rust sordesk-hub binary; fall back to legacy Python only if unavailable
+RUST_BIN=""
+for cand in \
+  "$ROOT_DIR/bin/sordesk-hub" \
+  "$ROOT_DIR/target/release/sordesk-hub" \
+  "$ROOT_DIR/dist/sordesk-hub-linux-amd64"; do
+  if [ -x "$cand" ]; then
+    RUST_BIN="$cand"
+    break
+  fi
+done
+
+if [ -n "$RUST_BIN" ]; then
+  EXEC_CMD=("$RUST_BIN")
+else
+  EXEC_CMD=("$ROOT_DIR/.venv/bin/python" -m app.run_dual)
+fi
 
 if [ "${1:-}" = "--bg" ]; then
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
@@ -19,8 +36,8 @@ if [ "${1:-}" = "--bg" ]; then
       systemctl --user daemon-reload
       systemctl --user enable recommend-hub.service >/dev/null 2>&1 || true
       systemctl --user restart recommend-hub.service
-      sleep 1.5
-      echo "已通过常驻 systemd 用户服务重启 (recommend-hub.service, Restart=always)"
+      sleep 1
+      echo "已通过常驻 systemd 用户服务重启 SorDesk AI 中枢 (recommend-hub.service)"
     else
       systemctl --user stop recommend-hub.service 2>/dev/null || true
       systemd-run --user --unit=recommend-hub --collect \
@@ -30,21 +47,19 @@ if [ "${1:-}" = "--bg" ]; then
         --property=Environment="DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
         --property=Environment="WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
         --property=Environment="DISPLAY=$DISPLAY" \
-        --property=Environment="HF_HOME=$HF_HOME" \
-        --property=Environment="HF_ENDPOINT=$HF_ENDPOINT" \
+        --property=Environment="SORDESK_ROOT=$ROOT_DIR" \
         --property=StandardOutput=append:"$ROOT_DIR/logs/server.log" \
         --property=StandardError=append:"$ROOT_DIR/logs/server.log" \
-        "$ROOT_DIR/.venv/bin/python" -m app.run_dual >/dev/null
-      sleep 1.5
-      echo "已通过 systemd 用户服务常驻启动 (recommend-hub.service)"
+        "${EXEC_CMD[@]}" >/dev/null
+      sleep 1
+      echo "已通过 systemd 用户服务启动 SorDesk AI 中枢 (${EXEC_CMD[*]})"
     fi
   else
-    nohup "$ROOT_DIR/.venv/bin/python" -m app.run_dual \
-      >>"$ROOT_DIR/logs/server.log" 2>&1 &
-    sleep 1.5
-    echo "已后台启动 Recommend AI 引擎"
+    nohup "${EXEC_CMD[@]}" >>"$ROOT_DIR/logs/server.log" 2>&1 &
+    sleep 1
+    echo "已后台启动 SorDesk AI 中枢 (${EXEC_CMD[*]})"
   fi
-  echo "本机 IPC 服务: http://127.0.0.1:8770（请在 RustDesk AI 客户端内使用与配置）"
+  echo "本机 IPC 服务: http://127.0.0.1:8770（请在 SorDesk AI 客户端内使用与配置）"
 else
-  exec "$ROOT_DIR/.venv/bin/python" -m app.run_dual
+  exec "${EXEC_CMD[@]}"
 fi

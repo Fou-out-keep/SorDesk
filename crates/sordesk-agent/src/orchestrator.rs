@@ -3,7 +3,9 @@ use crate::llm::{LlmProvider, OpenAiCompatibleBrain};
 use crate::playbooks::PlaybookRegistry;
 use crate::tools::{ToolContext, ToolRegistry};
 use anyhow::Result;
+use base64::{engine::general_purpose::STANDARD as B64_STD, Engine};
 use serde_json::{json, Value};
+use sordesk_vision::{annotate_som_badges, find_duplicate_ocr_candidates};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -36,10 +38,10 @@ pub fn needs_screen_vision(instruction: &str) -> bool {
 }
 
 /// Async multi-step AI orchestrator featuring:
-/// - `<0.05ms` zero-LLM instant micro-command fast path
-/// - Smart Vision-Skip
-/// - Barge-In soft pause with safety auto-resume (never deadlocks on false-positive noise!)
-/// - KV-cache-friendly chunked conversation history
+/// - `<0.05ms` zero-LLM instant micro-command execution directly on native `DesktopController` / `DisplayOps`
+/// - Smart Vision-Skip + Live 10fps PipeWire/GDI screenshot + Built-in Rust PP-OCRv6 + Set-of-Mark `#1/#2` badges
+/// - Barge-In soft pause with 4.5s safety auto-resume (never deadlocks on short noise)
+/// - `after_reply` 1-step fast closure + KV-cache-friendly chunked session memory
 /// - Async confirmation & clarification gates
 /// - Monotonic `evt_id` broadcast channel for zero duplicate bubbles on mobile clients
 pub struct AgentOrchestrator {
@@ -86,6 +88,11 @@ impl AgentOrchestrator {
         self.busy.load(Ordering::SeqCst)
     }
 
+    pub async fn recent_history(&self, limit: usize) -> Vec<Value> {
+        let h = self.history.lock().await;
+        h.iter().rev().take(limit).cloned().collect::<Vec<_>>().into_iter().rev().collect()
+    }
+
     pub fn emit(&self, mut evt: Value) -> Value {
         let id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
         if let Some(obj) = evt.as_object_mut() {
@@ -100,13 +107,11 @@ impl AgentOrchestrator {
         self.barge_paused.store(false, Ordering::SeqCst);
         self.barge_notify.notify_waiters();
         self.emit(json!({
-            "type": "status",
-            "state": "stopped",
+            "type": "task_stopped",
             "message": "已中止当前任务"
         }));
     }
 
-    /// Freeze next action step immediately when user speaks mid-task.
     pub fn pause_for_barge_in(&self) {
         if self.is_busy() {
             self.barge_paused.store(true, Ordering::SeqCst);
@@ -128,7 +133,6 @@ impl AgentOrchestrator {
         if !self.barge_paused.load(Ordering::SeqCst) {
             return;
         }
-        // Safety watchdog: never deadlock longer than 4.5s even if VAD noise stalls
         let _ = tokio::time::timeout(Duration::from_millis(4500), self.barge_notify.notified()).await;
         self.barge_paused.store(false, Ordering::SeqCst);
     }
@@ -174,15 +178,106 @@ impl AgentOrchestrator {
         }
     }
 
+    async fn build_visual_user_message(&self, instruction: &str, include_screen: bool) -> Value {
+        let portal = self.ctx.desktop.status();
+        let active_win = self.ctx.desktop.active_window();
+        let playbook_hint = self.playbooks.hint_for_window(&active_win);
+        let ws_hint = {
+            let ws = self.ctx.workspace.read().await;
+            let pairs: Vec<String> = ws
+                .projects
+                .iter()
+                .take(25)
+                .map(|(n, p)| format!("{n}={}", p.display()))
+                .collect();
+            pairs.join("; ")
+        };
+
+        let mut text_parts = vec![format!("用户指令：{instruction}")];
+        text_parts.push(format!(
+            "[桌面控屏状态] {}",
+            if portal.active {
+                format!("已开启 ({}x{})", portal.width, portal.height)
+            } else {
+                "未开启（需要操作画面时立刻调用 enable_desktop_control）".to_string()
+            }
+        ));
+        if !active_win.summary.is_empty() {
+            text_parts.push(format!("[当前活动窗口] {}", active_win.summary));
+        }
+        if let Some(hint) = playbook_hint {
+            text_parts.push(format!("[应用捷径] {hint}"));
+        }
+        if !ws_hint.is_empty() {
+            text_parts.push(format!("[本机工作区项目路径映射] {ws_hint}"));
+        }
+
+        if include_screen && portal.active && needs_screen_vision(instruction) {
+            if let Some((jpeg, _, _, _)) = self.ctx.desktop.latest_frame() {
+                let ocr = self.ctx.ocr.clone();
+                let img_for_ocr = jpeg.clone();
+                let ocr_items = tokio::task::spawn_blocking(move || {
+                    ocr.recognize_sync(&img_for_ocr).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+
+                if !ocr_items.is_empty() {
+                    let ocr_lines: Vec<String> = ocr_items
+                        .iter()
+                        .take(55)
+                        .map(|it| format!("({},{}) {}", it.nx, it.ny, it.text))
+                        .collect();
+                    text_parts.push(format!(
+                        "[当前屏幕OCR精确坐标(0..1000)]\n{}",
+                        ocr_lines.join(" | ")
+                    ));
+                }
+
+                // On-demand Set-of-Mark disambiguation when duplicate labels exist
+                let dups = find_duplicate_ocr_candidates(&ocr_items, 8);
+                let final_img = if !dups.is_empty() {
+                    let som_lines: Vec<String> = dups
+                        .iter()
+                        .map(|m| format!("#{} ({},{}) {}", m.id, m.nx, m.ny, m.text))
+                        .collect();
+                    text_parts.push(format!(
+                        "[重名按钮已标注红框编号]\n{}",
+                        som_lines.join(" | ")
+                    ));
+                    annotate_som_badges(&jpeg, &dups).unwrap_or(jpeg)
+                } else {
+                    jpeg
+                };
+
+                let b64 = B64_STD.encode(&final_img);
+                return json!({
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": text_parts.join("\n") },
+                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                    ]
+                });
+            }
+        }
+
+        json!({ "role": "user", "content": text_parts.join("\n") })
+    }
+
     /// Execute a user instruction end-to-end (Instant fast path -> Multi-step Tool/VLM Agent loop).
-    pub async fn run_task(&self, instruction: String, mode: Option<String>) -> Result<Value> {
+    pub async fn run_task(
+        &self,
+        instruction: String,
+        mode: Option<String>,
+        include_screen: bool,
+    ) -> Result<Value> {
         let t0 = Instant::now();
         let trimmed = instruction.trim().to_string();
         if trimmed.is_empty() {
             return Ok(json!({ "ok": false, "reply": "指令为空" }));
         }
 
-        // Fast path 1: <0.05ms zero-LLM deterministic micro-command router
+        // Fast path 1: <0.05ms zero-LLM deterministic micro-command execution
         if let Some(cmd) = match_instant_command(&trimmed) {
             match cmd {
                 InstantCommand::OpsAction { action, label } => {
@@ -201,6 +296,7 @@ impl AgentOrchestrator {
                         "type": "task_done",
                         "ok": res.ok,
                         "fast_path": true,
+                        "brain_mode": "instant",
                         "elapsed_ms": t0.elapsed().as_millis(),
                         "reply": reply,
                     });
@@ -208,27 +304,38 @@ impl AgentOrchestrator {
                     return Ok(out);
                 }
                 InstantCommand::KeyTap { key, label } => {
+                    let ok = self.ctx.desktop.tap_key(key).await.is_ok();
+                    let reply = if ok {
+                        format!("⚡ 已执行: {label}")
+                    } else {
+                        format!("桌面控屏未开启，无法发送按键 {label}（请先开启屏幕共享）")
+                    };
                     let out = json!({
                         "type": "task_done",
-                        "ok": true,
+                        "ok": ok,
                         "fast_path": true,
-                        "action": "key_tap",
-                        "key": key,
+                        "brain_mode": "instant",
                         "elapsed_ms": t0.elapsed().as_millis(),
-                        "reply": format!("⚡ 瞬时指令已匹配: {label}"),
+                        "reply": reply,
                     });
                     self.emit(out.clone());
                     return Ok(out);
                 }
                 InstantCommand::KeyCombo { keys, label } => {
+                    let ks: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
+                    let ok = self.ctx.desktop.press_combo(&ks).await.is_ok();
+                    let reply = if ok {
+                        format!("⚡ 已执行: {label}")
+                    } else {
+                        format!("桌面控屏未开启，无法发送组合键 {label}（请先开启屏幕共享）")
+                    };
                     let out = json!({
                         "type": "task_done",
-                        "ok": true,
+                        "ok": ok,
                         "fast_path": true,
-                        "action": "key_combo",
-                        "keys": keys,
+                        "brain_mode": "instant",
                         "elapsed_ms": t0.elapsed().as_millis(),
-                        "reply": format!("⚡ 瞬时组合键已匹配: {label}"),
+                        "reply": reply,
                     });
                     self.emit(out.clone());
                     return Ok(out);
@@ -240,7 +347,9 @@ impl AgentOrchestrator {
         self.cancelled.store(false, Ordering::SeqCst);
         self.barge_paused.store(false, Ordering::SeqCst);
 
-        let result = self.run_agent_loop(&trimmed, mode.as_deref(), t0).await;
+        let result = self
+            .run_agent_loop(&trimmed, mode.as_deref(), include_screen, t0)
+            .await;
         self.busy.store(false, Ordering::SeqCst);
         result
     }
@@ -249,17 +358,19 @@ impl AgentOrchestrator {
         &self,
         instruction: &str,
         mode: Option<&str>,
+        include_screen: bool,
         t0: Instant,
     ) -> Result<Value> {
-        let (base_url, api_key, model, short_thinking) = {
+        let (base_url, api_key, model, short_thinking, eff_mode) = {
             let cfg = self.ctx.config.read().await;
-            let eff_mode = mode.unwrap_or(&cfg.default_brain_mode);
-            if eff_mode == "cloud" && !cfg.openai_api_key.is_empty() {
+            let m = mode.unwrap_or(&cfg.default_brain_mode).to_string();
+            if m == "cloud" && !cfg.openai_api_key.is_empty() {
                 (
                     cfg.openai_base_url.clone(),
                     cfg.openai_api_key.clone(),
                     cfg.openai_model.clone(),
                     false,
+                    m,
                 )
             } else {
                 (
@@ -267,57 +378,66 @@ impl AgentOrchestrator {
                     cfg.local_llm_api_key.clone(),
                     cfg.local_llm_model.clone(),
                     cfg.short_thinking_enabled,
+                    m,
                 )
             }
         };
 
         let brain = OpenAiCompatibleBrain::new(base_url, api_key, model.clone());
         let tool_catalog = self.tools.read().await.prompt_catalog();
-        let vision_needed = needs_screen_vision(instruction);
+        let vision_needed = include_screen && needs_screen_vision(instruction);
 
         self.emit(json!({
             "type": "task_start",
             "instruction": instruction,
             "model": model,
+            "brain_mode": eff_mode,
             "vision_needed": vision_needed,
         }));
 
         let system_prompt = format!(
-            "你是 SorDesk AI 宿主机智能控屏中枢。请严格输出单个 JSON 对象：\n\
-             - 调用工具: {{\"thought\":\"简短思路\",\"action\":\"tool\",\"tool\":\"工具名\",\"args\":{{...}}}}\n\
-             - 追问用户: {{\"thought\":\"简短思路\",\"action\":\"ask_user\",\"question\":\"追问内容\"}}\n\
-             - 任务完成: {{\"thought\":\"简短思路\",\"action\":\"done\",\"reply\":\"简洁中文答复\"}}\n\n\
-             可用工具:\n{tool_catalog}"
+            "你是运行在用户桌面主机上的 SorDesk AI 语音控屏中枢。请严格输出单个合法 JSON 对象（不要在 JSON 外输出多余文字）：\n\
+             - 调用工具: {{\"thought\":\"10~18字中文进度\",\"action\":\"工具名\",\"args\":{{...}},\"after_reply\":\"若仅需此一步即可完成则填写简洁中文回复，否则省略\"}}\n\
+             - 追问确认: {{\"thought\":\"简短说明\",\"action\":\"ask_user\",\"question\":\"自然追问\",\"options\":[\"选项1\",\"选项2\"]}}\n\
+             - 任务完成: {{\"thought\":\"整理回复\",\"action\":\"done\",\"reply\":\"简洁中文答复\"}}\n\
+             关键规则：\n\
+             1. 若桌面控屏未开启且需要看屏或点击，立即调用 enable_desktop_control。\n\
+             2. 视频快进/退回/跳到指定秒数一律用 desktop_video_seek，严禁盲点进度条。\n\
+             3. 有文字按钮优先 desktop_ocr_click / desktop_ocr_click_and_type；无文字小图标用 desktop_gui_click；屏外列表用 app_search 或 desktop_scroll_find。\n\
+             4. 若工具返回 global_diff<0.8 且 local_diff<1.0 表示画面未变，禁止重复相同点击，应改用 desktop_gui_click / 滚屏 / 搜索。\n\n\
+             可用工具列表:\n{tool_catalog}"
         );
 
         let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
         {
             let hist = self.history.lock().await;
-            // KV-cache friendly chunked trimming: keep last 8 turns without mutating prefix
             let start = hist.len().saturating_sub(16);
             messages.extend(hist[start..].iter().cloned());
         }
-        messages.push(json!({ "role": "user", "content": instruction }));
+        messages.push(
+            self.build_visual_user_message(instruction, include_screen)
+                .await,
+        );
 
         let mut final_reply = String::new();
         for step in 1..=8 {
             if self.cancelled.load(Ordering::SeqCst) {
-                return Ok(json!({ "type": "task_done", "ok": false, "reply": "任务已中止" }));
+                return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
             }
             self.wait_if_barge_paused().await;
 
             let tx = self.events_tx.clone();
-            let seq = &self.evt_seq;
-            let base_evt_id = seq.fetch_add(1, Ordering::Relaxed);
+            let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
             let resp = match brain
                 .chat_stream(
                     messages.clone(),
                     short_thinking,
                     Box::new(move |thought| {
                         let _ = tx.send(json!({
-                            "type": "thought_stream",
+                            "type": "step",
                             "evt_id": base_evt_id,
                             "step": step,
+                            "action": "thinking",
                             "thought": thought,
                         }));
                     }),
@@ -328,9 +448,9 @@ impl AgentOrchestrator {
                 Err(e) => {
                     warn!(error = %e, "LLM call failed");
                     let err_evt = json!({
-                        "type": "task_done",
+                        "type": "task_error",
                         "ok": false,
-                        "reply": format!("模型调用失败: {e}"),
+                        "error": format!("模型调用失败: {e}"),
                         "elapsed_ms": t0.elapsed().as_millis(),
                     });
                     self.emit(err_evt.clone());
@@ -356,30 +476,66 @@ impl AgentOrchestrator {
                     break;
                 }
                 "ask_user" => {
+                    let cid = format!("clr-{}", self.evt_seq.fetch_add(1, Ordering::Relaxed));
                     let q = parsed["question"]
                         .as_str()
                         .unwrap_or("请补充细节")
                         .to_string();
+                    let opts = parsed
+                        .get("options")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
                     self.emit(json!({
                         "type": "ask_user",
+                        "clarify_id": cid,
                         "question": q,
+                        "options": opts,
                     }));
                     final_reply = q;
                     break;
                 }
-                "tool" => {
-                    let tool_name = parsed["tool"].as_str().unwrap_or("");
-                    let args = parsed.get("args").cloned().unwrap_or_else(|| json!({}));
+                "wait" => {
+                    let secs = parsed["seconds"]
+                        .as_f64()
+                        .or_else(|| parsed["args"]["seconds"].as_f64())
+                        .unwrap_or(1.0)
+                        .clamp(0.2, 8.0);
+                    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                    messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
+                    messages.push(
+                        self.build_visual_user_message(
+                            &format!("已等待 {secs:.1}s，请结合最新画面继续"),
+                            include_screen,
+                        )
+                        .await,
+                    );
+                }
+                _ => {
+                    // Accept BOTH {"action":"tool","tool":"...","args":{...}} AND flat {"action":"desktop_ocr_click", ...}
+                    let (tool_name, args) = if action == "tool" {
+                        (
+                            parsed["tool"].as_str().unwrap_or("").to_string(),
+                            parsed.get("args").cloned().unwrap_or_else(|| json!({})),
+                        )
+                    } else {
+                        let tool_args = if parsed.get("args").and_then(Value::as_object).is_some() {
+                            parsed["args"].clone()
+                        } else {
+                            parsed.clone()
+                        };
+                        (action.to_string(), tool_args)
+                    };
 
                     self.emit(json!({
                         "type": "step",
                         "step": step,
-                        "thought": thought,
+                        "action": tool_name,
                         "tool": tool_name,
+                        "thought": thought,
                         "args": args,
                     }));
 
-                    let tool_opt = self.tools.read().await.get(tool_name);
+                    let tool_opt = self.tools.read().await.get(&tool_name);
                     let tool_result = match tool_opt {
                         Some(tool) => {
                             if let Some(reason) = tool.requires_confirmation(&args) {
@@ -399,18 +555,31 @@ impl AgentOrchestrator {
                         None => json!({ "ok": false, "error": format!("未知工具: {tool_name}") }),
                     };
 
-                    messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!("工具 {tool_name} 执行结果: {}", tool_result)
-                    }));
-                }
-                _ => {
-                    final_reply = parsed["reply"]
+                    // 1-step fast closure via `after_reply` when tool succeeded & screen actually changed
+                    let after_reply = parsed["after_reply"]
                         .as_str()
-                        .unwrap_or(&resp.raw_content)
-                        .to_string();
-                    break;
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let tool_ok = tool_result["ok"].as_bool().unwrap_or(true);
+                    let unchanged = tool_result["global_diff"].as_f64().map(|d| d < 0.45).unwrap_or(false)
+                        && tool_result["local_diff"].as_f64().map(|d| d < 0.8).unwrap_or(false);
+
+                    if let Some(reply) = after_reply {
+                        if tool_ok && !unchanged {
+                            final_reply = reply.to_string();
+                            break;
+                        }
+                    }
+
+                    messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
+                    let mut feedback = format!("工具 {tool_name} 执行结果: {tool_result}");
+                    if unchanged {
+                        feedback.push_str("\n⚠️ 画面几乎无变化，请勿重复相同点击，尝试更换定位方式或滚屏/搜索。");
+                    }
+                    messages.push(
+                        self.build_visual_user_message(&feedback, include_screen)
+                            .await,
+                    );
                 }
             }
         }
@@ -431,6 +600,8 @@ impl AgentOrchestrator {
         let done_evt = json!({
             "type": "task_done",
             "ok": true,
+            "brain": eff_mode,
+            "brain_mode": eff_mode,
             "reply": final_reply,
             "elapsed_ms": t0.elapsed().as_millis(),
         });

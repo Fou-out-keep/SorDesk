@@ -191,10 +191,24 @@ class AiBridge {
       final localApp = Platform.environment['LOCALAPPDATA'] ?? '';
       final hubRoots = <String>[
         '$exeDir\\hub',
+        exeDir,
         if (localApp.isNotEmpty) '$localApp\\SorDeskAI\\hub',
         if (localApp.isNotEmpty) '$localApp\\RecommendAI\\hub',
       ];
       for (final root in hubRoots) {
+        final rustHub = File('$root\\sordesk-hub.exe');
+        if (rustHub.existsSync()) {
+          try {
+            await Process.start(
+              rustHub.path,
+              const [],
+              workingDirectory: root,
+              mode: ProcessStartMode.detached,
+            );
+            await Future.delayed(const Duration(milliseconds: 600));
+            break;
+          } catch (_) {}
+        }
         final pyw = File('$root\\python\\pythonw.exe');
         final py = File('$root\\.venv\\Scripts\\pythonw.exe');
         final launcher = pyw.existsSync()

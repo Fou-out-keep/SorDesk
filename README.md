@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fou-out-keep/SorDesk/releases"><img src="https://img.shields.io/badge/Version-v2.8.0-0ea5e9?style=for-the-badge" alt="Version v2.8.0" /></a>
-  <a href="crates/"><img src="https://img.shields.io/badge/Core-Rust%20Native%20Workspace-f97316?style=for-the-badge" alt="Rust Native Core" /></a>
+  <a href="https://github.com/Fou-out-keep/SorDesk/releases"><img src="https://img.shields.io/badge/Version-v2.9.0-0ea5e9?style=for-the-badge" alt="Version v2.9.0" /></a>
+  <a href="crates/"><img src="https://img.shields.io/badge/Host%20Hub-100%25%20Pure%20Rust-f97316?style=for-the-badge" alt="100% Pure Rust Host Hub" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-10b981?style=for-the-badge" alt="AGPL-3.0" /></a>
   <a href="docs/download.md"><img src="https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20Linux-6366f1?style=for-the-badge" alt="Platforms" /></a>
   <a href="NOTICE"><img src="https://img.shields.io/badge/Based%20on-RustDesk%201.5.5-1e293b?style=for-the-badge" alt="Based on RustDesk 1.5.5" /></a>
@@ -32,17 +32,17 @@
 
 ---
 
-## 🦀 v2.8.0 全新 Rust 原生核心引擎 (`crates/`)
+## 🦀 v2.9.0 100% 纯 Rust 原生主机引擎 (`crates/`)
 
-SorDesk AI 现已落地 **5-Crate Rust Cargo Workspace**（`sordesk-protocol` / `sordesk-platform` / `sordesk-vision` / `sordesk-agent` / `sordesk-hub`），彻底重构主机中枢的并发、音视频 DSP、硬件遥测与插件扩展体系（100% 兼容现有手机/电脑客户端协议与 `data/models/*.onnx`）：
+SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX 语音识别/OCR/语调判停及 31 项工具**全面重构为纯 Rust 5-Crate Workspace**（`sordesk-protocol` / `sordesk-platform` / `sordesk-vision` / `sordesk-agent` / `sordesk-hub`），彻底告别 1.1 GB Python 虚拟环境：
 
-| 实测指标（同机 AMD Linux 实测） | Python 引擎 (`app/`) | **Rust 原生引擎 (`sordesk-hub`)** | 提升 |
+| 实测指标（同机 AMD Linux 实测） | 旧 Python 引擎 (`app/`) | **v2.9.0 纯 Rust 引擎 (`sordesk-hub`)** | 提升 |
 | :--- | :---: | :---: | :---: |
-| **可执行产物体积** | `~1.1 GB` (`.venv`) | **`9.5 MB` 单二进制** | **115× 精简** |
-| **冷启动耗时**（含加载 PP-OCRv6 18,710 字典 + TOML） | `~2,500 ms` | **`68 ms`** | **36× 提速** |
-| **实时硬件遥测 `/api/ops/telemetry`**（20 次平均） | `3.62 ms` | **`0.76 ms`（零子进程 `sysfs`/`zbus`）** | **4.7× 提速** |
-| **驻留内存 (`VmRSS`)** | `151.9 MB` | **`84.7 MB`（含预热 OCR ONNX）** | **-44% 内存** |
-| **扩展能力** | 硬编码分支 | **`Tool` Trait + `playbooks/*.toml` + 双向 MCP JSON-RPC 2.0** | **热插拔扩展** |
+| **可执行产物体积** | `~1.1 GB` (`.venv`) | **`~10 MB` 单二进制** | **110× 精简** |
+| **内置 CPU SenseVoice-Small (0.23B) 识别** | `~100 ms` (`sherpa-onnx`) | **`40–57 ms`（纯 Rust `rustfft` + `ort`）** | **2.5× 提速** |
+| **实时硬件遥测 `/api/ops/telemetry`** | `3.62 ms` | **`0.76 ms`（零子进程 `sysfs`/`zbus`）** | **4.7× 提速** |
+| **桌面捕获与键鼠注入** | PyGObject / Python mss | **纯 Rust `zbus` Wayland Portal + PipeWire / Win32 GDI + `SendInput` + `arboard`** | **零 Python 依赖** |
+| **内置工具与插件生态** | 单文件硬编码 | **31 项内置工具 + `playbooks/*.toml` + 双向 MCP JSON-RPC 2.0** | **热插拔扩展** |
 
 ---
 

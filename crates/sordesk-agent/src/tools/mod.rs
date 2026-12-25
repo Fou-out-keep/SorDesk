@@ -1,4 +1,5 @@
 pub mod browser_cdp;
+pub mod desktop;
 pub mod ops;
 pub mod system;
 
@@ -6,8 +7,9 @@ use crate::workspace::WorkspaceIndex;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use sordesk_platform::{AppLauncher, DisplayOps};
+use sordesk_platform::{AppLauncher, DesktopController, DisplayOps};
 use sordesk_protocol::{AppConfig, PortalSummary, ToolSpec};
+use sordesk_vision::PpOcrV6Engine;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -17,17 +19,14 @@ pub struct ToolContext {
     pub config: Arc<RwLock<AppConfig>>,
     pub display_ops: Arc<dyn DisplayOps>,
     pub app_launcher: Arc<dyn AppLauncher>,
+    pub desktop: Arc<dyn DesktopController>,
+    pub ocr: Arc<PpOcrV6Engine>,
     pub workspace: Arc<RwLock<WorkspaceIndex>>,
 }
 
 impl ToolContext {
     pub fn portal_summary(&self) -> PortalSummary {
-        PortalSummary {
-            active: false,
-            width: 0,
-            height: 0,
-            state: "rust_native".to_string(),
-        }
+        self.desktop.status()
     }
 }
 
@@ -56,18 +55,44 @@ impl ToolRegistry {
         Self::default()
     }
 
-    /// Build the default SorDesk built-in toolset (Ops + System + Browser CDP).
+    /// Build the full SorDesk built-in toolset (Ops + System + Desktop GUI + Browser CDP).
     pub fn with_builtins() -> Self {
         let mut reg = Self::new();
+        // Hardware & Quick-Ops
         reg.register(Arc::new(ops::OpsTelemetryTool));
         reg.register(Arc::new(ops::OpsPrivacyScreenTool));
         reg.register(Arc::new(ops::OpsLockScreenTool));
         reg.register(Arc::new(ops::OpsVirtualDisplayTool));
+        // System & Apps
         reg.register(Arc::new(system::OpenAppTool));
         reg.register(Arc::new(system::OpenVscodeTool));
         reg.register(Arc::new(system::RunShellTool));
+        // Desktop Capture, Clipboard & 4-Tier GUI Control
+        reg.register(Arc::new(desktop::EnableDesktopControlTool));
+        reg.register(Arc::new(desktop::DesktopClickTool));
+        reg.register(Arc::new(desktop::DesktopClickAndTypeTool));
+        reg.register(Arc::new(desktop::DesktopOcrClickTool));
+        reg.register(Arc::new(desktop::DesktopOcrClickAndTypeTool));
+        reg.register(Arc::new(desktop::DesktopGuiClickTool));
+        reg.register(Arc::new(desktop::DesktopGuiClickAndTypeTool));
+        reg.register(Arc::new(desktop::DesktopScrollFindTool));
+        reg.register(Arc::new(desktop::DesktopVideoSeekTool));
+        reg.register(Arc::new(desktop::DesktopHoverTool));
+        reg.register(Arc::new(desktop::DesktopDragTool));
+        reg.register(Arc::new(desktop::DesktopScrollTool));
+        reg.register(Arc::new(desktop::DesktopHotkeyTool));
+        reg.register(Arc::new(desktop::DesktopTypeTool));
+        reg.register(Arc::new(desktop::AppSearchTool));
+        reg.register(Arc::new(desktop::ClipboardReadTool));
+        reg.register(Arc::new(desktop::ClipboardWriteTool));
+        // Browser Chrome DevTools Protocol (CDP)
         reg.register(Arc::new(browser_cdp::BrowserListTabsTool));
         reg.register(Arc::new(browser_cdp::BrowserOpenUrlTool));
+        reg.register(Arc::new(browser_cdp::BrowserSwitchTabTool));
+        reg.register(Arc::new(browser_cdp::BrowserSnapshotTool));
+        reg.register(Arc::new(browser_cdp::BrowserClickTextTool));
+        reg.register(Arc::new(browser_cdp::BrowserSendTextTool));
+        reg.register(Arc::new(browser_cdp::BrowserVideoSeekTool));
         reg
     }
 

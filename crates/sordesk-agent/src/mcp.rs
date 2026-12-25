@@ -121,8 +121,9 @@ impl McpBridge {
 mod tests {
     use super::*;
     use crate::workspace::WorkspaceIndex;
-    use sordesk_platform::{create_app_launcher, create_display_ops};
+    use sordesk_platform::{create_app_launcher, create_desktop_controller, create_display_ops};
     use sordesk_protocol::AppConfig;
+    use sordesk_vision::PpOcrV6Engine;
 
     #[tokio::test]
     async fn test_mcp_rpc_initialize_list_and_telemetry_call() {
@@ -135,6 +136,8 @@ mod tests {
             config: cfg,
             display_ops: create_display_ops(),
             app_launcher: create_app_launcher(),
+            desktop: create_desktop_controller(dir.join("data")),
+            ocr: Arc::new(PpOcrV6Engine::load(&dir)),
             workspace: Arc::new(RwLock::new(WorkspaceIndex::default())),
         };
 
