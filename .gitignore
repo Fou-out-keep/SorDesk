@@ -10,10 +10,10 @@ __pycache__/
 *.egg-info/
 
 # Build outputs, APKs, DEBs & large binaries
-dist/
-toolchains/
-tools/
-vendor/
+/dist/
+/toolchains/
+/tools/
+/vendor/
 *.apk
 *.deb
 *.AppImage
