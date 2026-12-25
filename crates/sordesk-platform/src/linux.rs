@@ -606,6 +606,16 @@ impl LinuxAppLauncher {
 impl AppLauncher for LinuxAppLauncher {
     fn desktop_env(&self) -> HashMap<String, String> {
         let mut env: HashMap<String, String> = std::env::vars().collect();
+        if let Ok(sandbox_disp) = std::env::var("SORDESK_X11_SANDBOX_DISPLAY") {
+            let trimmed = sandbox_disp.trim();
+            if !trimmed.is_empty() {
+                env.insert("DISPLAY".to_string(), trimmed.to_string());
+                env.remove("WAYLAND_DISPLAY");
+                env.remove("XAUTHORITY");
+                env.insert("ELECTRON_OZONE_PLATFORM_HINT".to_string(), "x11".to_string());
+                return env;
+            }
+        }
         let uid = unsafe { libc::geteuid() };
         let rt = env
             .entry("XDG_RUNTIME_DIR".to_string())
@@ -718,11 +728,26 @@ impl AppLauncher for LinuxAppLauncher {
         if !candidates.contains(&"xdg-open") {
             candidates.push("xdg-open");
         }
+        let sandbox_mode = std::env::var("SORDESK_X11_SANDBOX_DISPLAY")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
         for c in candidates {
             if let Some(exe) = Self::find_executable(c) {
                 let mut cmd = Command::new(&exe);
-                // Bypass Chrome's multi-profile "Who's using Chrome?" picker by passing last_used profile dir!
-                if c.contains("chrome") {
+                if sandbox_mode && (c.contains("chrome") || c.contains("chromium")) {
+                    cmd.args([
+                        "--no-sandbox",
+                        "--disable-gpu",
+                        "--disable-dev-shm-usage",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--password-store=basic",
+                        "--user-data-dir=/tmp/sordesk_chrome_sandbox",
+                        "--window-size=1280,720",
+                        "--window-position=0,0",
+                    ]);
+                } else if c.contains("chrome") {
+                    // Bypass Chrome's multi-profile "Who's using Chrome?" picker by passing last_used profile dir!
                     if let Some(home) = std::env::var_os("HOME") {
                         let cfg_dir = PathBuf::from(home).join(".config/google-chrome");
                         let last_used = fs::read_to_string(cfg_dir.join("Local State"))

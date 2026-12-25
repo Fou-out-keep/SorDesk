@@ -6,6 +6,7 @@ use sordesk_protocol::{
     VirtualDisplayStatus,
 };
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 /// UFO²-inspired interactive UI control pruning:
 /// removes empty/off-screen/tiny controls and deduplicates overlapping boxes (>75% IoU or same label+center)
@@ -105,4 +106,38 @@ pub trait DesktopController: Send + Sync {
     fn idle_secs(&self) -> u64 {
         0
     }
+    /// Phase-2 PTC smooth multi-stroke polyline drawing (`strokes`: normalized `0.0..1.0` point sequences).
+    /// Returns number of strokes completed before finishing or hitting `cancel`.
+    async fn draw_paths(
+        &self,
+        strokes: &[Vec<(f64, f64)>],
+        step_ms: u64,
+        cancel: &AtomicBool,
+    ) -> Result<usize> {
+        let mut done = 0usize;
+        for stroke in strokes {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if stroke.len() < 2 {
+                continue;
+            }
+            for seg in stroke.windows(2) {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(done);
+                }
+                self.drag_norm(seg[0].0, seg[0].1, seg[1].0, seg[1].1, "left", step_ms.max(20))
+                    .await?;
+            }
+            done += 1;
+        }
+        Ok(done)
+    }
+    /// Phase-2 Human-First physical mouse takeover check: returns `true` if a human moved the
+    /// physical mouse pointer significantly away from AI's last injected coordinate!
+    fn check_human_mouse_takeover(&self) -> bool {
+        false
+    }
+    /// Reset tracked AI mouse anchor (called when starting a fresh task).
+    fn reset_mouse_takeover_baseline(&self) {}
 }

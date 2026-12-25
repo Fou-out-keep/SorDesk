@@ -13,12 +13,14 @@ use sordesk_platform::{AppLauncher, DesktopController, DisplayOps};
 use sordesk_protocol::{AppConfig, OcrItem, PortalSummary, ToolSpec, UiElement};
 use sordesk_vision::{PpOcrV6Engine, SomCandidate};
 use std::collections::HashMap;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Shared execution context injected into every SorDesk Tool.
 /// Caches latest Tier-0 structural elements (CDP DOM / Win UIA) + Tier-1 PP-OCRv6 + SoM marks
-/// so `ui_click` / `ui_type` reuse the step observation with ZERO duplicate OCR inference!
+/// so `ui_click` / `ui_type` reuse the step observation with ZERO duplicate OCR inference,
+/// and holds ephemeral per-task PTC credentials for host-guarded `code_run` GUI scripting!
 pub struct ToolContext {
     pub config: Arc<RwLock<AppConfig>>,
     pub display_ops: Arc<dyn DisplayOps>,
@@ -29,6 +31,8 @@ pub struct ToolContext {
     pub latest_ui_elements: RwLock<Vec<UiElement>>,
     pub latest_ocr_items: RwLock<Vec<OcrItem>>,
     pub latest_som_marks: RwLock<Vec<SomCandidate>>,
+    pub ptc_token: RwLock<String>,
+    pub ptc_step_counter: AtomicUsize,
 }
 
 impl ToolContext {

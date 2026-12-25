@@ -721,6 +721,48 @@ impl DesktopController for LinuxPortalController {
         drag_res
     }
 
+    async fn draw_paths(
+        &self,
+        strokes: &[Vec<(f64, f64)>],
+        step_ms: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<usize> {
+        let mut completed = 0usize;
+        let pause = Duration::from_millis(step_ms.clamp(6, 35));
+        for stroke in strokes {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if stroke.len() < 2 {
+                continue;
+            }
+            self.move_mouse_norm(stroke[0].0, stroke[0].1).await?;
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            self.mouse_button("left", true).await?;
+            let draw_res: Result<()> = async {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                for &(nx, ny) in &stroke[1..] {
+                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    self.move_mouse_norm(nx, ny).await?;
+                    tokio::time::sleep(pause).await;
+                }
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                Ok(())
+            }
+            .await;
+            let _ = self.mouse_button("left", false).await;
+            draw_res?;
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            completed += 1;
+            tokio::time::sleep(Duration::from_millis(18)).await;
+        }
+        Ok(completed)
+    }
+
     async fn scroll_at_norm(&self, nx: f64, ny: f64, dx: f64, dy: f64) -> Result<(f64, f64)> {
         let pos = self.move_mouse_norm(nx, ny).await?;
         tokio::time::sleep(Duration::from_millis(24)).await;

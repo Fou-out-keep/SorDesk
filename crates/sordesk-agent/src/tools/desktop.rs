@@ -27,16 +27,28 @@ fn fuzzy_find_ocr<'a>(items: &'a [OcrItem], query: &str) -> Option<&'a OcrItem> 
     if let Some(hit) = items.iter().find(|it| it.text.trim().to_lowercase() == q) {
         return Some(hit);
     }
-    // 2. Substring match favoring shortest text
-    let mut sub_hits: Vec<&OcrItem> = items
+    // 2a. Full query contained in OCR item (favor tightest/shortest button label)
+    let mut contains_q: Vec<&OcrItem> = items
+        .iter()
+        .filter(|it| it.text.trim().to_lowercase().contains(&q))
+        .collect();
+    contains_q.sort_by_key(|it| it.text.len());
+    if let Some(hit) = contains_q.first() {
+        return Some(*hit);
+    }
+    // 2b. OCR item contained inside a longer query (require >=50% query coverage & favor LONGEST match!)
+    let q_char_len = q.chars().count();
+    let min_cov = (q_char_len / 2).max(2);
+    let mut covered_by_q: Vec<&OcrItem> = items
         .iter()
         .filter(|it| {
             let t = it.text.trim().to_lowercase();
-            t.contains(&q) || (t.chars().count() >= 2 && q.contains(&t))
+            let tc = t.chars().count();
+            tc >= min_cov && q.contains(&t)
         })
         .collect();
-    sub_hits.sort_by_key(|it| it.text.len());
-    if let Some(hit) = sub_hits.first() {
+    covered_by_q.sort_by(|a, b| b.text.len().cmp(&a.text.len()));
+    if let Some(hit) = covered_by_q.first() {
         return Some(*hit);
     }
     // 3. Character overlap ratio >= 0.65
@@ -452,14 +464,22 @@ impl Tool for DesktopScrollFindTool {
         let nx = norm_coord(args["x"].as_f64().unwrap_or(500.0));
         let ny = norm_coord(args["y"].as_f64().unwrap_or(500.0));
         let dir = args["direction"].as_str().unwrap_or("down");
-        let dy = if dir.eq_ignore_ascii_case("up") { -5.0 } else { 5.0 };
-        let max_scrolls = args["max_scrolls"].as_u64().unwrap_or(5).clamp(1, 10);
+        let dy = if dir.eq_ignore_ascii_case("up") { -6.0 } else { 6.0 };
+        let max_scrolls = args["max_scrolls"].as_u64().unwrap_or(8).clamp(1, 12);
         let do_click = args["click"].as_bool().unwrap_or(true);
 
         let mut prev_sig: Option<Vec<u8>> = None;
         for step in 0..=max_scrolls {
             let (jpeg, items) = run_ocr_on_latest(ctx).await?;
             if let Some(hit) = fuzzy_find_ocr(&items, query) {
+                tracing::info!(
+                    query = %query,
+                    matched = %hit.text,
+                    nx = hit.nx,
+                    ny = hit.ny,
+                    scrolls = step,
+                    "ui_scroll_find matched target"
+                );
                 if do_click {
                     let _ = click_with_diff_check(
                         ctx,
@@ -495,7 +515,26 @@ impl Tool for DesktopScrollFindTool {
             prev_sig = sig;
             if step < max_scrolls {
                 ctx.desktop.scroll_at_norm(nx, ny, 0.0, dy).await?;
-                tokio::time::sleep(Duration::from_millis(280)).await;
+                // Adaptive scroll-settle wait: wait for browser smooth-scroll deceleration to stop
+                // BEFORE measuring OCR coordinates so we NEVER click a moving button!
+                tokio::time::sleep(Duration::from_millis(240)).await;
+                let mut settle_prev = ctx
+                    .desktop
+                    .latest_frame()
+                    .and_then(|(b, _, _, _)| frame_signature(&b));
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    let curr = ctx
+                        .desktop
+                        .latest_frame()
+                        .and_then(|(b, _, _, _)| frame_signature(&b));
+                    if let (Some(a), Some(b)) = (settle_prev.as_deref(), curr.as_deref()) {
+                        if frame_diff_score(a, b) < 0.6 {
+                            break;
+                        }
+                    }
+                    settle_prev = curr;
+                }
             }
         }
         Ok(json!({ "ok": false, "found": false, "scrolls": max_scrolls }))

@@ -1,0 +1,48 @@
+# SorDesk AI Isolated Headless Desktop Sandbox (Rootless Podman / Docker)
+# Runs a complete virtual X11 desktop (:99, 1280x720) with Chromium, Openbox, xdotool, xclip,
+# ffmpeg/scrot, and Python3 so ALL L4 GUI & PTC E2E benchmarks run 100% isolated with ZERO
+# interference to the host user's real monitor, mouse, keyboard, or browser!
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DISPLAY=:99 \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb \
+    openbox \
+    xdotool \
+    xclip \
+    scrot \
+    ffmpeg \
+    python3 \
+    python3-minimal \
+    fonts-noto-cjk \
+    fonts-dejavu-core \
+    ca-certificates \
+    curl \
+    jq \
+    iproute2 \
+    procps \
+    git \
+    libglib2.0-0 \
+    libnss3 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libxkbcommon0 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxfixes3 \
+    libxrandr2 \
+    libgbm1 \
+    libasound2t64 \
+    libpango-1.0-0 \
+    libcairo2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Chromium-compatible browser (Debian/Ubuntu apt chromium is snap-wrapped; install lightweight
+# standalone browser OR mount host /opt/google/chrome read-only at runtime -> 0 extra download!)
+WORKDIR /workspace

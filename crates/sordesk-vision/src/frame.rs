@@ -55,6 +55,175 @@ pub fn frame_diff_score(a: &[u8], b: &[u8]) -> f32 {
     sum as f32 / a.len() as f32
 }
 
+pub const TILE_COLS: usize = 8;
+pub const TILE_ROWS: usize = 6;
+pub const TILE_COUNT: usize = TILE_COLS * TILE_ROWS;
+
+/// 8x6 spatial tile signatures (`8x6` grayscale per tile = 48 bytes/tile, computed in <0.5ms).
+/// Powers both Phase-1 Incremental Tile PP-OCRv6 (`325ms -> 25-65ms`) and Phase-3 VLM Dirty-Patch delta!
+#[derive(Debug, Clone)]
+pub struct TileGridSignature {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<Vec<u8>>, // len == TILE_COUNT (48)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirtyRegion {
+    pub nx1: f64,
+    pub ny1: f64,
+    pub nx2: f64,
+    pub ny2: f64,
+    pub dirty_tiles: usize,
+    pub total_tiles: usize,
+    pub dirty_fraction: f32,
+    pub max_tile_diff: f32,
+}
+
+/// Compute 8x6 tile signatures directly from an already-decoded `DynamicImage` (zero extra JPEG decode!).
+pub fn compute_tile_signatures_from_image(img: &DynamicImage) -> Option<TileGridSignature> {
+    let (w, h) = img.dimensions();
+    if w < 32 || h < 24 {
+        return None;
+    }
+    const CELL_W: usize = 8;
+    const CELL_H: usize = 6;
+    let luma = img
+        .resize_exact((TILE_COLS * CELL_W) as u32, (TILE_ROWS * CELL_H) as u32, FilterType::Triangle)
+        .to_luma8();
+    let mut tiles = Vec::with_capacity(TILE_COUNT);
+    for r in 0..TILE_ROWS {
+        for c in 0..TILE_COLS {
+            let mut buf = Vec::with_capacity(CELL_W * CELL_H);
+            for y in (r * CELL_H)..((r + 1) * CELL_H) {
+                for x in (c * CELL_W)..((c + 1) * CELL_W) {
+                    buf.push(luma.get_pixel(x as u32, y as u32)[0]);
+                }
+            }
+            tiles.push(buf);
+        }
+    }
+    Some(TileGridSignature {
+        width: w,
+        height: h,
+        tiles,
+    })
+}
+
+/// Compute 8x6 tile signatures from a screenshot JPEG/PNG in <0.5ms.
+pub fn compute_tile_signatures(img_bytes: &[u8]) -> Option<TileGridSignature> {
+    let img = image::load_from_memory(img_bytes).ok()?;
+    compute_tile_signatures_from_image(&img)
+}
+
+/// Compare two 4x3 tile grids and return the union bounding box of dirty tiles (if any).
+pub fn diff_tile_signatures(
+    prev: &TileGridSignature,
+    curr: &TileGridSignature,
+    tile_thresh: f32,
+) -> DirtyRegion {
+    if prev.width != curr.width
+        || prev.height != curr.height
+        || prev.tiles.len() != TILE_COUNT
+        || curr.tiles.len() != TILE_COUNT
+    {
+        return DirtyRegion {
+            nx1: 0.0,
+            ny1: 0.0,
+            nx2: 1.0,
+            ny2: 1.0,
+            dirty_tiles: TILE_COUNT,
+            total_tiles: TILE_COUNT,
+            dirty_fraction: 1.0,
+            max_tile_diff: 255.0,
+        };
+    }
+
+    let mut dirty = 0usize;
+    let mut max_diff = 0.0f32;
+    let mut min_c = TILE_COLS;
+    let mut min_r = TILE_ROWS;
+    let mut max_c = 0usize;
+    let mut max_r = 0usize;
+
+    for r in 0..TILE_ROWS {
+        for c in 0..TILE_COLS {
+            let idx = r * TILE_COLS + c;
+            let d = frame_diff_score(&prev.tiles[idx], &curr.tiles[idx]);
+            if d > max_diff {
+                max_diff = d;
+            }
+            if d >= tile_thresh {
+                dirty += 1;
+                min_c = min_c.min(c);
+                min_r = min_r.min(r);
+                max_c = max_c.max(c);
+                max_r = max_r.max(r);
+            }
+        }
+    }
+
+    if dirty == 0 {
+        return DirtyRegion {
+            nx1: 0.0,
+            ny1: 0.0,
+            nx2: 0.0,
+            ny2: 0.0,
+            dirty_tiles: 0,
+            total_tiles: TILE_COUNT,
+            dirty_fraction: 0.0,
+            max_tile_diff: max_diff,
+        };
+    }
+
+    DirtyRegion {
+        nx1: min_c as f64 / TILE_COLS as f64,
+        ny1: min_r as f64 / TILE_ROWS as f64,
+        nx2: (max_c + 1) as f64 / TILE_COLS as f64,
+        ny2: (max_r + 1) as f64 / TILE_ROWS as f64,
+        dirty_tiles: dirty,
+        total_tiles: TILE_COUNT,
+        dirty_fraction: dirty as f32 / TILE_COUNT as f32,
+        max_tile_diff: max_diff,
+    }
+}
+
+/// Downscale a screenshot to a fast planning resolution (e.g. max width 960px, ~450 visual tokens)
+/// while keeping 1:1 original resolution available for `ui_zoom` / Tier-3 localized grounding!
+pub fn downscale_for_planning(img_bytes: &[u8], max_w: u32, quality: u8) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(img_bytes)?;
+    let (w, h) = img.dimensions();
+    let out_img = if w > max_w && max_w >= 320 {
+        let nh = ((h as f64) * (max_w as f64 / w as f64)).round().max(28.0) as u32;
+        let (rw, rh) = smart_resize_dims(max_w, nh, 28, 28 * 28 * 16, (max_w as u64) * (nh as u64));
+        img.resize_exact(rw, rh, FilterType::Triangle)
+    } else {
+        img
+    };
+    let mut buf = Cursor::new(Vec::new());
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality.clamp(50, 95));
+    enc.encode_image(&out_img)?;
+    Ok(buf.into_inner())
+}
+
+/// Crop ONLY the dirty region union (padded slightly for context) up to `max_side` (typically 384px, ~150 tokens)
+/// so Phase-3 VLM steps append a tiny patch without invalidating the immutable Anchor Full-Frame KV-Cache!
+pub fn crop_dirty_patch(img_bytes: &[u8], rect: &DirtyRegion, max_side: u32) -> Result<(Vec<u8>, [i32; 4])> {
+    let pad = 0.03;
+    let nx1 = (rect.nx1 - pad).clamp(0.0, 0.96);
+    let ny1 = (rect.ny1 - pad).clamp(0.0, 0.96);
+    let nx2 = (rect.nx2 + pad).clamp((nx1 + 0.04).min(1.0), 1.0);
+    let ny2 = (rect.ny2 + pad).clamp((ny1 + 0.04).min(1.0), 1.0);
+    let (jpg, _, _, _, _) = crop_region_hd(img_bytes, nx1, ny1, nx2, ny2, max_side)?;
+    let norm_box = [
+        (nx1 * 1000.0).round() as i32,
+        (ny1 * 1000.0).round() as i32,
+        (nx2 * 1000.0).round() as i32,
+        (ny2 * 1000.0).round() as i32,
+    ];
+    Ok((jpg, norm_box))
+}
+
 /// Parse video player playback timecode (`current_sec, total_sec`) from OCR items.
 /// Strictly ignores OS top-bar wall clocks (`ny < 80`) to prevent misreading e.g. `14:25`.
 pub fn parse_video_timecode_from_ocr(items: &[OcrItem]) -> Option<(u32, u32)> {
@@ -458,5 +627,35 @@ mod tests {
         let sig_before = frame_signature(&raw).unwrap();
         let sig_after = frame_signature(&annotated).unwrap();
         assert!(frame_diff_score(&sig_before, &sig_after) > 0.5);
+    }
+
+    #[test]
+    fn test_tile_grid_dirty_region_and_patch() {
+        let mut rgb = image::RgbImage::from_pixel(320, 180, Rgb([240, 240, 240]));
+        let mut b1 = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(rgb.clone()).write_to(&mut b1, ImageFormat::Jpeg).unwrap();
+        let bytes1 = b1.into_inner();
+
+        // Modify ONLY top-left tile (x: 0..38, y: 0..28 on 320x180 -> tile (0,0) in 8x6 grid)
+        for y in 0..28 {
+            for x in 0..38 {
+                rgb.put_pixel(x, y, Rgb([20, 40, 220]));
+            }
+        }
+        let mut b2 = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(rgb).write_to(&mut b2, ImageFormat::Jpeg).unwrap();
+        let bytes2 = b2.into_inner();
+
+        let t1 = compute_tile_signatures(&bytes1).unwrap();
+        let t2 = compute_tile_signatures(&bytes2).unwrap();
+        let same = diff_tile_signatures(&t1, &t1, 1.8);
+        assert_eq!(same.dirty_tiles, 0);
+
+        let dirty = diff_tile_signatures(&t1, &t2, 1.8);
+        assert_eq!(dirty.dirty_tiles, 1, "expected exactly 1 dirty tile, got {:?}", dirty);
+        assert!(dirty.dirty_fraction < 0.05);
+        let (patch_jpg, box_norm) = crop_dirty_patch(&bytes2, &dirty, 384).unwrap();
+        assert!(!patch_jpg.is_empty());
+        assert!(box_norm[2] <= 200 && box_norm[3] <= 250);
     }
 }

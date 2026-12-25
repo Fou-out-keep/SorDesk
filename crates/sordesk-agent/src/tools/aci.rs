@@ -29,22 +29,38 @@ async fn click_with_diff(
         .and_then(|j| local_patch_signature(j, nx * 1000.0, ny * 1000.0));
 
     let (px, py) = ctx.desktop.click_norm(nx, ny, button, clicks).await?;
-    tokio::time::sleep(Duration::from_millis(180)).await;
-
-    let after = ctx.desktop.latest_frame().map(|(j, _, _, _)| j);
-    let a_global = after.as_deref().and_then(frame_signature);
-    let a_local = after
-        .as_deref()
-        .and_then(|j| local_patch_signature(j, nx * 1000.0, ny * 1000.0));
-
-    let g_diff = match (b_global.as_deref(), a_global.as_deref()) {
-        (Some(a), Some(b)) => frame_diff_score(a, b),
-        _ => 10.0,
-    };
-    let l_diff = match (b_local.as_deref(), a_local.as_deref()) {
-        (Some(a), Some(b)) => frame_diff_score(a, b),
-        _ => 10.0,
-    };
+    // Phase-1 Adaptive settle: poll every 45ms up to 360ms, returning early once visual reaction settles!
+    let mut g_diff = 10.0f32;
+    let mut l_diff = 10.0f32;
+    let mut saw_change = false;
+    let mut prev_g = b_global.clone();
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        let after = ctx.desktop.latest_frame().map(|(j, _, _, _)| j);
+        let a_global = after.as_deref().and_then(frame_signature);
+        let a_local = after
+            .as_deref()
+            .and_then(|j| local_patch_signature(j, nx * 1000.0, ny * 1000.0));
+        g_diff = match (b_global.as_deref(), a_global.as_deref()) {
+            (Some(a), Some(b)) => frame_diff_score(a, b),
+            _ => 10.0,
+        };
+        l_diff = match (b_local.as_deref(), a_local.as_deref()) {
+            (Some(a), Some(b)) => frame_diff_score(a, b),
+            _ => 10.0,
+        };
+        if g_diff >= 0.8 || l_diff >= 1.2 {
+            if saw_change {
+                if let (Some(p), Some(cur)) = (prev_g.as_deref(), a_global.as_deref()) {
+                    if frame_diff_score(p, cur) < 0.55 {
+                        break;
+                    }
+                }
+            }
+            saw_change = true;
+        }
+        prev_g = a_global;
+    }
     Ok((px, py, g_diff, l_diff))
 }
 
@@ -64,9 +80,11 @@ async fn resolve_with_cached_perception(
     if ocr_items.is_empty() && !force_zoom {
         let ocr = ctx.ocr.clone();
         let img = jpeg.clone();
-        ocr_items = tokio::task::spawn_blocking(move || ocr.recognize_sync(&img).unwrap_or_default())
-            .await
-            .unwrap_or_default();
+        ocr_items = tokio::task::spawn_blocking(move || {
+            ocr.recognize_incremental(&img).map(|(items, _)| items).unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
     }
     resolve_target_unified(&cfg, target, &jpeg, &ui_elements, &ocr_items, &som_marks, force_zoom).await
 }

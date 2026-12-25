@@ -282,13 +282,19 @@ impl LlmProvider for OpenAiCompatibleBrain {
             "model": self.model,
             "messages": messages,
             "temperature": 0.15,
-            "max_tokens": 768,
+            "max_tokens": 1536,
             "stream": true,
         });
-        if short_thinking && is_local_or_lan_url(&self.base_url) {
-            payload["enable_thinking"] = json!(true);
-            payload["max_thinking_tokens"] = json!(128);
-            payload["chat_template_kwargs"] = json!({"enable_thinking": true});
+        if is_local_or_lan_url(&self.base_url) {
+            // Phase-1 Native KV-Cache Prefix Reuse on llama.cpp / KllmQ (zero engine patch!
+            // Intentionally omits `id_slot` so llama-server's LCP scheduler auto-picks the best slot
+            // without evicting concurrent chat/IDE clients!)
+            payload["cache_prompt"] = json!(true);
+            if short_thinking {
+                payload["enable_thinking"] = json!(true);
+                payload["max_thinking_tokens"] = json!(128);
+                payload["chat_template_kwargs"] = json!({"enable_thinking": true});
+            }
         }
 
         let mut req = client

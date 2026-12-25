@@ -142,6 +142,8 @@ mod tests {
             latest_ui_elements: RwLock::new(Vec::new()),
             latest_ocr_items: RwLock::new(Vec::new()),
             latest_som_marks: RwLock::new(Vec::new()),
+            ptc_token: RwLock::new(String::new()),
+            ptc_step_counter: std::sync::atomic::AtomicUsize::new(0),
         };
 
         let init = bridge

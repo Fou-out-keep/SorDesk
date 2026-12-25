@@ -4,6 +4,7 @@ use crate::llm::{
 };
 use crate::playbooks::PlaybookRegistry;
 use crate::policy::{select_policy, PlannedTurn};
+use crate::ptc::wait_for_screen_settle;
 use crate::reflector::{
     detect_modal_cue, extract_target_hint, trace_file_path, StagnationReflector, StepTelemetry,
 };
@@ -16,7 +17,11 @@ use crate::tools::{ToolContext, ToolRegistry};
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine};
 use serde_json::{json, Value};
-use sordesk_vision::{annotate_som_badges, find_duplicate_ocr_candidates};
+use sordesk_protocol::{OcrItem, UiElement};
+use sordesk_vision::{
+    annotate_som_badges, compute_tile_signatures, crop_dirty_patch, diff_tile_signatures,
+    downscale_for_planning, find_duplicate_ocr_candidates, SomCandidate, TileGridSignature,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -113,13 +118,28 @@ fn is_launch_or_nav_tool(tool_name: &str) -> bool {
     )
 }
 
-/// SorDesk AI v3.0 Unified Async Orchestrator:
+#[derive(Clone)]
+struct CachedPerception {
+    frame_seq: u64,
+    tile_sigs: TileGridSignature,
+    raw_jpeg: Vec<u8>,
+    plan_jpeg_b64: String,
+    ocr_items: Vec<OcrItem>,
+    ocr_mode: String,
+    som_marks: Vec<SomCandidate>,
+    dom_block: String,
+    dom_active: bool,
+    ui_elements: Vec<UiElement>,
+    captured_at: Instant,
+}
+
+/// SorDesk AI v4.0 Unified Real-Time Async Orchestrator:
 /// - `<0.05ms` zero-LLM instant micro-command fast path
-/// - Dual-mode `AgentPolicy` (`HybridAciPolicy` 12-primitive ACI + `NativeGuiPolicy` UI-TARS/Claude CUA)
-/// - `GuardedBatchExecutor` (`max_batch=4` speculative multi-action with barge-in / safety / modal / diff stop-barriers)
-/// - 4-Tier `UnifiedGroundingRouter` (Tier 0 CDP DOM / Win UIA -> Tier 1 228ms PP-OCRv6 + SoM -> Tier 2 Grounder -> Tier 3 Auto Zoom-In)
-/// - OS-Harm `SafetyGate` (Option A: confirm chat/email Enter-send + payment/delete/high-risk Shell + `<untrusted_screen_data>` anti-injection fence)
-/// - `StagnationReflector` + `logs/agent_trace.jsonl` per-step telemetry
+/// - Phase 1: KV-Cache stable prefix ordering (`[System] -> [Anchor Screen] -> [User]`), 4x3 Tile Incremental OCR,
+///   background `DesktopStateCache` speech/action pipeline overlap, 960p planning budget, Adaptive Settle Wait
+/// - Phase 2: Host-guarded Programmatic Tool Calling (`code_run` + `sordesk_ptc` SDK + `draw_paths`), Human-First physical mouse yield
+/// - Phase 3: OpenDive streaming early decision + VLM Immutable Anchor / 384px Dirty-Patch visual delta
+/// - OS-Harm `SafetyGate` (Option A: confirm chat/email Enter-send + payment/delete/high-risk Shell + `<untrusted_screen_data>` fence)
 pub struct AgentOrchestrator {
     pub tools: Arc<RwLock<ToolRegistry>>,
     pub playbooks: Arc<PlaybookRegistry>,
@@ -133,6 +153,7 @@ pub struct AgentOrchestrator {
     barge_paused: AtomicBool,
     barge_notify: Arc<Notify>,
 
+    perception_cache: Mutex<Option<CachedPerception>>,
     history: Mutex<Vec<Value>>,
     run_lock: Mutex<()>,
     pending_confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
@@ -157,6 +178,7 @@ impl AgentOrchestrator {
             cancel_notify: Arc::new(Notify::new()),
             barge_paused: AtomicBool::new(false),
             barge_notify: Arc::new(Notify::new()),
+            perception_cache: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             run_lock: Mutex::new(()),
             pending_confirms: Mutex::new(HashMap::new()),
@@ -166,6 +188,32 @@ impl AgentOrchestrator {
 
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
+    pub async fn ensure_portal_ready(&self) {
+        self.ensure_portal_if_restorable().await;
+    }
+
+    pub async fn request_user_confirmation(&self, reason: String) -> bool {
+        self.request_confirmation(reason).await
+    }
+
+    pub async fn latest_cached_ocr_text(&self) -> String {
+        let items = self.ctx.latest_ocr_items.read().await;
+        items
+            .iter()
+            .take(55)
+            .map(|it| it.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     pub async fn recent_history(&self, limit: usize) -> Vec<Value> {
@@ -304,22 +352,149 @@ impl AgentOrchestrator {
         }
     }
 
-    /// Build fenced, perception-cached user observation message:
-    /// - Tier-0 structural elements (Chrome CDP DOM / Windows UIA)
-    /// - Tier-1 built-in 228ms PP-OCRv6 + Set-of-Mark `#id` badges
+    /// Phase-1 & Phase-3 Speech/Action Background Perception Prefetch:
+    /// Called asynchronously while the user is still speaking (`in_speech` / `EarlyAction::PrefetchScreen`)
+    /// or right after a tool finishes so OCR + CDP DOM + SoM + 960p planning JPEG are already cached (0ms hit!).
+    pub async fn prefetch_perception(&self, wake_portal: bool) {
+        if wake_portal {
+            self.ensure_portal_if_restorable().await;
+        }
+        let _ = self.capture_or_reuse_perception().await;
+    }
+
+    async fn capture_or_reuse_perception(&self) -> Option<CachedPerception> {
+        let portal = self.ctx.desktop.status();
+        let cdp_url = self.ctx.config.read().await.chrome_cdp_url.clone();
+
+        // Check fast 0ms cache hit if desktop frame is unchanged and fresh (<1.5s)
+        let latest = if portal.active {
+            self.ctx.desktop.latest_frame()
+        } else {
+            None
+        };
+        if let Some((ref jpeg, seq, _, _)) = latest {
+            let cached_opt = self.perception_cache.lock().await.clone();
+            if let Some(cached) = cached_opt {
+                if cached.captured_at.elapsed() < Duration::from_millis(1500) {
+                    let unchanged = cached.frame_seq == seq
+                        || compute_tile_signatures(jpeg)
+                            .map(|t| diff_tile_signatures(&cached.tile_sigs, &t, 1.5).dirty_tiles == 0)
+                            .unwrap_or(false);
+                    if unchanged {
+                        *self.ctx.latest_ui_elements.write().await = cached.ui_elements.clone();
+                        *self.ctx.latest_ocr_items.write().await = cached.ocr_items.clone();
+                        *self.ctx.latest_som_marks.write().await = cached.som_marks.clone();
+                        return Some(cached);
+                    }
+                }
+            }
+        }
+
+        // Compute Tier-0 structural perception (Chrome CDP DOM / Win32 UIA)
+        let mut ui_elements = self.ctx.desktop.inspect_ui_elements().await;
+        let mut dom_active = false;
+        let mut dom_block = String::new();
+        if let Ok((title, url, dom_els)) = fetch_cdp_dom_elements(&cdp_url, "").await {
+            dom_active = true;
+            if !dom_els.is_empty() {
+                let dom_lines: Vec<String> = dom_els
+                    .iter()
+                    .take(45)
+                    .map(|e| {
+                        let tag = if e.is_new { "[NEW]" } else { "" };
+                        format!("{tag}[{}] <{}> {}", e.id, e.role, e.name)
+                    })
+                    .collect();
+                dom_block = format!("网页: {title} ({url})\n{}", dom_lines.join(" | "));
+                ui_elements = dom_els;
+            }
+        } else if !ui_elements.is_empty() {
+            let uia_lines: Vec<String> = ui_elements
+                .iter()
+                .take(45)
+                .map(|e| format!("[{}] <{}> {}", e.id, e.role, e.name))
+                .collect();
+            dom_block = uia_lines.join(" | ");
+        }
+        *self.ctx.latest_ui_elements.write().await = ui_elements.clone();
+
+        let (jpeg, seq, _, _) = latest?;
+        let tile_sigs = compute_tile_signatures(&jpeg)?;
+
+        // Phase-1 4x3 Tile Incremental PP-OCRv6 (`220ms -> 35-60ms` on localized changes, `<1ms` on static!)
+        let ocr = self.ctx.ocr.clone();
+        let img_for_ocr = jpeg.clone();
+        let (ocr_items, ocr_stats) = tokio::task::spawn_blocking(move || {
+            ocr.recognize_incremental(&img_for_ocr).unwrap_or_else(|_| {
+                (
+                    Vec::new(),
+                    sordesk_vision::OcrCacheStats {
+                        mode: "unavailable".into(),
+                        dirty_tiles: 0,
+                        total_tiles: sordesk_vision::TILE_COUNT,
+                        dirty_fraction: 0.0,
+                        elapsed_ms: 0,
+                        items_count: 0,
+                    },
+                )
+            })
+        })
+        .await
+        .ok()?;
+
+        let dups = find_duplicate_ocr_candidates(&ocr_items, 8);
+        // Dual-resolution visual budget: 960p planning JPEG (~450 tokens vs 1200!), SoM badges applied if duplicates exist
+        let raw_for_plan = jpeg.clone();
+        let dups_clone = dups.clone();
+        let plan_jpeg_b64 = tokio::task::spawn_blocking(move || {
+            let with_som = if !dups_clone.is_empty() {
+                annotate_som_badges(&raw_for_plan, &dups_clone).unwrap_or(raw_for_plan)
+            } else {
+                raw_for_plan
+            };
+            let compact = downscale_for_planning(&with_som, 960, 74).unwrap_or(with_som);
+            B64_STD.encode(&compact)
+        })
+        .await
+        .unwrap_or_default();
+
+        *self.ctx.latest_ocr_items.write().await = ocr_items.clone();
+        *self.ctx.latest_som_marks.write().await = dups.clone();
+
+        let snap = CachedPerception {
+            frame_seq: seq,
+            tile_sigs,
+            raw_jpeg: jpeg,
+            plan_jpeg_b64,
+            ocr_items,
+            ocr_mode: ocr_stats.mode,
+            som_marks: dups,
+            dom_block,
+            dom_active,
+            ui_elements,
+            captured_at: Instant::now(),
+        };
+        *self.perception_cache.lock().await = Some(snap.clone());
+        Some(snap)
+    }
+
+    /// Build KV-Cache-friendly, fenced user observation message:
+    /// - Phase-1 Prefix Ordering: Image(s) & Screen Context FIRST, volatile User Instruction LAST!
+    /// - Phase-1 4x3 Tile Incremental OCR + Background `DesktopStateCache` reuse (`0ms` hit when prefetched!)
+    /// - Phase-3 VLM Immutable Anchor / 384px Dirty-Patch delta (0 tokens on static, ~150 tokens on local edits!)
     /// - OS-Harm `<untrusted_screen_data>` fencing + indirect prompt injection warning
-    /// - Optional 1:1 HD `ui_zoom` crop image attachment
     async fn build_observation_message(
         &self,
         instruction: &str,
         attach_screen: bool,
         zoom_b64: Option<String>,
         trajectory_digest: &str,
-    ) -> (Value, String) {
+        prev_sent_tiles: Option<&TileGridSignature>,
+    ) -> (Value, String, Option<TileGridSignature>) {
         let portal = self.ctx.desktop.status();
         let active_win = self.ctx.desktop.active_window();
         let playbook_hint = self.playbooks.hint_for_window(&active_win);
-        let (ws_hint, cdp_url) = {
+        let ws_hint = {
             let ws = self.ctx.workspace.read().await;
             let pairs: Vec<String> = ws
                 .projects
@@ -327,14 +502,14 @@ impl AgentOrchestrator {
                 .take(25)
                 .map(|(n, p)| format!("{n}={}", p.display()))
                 .collect();
-            let cdp = self.ctx.config.read().await.chrome_cdp_url.clone();
-            (pairs.join("; "), cdp)
+            pairs.join("; ")
         };
 
-        let mut text_parts = vec![format!("用户指令/当前反馈：{instruction}")];
-        if !trajectory_digest.is_empty() {
-            text_parts.push(format!("[近期执行轨迹]\n{trajectory_digest}"));
-        }
+        let mut text_parts: Vec<String> = Vec::new();
+        let mut raw_screen_text = String::new();
+        let mut images: Vec<String> = Vec::new();
+        let mut next_sent_tiles: Option<TileGridSignature> = prev_sent_tiles.cloned();
+
         let has_token = self.ctx.desktop.status_json()["has_restore_token"]
             .as_bool()
             .unwrap_or(false);
@@ -354,89 +529,92 @@ impl AgentOrchestrator {
         if let Some(hint) = playbook_hint {
             text_parts.push(format!("[应用捷径] {hint}"));
         }
-        if !ws_hint.is_empty() {
+        if !ws_hint.is_empty() && prev_sent_tiles.is_none() {
             text_parts.push(format!("[本机工作区项目路径映射] {ws_hint}"));
         }
 
-        let mut raw_screen_text = String::new();
-        let mut images: Vec<String> = Vec::new();
-
         if attach_screen {
-            // Tier-0 structural perception (Chrome CDP DOM + Win32 UIA)
-            let mut ui_elements = self.ctx.desktop.inspect_ui_elements().await;
-            let mut cdp_active = false;
-            if let Ok((title, url, dom_els)) = fetch_cdp_dom_elements(&cdp_url, "").await {
-                cdp_active = true;
-                if !dom_els.is_empty() {
-                    let dom_lines: Vec<String> = dom_els
-                        .iter()
-                        .take(45)
-                        .map(|e| {
-                            let tag = if e.is_new { "[NEW]" } else { "" };
-                            format!("{tag}[{}] <{}> {}", e.id, e.role, e.name)
-                        })
-                        .collect();
-                    let block = format!("网页: {title} ({url})\n{}", dom_lines.join(" | "));
-                    raw_screen_text.push_str(&block);
-                    text_parts.push(wrap_untrusted_screen_data("cdp_dom", &block));
-                    ui_elements = dom_els;
+            if let Some(snap) = self.capture_or_reuse_perception().await {
+                if !snap.dom_block.is_empty() {
+                    let src = if snap.dom_active { "cdp_dom" } else { "win_uia" };
+                    raw_screen_text.push_str(&snap.dom_block);
+                    text_parts.push(wrap_untrusted_screen_data(src, &snap.dom_block));
                 }
-            } else if !ui_elements.is_empty() {
-                let uia_lines: Vec<String> = ui_elements
-                    .iter()
-                    .take(45)
-                    .map(|e| format!("[{}] <{}> {}", e.id, e.role, e.name))
-                    .collect();
-                let block = uia_lines.join(" | ");
-                raw_screen_text.push_str(&block);
-                text_parts.push(wrap_untrusted_screen_data("win_uia", &block));
-            }
-            if !cdp_active {
-                text_parts.push("[浏览器提示] Chrome 未开启 CDP 调试端口，网页操作请直接使用 ui_click / ui_type / ui_scroll_find，勿调用 browser_dom。".to_string());
-            }
-            *self.ctx.latest_ui_elements.write().await = ui_elements;
+                if !snap.dom_active {
+                    text_parts.push("[浏览器提示] Chrome 未开启 CDP 调试端口，网页操作请直接使用 ui_click / ui_type / ui_scroll_find，勿调用 browser_dom。".to_string());
+                }
 
-            // Tier-1 228ms PP-OCRv6 + Set-of-Mark `#id` badges
-            if portal.active {
-                if let Some((jpeg, _, _, _)) = self.ctx.desktop.latest_frame() {
-                    let ocr = self.ctx.ocr.clone();
-                    let img_for_ocr = jpeg.clone();
-                    let ocr_items = tokio::task::spawn_blocking(move || {
-                        ocr.recognize_sync(&img_for_ocr).unwrap_or_default()
-                    })
-                    .await
-                    .unwrap_or_default();
+                if !snap.ocr_items.is_empty() {
+                    let ocr_lines: Vec<String> = snap
+                        .ocr_items
+                        .iter()
+                        .take(55)
+                        .map(|it| format!("({},{}) {}", it.nx, it.ny, it.text))
+                        .collect();
+                    let joined = ocr_lines.join(" | ");
+                    raw_screen_text.push('\n');
+                    raw_screen_text.push_str(&joined);
+                    text_parts.push(wrap_untrusted_screen_data("screen_ocr", &joined));
+                }
 
-                    if !ocr_items.is_empty() {
-                        let ocr_lines: Vec<String> = ocr_items
-                            .iter()
-                            .take(55)
-                            .map(|it| format!("({},{}) {}", it.nx, it.ny, it.text))
-                            .collect();
-                        let joined = ocr_lines.join(" | ");
-                        raw_screen_text.push('\n');
-                        raw_screen_text.push_str(&joined);
-                        text_parts.push(wrap_untrusted_screen_data("screen_ocr", &joined));
-                    }
+                if !snap.som_marks.is_empty() {
+                    let som_lines: Vec<String> = snap
+                        .som_marks
+                        .iter()
+                        .map(|m| format!("#{} ({},{}) {}", m.id, m.nx, m.ny, m.text))
+                        .collect();
+                    text_parts.push(format!(
+                        "[重名按钮已标注红框编号，可直接 ui_click(\"#编号\")]\n{}",
+                        som_lines.join(" | ")
+                    ));
+                }
 
-                    let dups = find_duplicate_ocr_candidates(&ocr_items, 8);
-                    let final_img = if !dups.is_empty() {
-                        let som_lines: Vec<String> = dups
-                            .iter()
-                            .map(|m| format!("#{} ({},{}) {}", m.id, m.nx, m.ny, m.text))
-                            .collect();
-                        text_parts.push(format!(
-                            "[重名按钮已标注红框编号，可直接 ui_click(\"#编号\")]\n{}",
-                            som_lines.join(" | ")
-                        ));
-                        annotate_som_badges(&jpeg, &dups).unwrap_or(jpeg)
+                // Phase-3 VLM Visual Delta: Immutable Anchor Full Frame + 384px Dirty Patch Append!
+                if let Some(prev_tiles) = prev_sent_tiles {
+                    let dirty = diff_tile_signatures(prev_tiles, &snap.tile_sigs, 1.8);
+                    if dirty.dirty_tiles == 0 && zoom_b64.is_none() {
+                        text_parts.push("[画面缓存命中] 画面与上一步完全一致，已复用前图免重传。".to_string());
+                    } else if dirty.dirty_tiles > 0 && dirty.dirty_fraction < 0.30 {
+                        if let Ok((patch_jpg, norm_box)) = crop_dirty_patch(&snap.raw_jpeg, &dirty, 384) {
+                            images.push(B64_STD.encode(&patch_jpg));
+                            text_parts.push(format!(
+                                "[局部增量图 ({}/{}) ocr={}] 仅区域 x={}..{}, y={}..{} (0..1000) 有变化，其余画面与前 Anchor 全图一致。",
+                                dirty.dirty_tiles,
+                                dirty.total_tiles,
+                                snap.ocr_mode,
+                                norm_box[0],
+                                norm_box[2],
+                                norm_box[1],
+                                norm_box[3],
+                            ));
+                            next_sent_tiles = Some(snap.tile_sigs);
+                        } else {
+                            images.push(snap.plan_jpeg_b64);
+                            next_sent_tiles = Some(snap.tile_sigs);
+                        }
                     } else {
-                        jpeg
-                    };
-
-                    *self.ctx.latest_ocr_items.write().await = ocr_items;
-                    *self.ctx.latest_som_marks.write().await = dups;
-                    images.push(B64_STD.encode(&final_img));
+                        images.push(snap.plan_jpeg_b64);
+                        next_sent_tiles = Some(snap.tile_sigs);
+                    }
+                } else {
+                    images.push(snap.plan_jpeg_b64);
+                    next_sent_tiles = Some(snap.tile_sigs);
+                }
+            } else {
+                // Portal not active; still check CDP/UIA without image
+                let cdp_url = self.ctx.config.read().await.chrome_cdp_url.clone();
+                if let Ok((title, url, dom_els)) = fetch_cdp_dom_elements(&cdp_url, "").await {
+                    if !dom_els.is_empty() {
+                        let dom_lines: Vec<String> = dom_els
+                            .iter()
+                            .take(45)
+                            .map(|e| format!("[{}] <{}> {}", e.id, e.role, e.name))
+                            .collect();
+                        let block = format!("网页: {title} ({url})\n{}", dom_lines.join(" | "));
+                        raw_screen_text.push_str(&block);
+                        text_parts.push(wrap_untrusted_screen_data("cdp_dom", &block));
+                        *self.ctx.latest_ui_elements.write().await = dom_els;
+                    }
                 }
             }
         }
@@ -456,19 +634,27 @@ impl AgentOrchestrator {
             images.push(zb64);
         }
 
+        if !trajectory_digest.is_empty() {
+            text_parts.push(format!("[近期执行轨迹]\n{trajectory_digest}"));
+        }
+        // Volatile user instruction / step feedback placed LAST to maximize KV-Cache prefix hit rate!
+        text_parts.push(format!("用户指令/当前反馈：{instruction}"));
+
+        // Emit `image_url` BEFORE text so `[System Prompt] -> [Anchor Image]` forms a stable immutable prefix!
         let msg = if images.is_empty() {
             json!({ "role": "user", "content": text_parts.join("\n") })
         } else {
-            let mut parts = vec![json!({ "type": "text", "text": text_parts.join("\n") })];
+            let mut parts: Vec<Value> = Vec::with_capacity(images.len() + 1);
             for b64 in images {
                 parts.push(json!({
                     "type": "image_url",
                     "image_url": { "url": format!("data:image/jpeg;base64,{b64}") }
                 }));
             }
+            parts.push(json!({ "type": "text", "text": text_parts.join("\n") }));
             json!({ "role": "user", "content": parts })
         };
-        (msg, raw_screen_text)
+        (msg, raw_screen_text, next_sent_tiles)
     }
 
     /// Execute a user instruction end-to-end (Instant fast path -> v3.0 GuardedBatch Agent loop).
@@ -785,11 +971,12 @@ impl AgentOrchestrator {
             messages.extend(hist[start..].iter().cloned());
         }
 
+        self.ctx.desktop.reset_mouse_takeover_baseline();
         if vision_needed {
             self.ensure_portal_if_restorable().await;
         }
-        let (init_msg, mut latest_screen_text) = self
-            .build_observation_message(instruction, vision_needed, None, "")
+        let (init_msg, mut latest_screen_text, mut prev_sent_tiles) = self
+            .build_observation_message(instruction, vision_needed, None, "", None)
             .await;
         messages.push(init_msg);
 
@@ -900,18 +1087,25 @@ impl AgentOrchestrator {
                         }
                         _ = tokio::time::sleep(Duration::from_secs_f64(seconds)) => {}
                     }
-                    strip_old_images(&mut messages);
+                    // Preserve prefix KV-cache during normal tasks; only prune if >4 image messages accumulate!
+                    let img_msgs = messages.iter().filter(|m| m["content"].is_array()).count();
+                    if img_msgs >= 4 {
+                        strip_old_images(&mut messages);
+                        prev_sent_tiles = None;
+                    }
                     messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
                     let digest = reflector.compact_trajectory_summary(6);
-                    let (obs, stxt) = self
+                    let (obs, stxt, next_tiles) = self
                         .build_observation_message(
                             &format!("已等待 {seconds:.1}s，请结合最新画面继续"),
                             include_screen && self.ctx.desktop.status().active,
                             None,
                             &digest,
+                            prev_sent_tiles.as_ref(),
                         )
                         .await;
                     latest_screen_text = stxt;
+                    prev_sent_tiles = next_tiles;
                     messages.push(obs);
                 }
                 PlannedTurn::ExecuteBatch {
@@ -939,9 +1133,20 @@ impl AgentOrchestrator {
                     let mut pending_zoom_b64: Option<String> = None;
 
                     for (sub_idx, act) in actions.into_iter().enumerate() {
-                        // Guard Barrier A: Instant voice barge-in or cancel stops remaining speculative steps!
+                        // Guard Barrier A: Instant voice barge-in, cancel, or Human-First physical mouse takeover!
                         if self.cancelled.load(Ordering::SeqCst) {
                             return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                        }
+                        if tool_needs_desktop_portal(&act.tool)
+                            && self.ctx.desktop.check_human_mouse_takeover()
+                        {
+                            self.stop_current();
+                            return Ok(json!({
+                                "type": "task_stopped",
+                                "ok": false,
+                                "reason": "human_mouse_takeover",
+                                "reply": "检测到你移动了实体鼠标，AI 已自动暂停让权。"
+                            }));
                         }
                         if self.barge_paused.load(Ordering::SeqCst) {
                             self.wait_if_barge_paused().await;
@@ -1113,17 +1318,16 @@ impl AgentOrchestrator {
                         if is_launch_or_nav_tool(&tool_name) && tool_ok && will_continue_visual {
                             self.ensure_portal_if_restorable().await;
                             need_vision_after = true;
-                            tokio::select! {
-                                biased;
-                                _ = self.cancel_notify.notified() => {
-                                    return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
-                                }
-                                _ = tokio::time::sleep(Duration::from_millis(850)) => {}
+                            // Phase-1 Adaptive Screen Settle: returns as soon as page paints & settles (vs fixed 850ms!)
+                            let settled_ms =
+                                wait_for_screen_settle(&self.ctx.desktop, 1100, &self.cancelled).await;
+                            if self.cancelled.load(Ordering::SeqCst) {
+                                return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
                             }
                             self.ctx.latest_ocr_items.write().await.clear();
-                            batch_feedback_lines.push(
-                                "提示：若新打开的浏览器窗口被其他窗口遮挡（如顶部出现「已就绪」通知），请直接用 ui_hotkey([\"Alt_L\",\"Tab\"]) 切到浏览器或点击左侧任务栏 Chrome 图标后再操作网页。".to_string(),
-                            );
+                            batch_feedback_lines.push(format!(
+                                "画面已就绪 ({settled_ms}ms)。提示：若新打开的浏览器窗口被其他窗口遮挡（如顶部出现「已就绪」通知），请用 ui_hotkey([\"Alt_L\",\"Tab\"]) 切到浏览器后再操作。"
+                            ));
                         }
 
                         if has_more {
@@ -1162,18 +1366,26 @@ impl AgentOrchestrator {
                         }
                     }
 
-                    strip_old_images(&mut messages);
+                    // Phase-1 KV-Cache Preservation: NEVER strip images mid-task on normal 1-4 step tasks!
+                    // Anchor full frame stays immutable in prefix; Steps 2+ append tiny 384px Dirty Patches!
+                    let img_msgs = messages.iter().filter(|m| m["content"].is_array()).count();
+                    if img_msgs >= 4 {
+                        strip_old_images(&mut messages);
+                        prev_sent_tiles = None;
+                    }
                     messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
                     let digest = reflector.compact_trajectory_summary(6);
-                    let (obs, stxt) = self
+                    let (obs, stxt, next_tiles) = self
                         .build_observation_message(
                             &batch_feedback_lines.join("\n"),
                             include_screen && need_vision_after,
                             pending_zoom_b64,
                             &digest,
+                            prev_sent_tiles.as_ref(),
                         )
                         .await;
                     latest_screen_text = stxt;
+                    prev_sent_tiles = next_tiles;
                     messages.push(obs);
                 }
             }

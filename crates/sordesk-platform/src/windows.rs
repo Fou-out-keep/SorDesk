@@ -581,6 +581,41 @@ impl DesktopController for WindowsDesktopController {
         Ok(())
     }
 
+    async fn draw_paths(
+        &self,
+        strokes: &[Vec<(f64, f64)>],
+        step_ms: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<usize> {
+        let mut completed = 0usize;
+        let pause = Duration::from_millis(step_ms.clamp(5, 30));
+        for stroke in strokes {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if stroke.len() < 2 {
+                continue;
+            }
+            self.move_mouse_norm(stroke[0].0, stroke[0].1).await?;
+            tokio::time::sleep(Duration::from_millis(12)).await;
+            Self::send_mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
+            for &(nx, ny) in &stroke[1..] {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let _ = self.move_mouse_norm(nx, ny).await;
+                tokio::time::sleep(pause).await;
+            }
+            Self::send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            completed += 1;
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        }
+        Ok(completed)
+    }
+
     async fn scroll_at_norm(&self, nx: f64, ny: f64, dx: f64, dy: f64) -> Result<(f64, f64)> {
         let pos = self.move_mouse_norm(nx, ny).await?;
         if dy.abs() >= 0.01 {

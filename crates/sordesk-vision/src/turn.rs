@@ -428,6 +428,15 @@ impl StreamingTurnTracker {
         evt
     }
 
+    /// Non-destructively snapshot the growing speech utterance during `in_speech` (OpenDive Early Decision).
+    /// Returns `(samples_16k, speech_ms)` when active speech is >= `min_speech_ms`.
+    pub fn snapshot_utterance(&self, min_ms: u32) -> Option<(Vec<f32>, u32)> {
+        if !self.in_speech || self.speech_ms < min_ms || self.utterance.is_empty() {
+            return None;
+        }
+        Some((self.utterance.clone(), self.speech_ms))
+    }
+
     /// Force-flush whatever speech has been buffered so far (e.g. when user taps stop).
     pub fn force_flush(&mut self) -> Option<Vec<f32>> {
         if !self.in_speech || self.speech_ms < self.cfg.min_speech_ms {

@@ -13,9 +13,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sordesk_agent::{
-    is_barge_in_stop_phrase, is_endpoint_tripped, is_local_or_lan_url, probe_openai_endpoint,
-    transcribe_audio_api, AgentOrchestrator, McpBridge, PlaybookRegistry, ToolContext,
-    ToolRegistry, WorkspaceIndex,
+    classify_partial_speech, execute_ptc_action, is_barge_in_stop_phrase, is_endpoint_tripped,
+    is_local_or_lan_url, probe_openai_endpoint, transcribe_audio_api, AgentOrchestrator,
+    EarlyAction, EarlyDecisionSession, McpBridge, PlaybookRegistry, ToolContext, ToolRegistry,
+    WorkspaceIndex,
 };
 use sordesk_platform::{
     create_app_launcher, create_desktop_controller, create_display_ops, AppLauncher,
@@ -732,6 +733,44 @@ async fn route_mcp_rpc(
     Json(resp).into_response()
 }
 
+/// Phase-2 Host-Guarded Programmatic Tool Calling (PTC) localhost endpoint:
+/// Accepts actions exclusively from loopback with the ephemeral per-script `X-PTC-Token`,
+/// enforcing OS-Harm SafetyGate (Option A), step budget (<=80), cancel_notify, and physical mouse yield!
+async fn route_ptc_exec(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "PTC endpoint is loopback-only" })),
+        )
+            .into_response();
+    }
+    let provided = headers
+        .get("x-ptc-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let expected = st.orchestrator.ctx.ptc_token.read().await.clone();
+    if expected.is_empty() || provided != expected {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Invalid or expired PTC session token" })),
+        )
+            .into_response();
+    }
+    match execute_ptc_action(&st.orchestrator, body).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct TaskReq {
     #[serde(alias = "text", alias = "prompt")]
@@ -1054,6 +1093,10 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
     });
 
     let mut brain_mode: Option<String> = None;
+    let early_sess = Arc::new(EarlyDecisionSession::new());
+    let mut last_partial_at = Instant::now() - std::time::Duration::from_secs(5);
+    let mut prefetched_this_turn = false;
+    let mut was_in_speech = false;
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         let mut pcm_bytes: Option<Vec<u8>> = None;
@@ -1072,6 +1115,8 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                             if let Ok(mut tr) = tracker.lock() {
                                 tr.reset();
                             }
+                            prefetched_this_turn = false;
+                            was_in_speech = false;
                         }
                         "pcm_frame" => {
                             if let Some(b64) = val["data"].as_str() {
@@ -1081,6 +1126,7 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                             }
                         }
                         "barge_in" => {
+                            early_sess.next_generation();
                             st.orchestrator.stop_current();
                             let mut s = ws_tx.lock().await;
                             let _ = s
@@ -1107,6 +1153,18 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                 continue;
             };
 
+            // Phase-1 Speech-Vision Overlap: the instant user starts speaking (`in_speech` onset),
+            // warm DesktopStateCache (PipeWire + Incremental Tile OCR + CDP DOM) in background!
+            if ev.in_speech && !was_in_speech {
+                was_in_speech = true;
+                prefetched_this_turn = false;
+                let orch_pre = st.orchestrator.clone();
+                tokio::spawn(async move {
+                    // Only pre-warm without waking portal if idle (respects Wayland indicator privacy!)
+                    orch_pre.prefetch_perception(false).await;
+                });
+            }
+
             if ev.barge_in {
                 st.orchestrator.pause_for_barge_in();
                 let mut s = ws_tx.lock().await;
@@ -1115,10 +1173,75 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                     .await;
             }
             if ev.speech_discarded {
+                was_in_speech = false;
+                prefetched_this_turn = false;
                 st.orchestrator.resume_from_barge_in();
             }
 
+            // Phase-3 OpenDive Streaming Early Decision:
+            // Every 450ms during active speech, run built-in 45ms CPU SenseVoice-Small on the growing buffer:
+            // - E0 AbortNow ("停/别发/取消"): 0ms immediate stop_current() (1.5-2.5s faster than waiting for turn_end!)
+            // - E1 PrefetchScreen ("打开/点/画/算..."): wake portal & warm Incremental Tile OCR + DOM before user finishes!
+            if ev.in_speech
+                && ev.complete_audio.is_none()
+                && st.sensevoice.is_ready()
+                && last_partial_at.elapsed() >= std::time::Duration::from_millis(450)
+            {
+                let snap_opt = tracker.lock().ok().and_then(|t| t.snapshot_utterance(420));
+                if let Some((samples, speech_ms)) = snap_opt {
+                    last_partial_at = Instant::now();
+                    let sv = st.sensevoice.clone();
+                    let lang = st.config.read().await.asr_language.clone();
+                    let wav = encode_wav_16k(&samples);
+                    if let Ok(Ok(res)) =
+                        tokio::task::spawn_blocking(move || sv.transcribe_wav(&wav, &lang)).await
+                    {
+                        let ptxt = res.text.trim().to_string();
+                        if !ptxt.is_empty() {
+                            let early = classify_partial_speech(&ptxt, st.orchestrator.is_busy());
+                            {
+                                let mut s = ws_tx.lock().await;
+                                let _ = s
+                                    .send(Message::Text(
+                                        json!({
+                                            "type": "partial_transcript",
+                                            "text": ptxt,
+                                            "speech_ms": speech_ms,
+                                            "latency_ms": res.latency_ms,
+                                            "early_decision": early,
+                                        })
+                                        .to_string(),
+                                    ))
+                                    .await;
+                            }
+                            match early {
+                                EarlyAction::AbortNow { .. } => {
+                                    early_sess.next_generation();
+                                    st.orchestrator.stop_current();
+                                    if let Ok(mut tr) = tracker.lock() {
+                                        tr.reset();
+                                    }
+                                    was_in_speech = false;
+                                    prefetched_this_turn = false;
+                                }
+                                EarlyAction::PrefetchScreen { .. } if !prefetched_this_turn => {
+                                    prefetched_this_turn = true;
+                                    let orch_pre = st.orchestrator.clone();
+                                    tokio::spawn(async move {
+                                        orch_pre.prefetch_perception(true).await;
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+
             if let Some(audio) = ev.complete_audio {
+                was_in_speech = false;
+                prefetched_this_turn = false;
+                let gen_id = early_sess.next_generation();
                 let wav = encode_wav_16k(&audio);
                 let cfg = st.config.read().await.clone();
                 {
@@ -1127,6 +1250,7 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                         .send(Message::Text(
                             json!({
                                 "type": "turn_end",
+                                "generation_id": gen_id,
                                 "reason": ev.complete_reason,
                                 "turn_prob": ev.turn_prob,
                             })
@@ -1136,12 +1260,16 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                 }
                 match transcribe_unified(&st, &cfg, wav).await {
                     Ok((text, engine, latency_ms)) if !text.is_empty() => {
+                        if early_sess.is_stale(gen_id) {
+                            continue;
+                        }
                         {
                             let mut s = ws_tx.lock().await;
                             let _ = s
                                 .send(Message::Text(
                                     json!({
                                         "type": "transcript",
+                                        "generation_id": gen_id,
                                         "text": text,
                                         "raw": text,
                                         "engine": engine,
@@ -1190,6 +1318,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/settings/test", post(route_test_settings))
         .route("/api/tools", get(route_tools))
         .route("/api/mcp/rpc", post(route_mcp_rpc))
+        .route("/api/ptc/exec", post(route_ptc_exec))
         .route("/api/task", post(route_task))
         .route("/api/task/stop", post(route_task_stop))
         .route("/api/task/confirm", post(route_task_confirm))
@@ -1238,6 +1367,8 @@ async fn main() -> anyhow::Result<()> {
         latest_ui_elements: RwLock::new(Vec::new()),
         latest_ocr_items: RwLock::new(Vec::new()),
         latest_som_marks: RwLock::new(Vec::new()),
+        ptc_token: RwLock::new(String::new()),
+        ptc_step_counter: std::sync::atomic::AtomicUsize::new(0),
     });
     let mcp = Arc::new(McpBridge::new(&root_dir, tools.clone()));
     let orchestrator = Arc::new(AgentOrchestrator::new(tools.clone(), playbooks, tool_ctx));
