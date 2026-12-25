@@ -1,6 +1,7 @@
-# Runtime secrets & local configuration
+# Runtime secrets, local configuration & benchmark caches (never committed)
 config.env
 data/
+data/eval_cache/
 logs/
 
 # Python virtualenv & caches

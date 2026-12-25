@@ -720,8 +720,29 @@ impl AppLauncher for LinuxAppLauncher {
         }
         for c in candidates {
             if let Some(exe) = Self::find_executable(c) {
-                Command::new(&exe)
-                    .arg(&target)
+                let mut cmd = Command::new(&exe);
+                // Bypass Chrome's multi-profile "Who's using Chrome?" picker by passing last_used profile dir!
+                if c.contains("chrome") {
+                    if let Some(home) = std::env::var_os("HOME") {
+                        let cfg_dir = PathBuf::from(home).join(".config/google-chrome");
+                        let last_used = fs::read_to_string(cfg_dir.join("Local State"))
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                            .and_then(|v| v["profile"]["last_used"].as_str().map(str::to_string))
+                            .filter(|p| !p.is_empty() && cfg_dir.join(p).is_dir())
+                            .or_else(|| {
+                                if cfg_dir.join("Default").is_dir() {
+                                    Some("Default".to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(prof) = last_used {
+                            cmd.arg(format!("--profile-directory={prof}"));
+                        }
+                    }
+                }
+                cmd.arg(&target)
                     .envs(&env)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())

@@ -561,6 +561,14 @@ impl DesktopController for LinuxPortalController {
             g.needs_reauth = false;
             self.sync_meta(&g);
             self.touch_activity();
+            drop(g);
+            // Wait up to 1200ms for PipeWire/gst-launch-1.0 to emit Frame #1 on cold start (fast warm returns in ~120ms)
+            for _ in 0..24 {
+                if self.frame.read().map(|f| f.seq > 0).unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             info!(node = node_id, width, height, "Rust Wayland Portal active (10fps PipeWire JPEG)");
             Ok(())
         }

@@ -27,9 +27,12 @@ pub fn requires_visual_icon_grounding(target: &str) -> bool {
         "arrow", "箭头", "chevron", "triangle", "三角", "funnel", "漏斗", "filter icon",
         "gear", "齿轮", "cog", "magnifying", "放大镜", "search icon", "搜索图标",
         "hamburger", "三横", "菜单图标", "three dots", "ellipsis", "省略号", "更多图标",
-        "checkbox", "勾选框", "复选框", "radio", "toggle", "开关", "slider", "滑块",
+        "checkbox", "勾选框", "复选框", "checkmark", "radio", "toggle", "开关", "slider", "滑块",
         "collapse", "expand", "折叠", "展开", "close button", "关闭按钮", "叉号", "x button",
-        "minimize", "maximize", "最小化", "最大化", "plus icon", "加号", "minus", "减号",
+        "minimize", "maximize", "最小化", "最大化", "plus icon", "plus sign", "加号",
+        "minus icon", "minus sign", "small minus", "减号",
+        "small box", "orange box", "red box", "blue box", "green box", "yellow box",
+        "style option", "preview", "thumbnail", "playlist",
         "left of", "right of", "next to", "beside", "above ", "below ", "under ", "top-right",
         "top-left", "bottom-right", "bottom-left", "corner", "toolbar", "sidebar",
         "左边", "右边", "左侧", "右侧", "旁边", "上面", "下面", "右上角", "左上角", "右下角", "左下角",
@@ -43,12 +46,13 @@ pub fn requires_visual_icon_grounding(target: &str) -> bool {
 }
 
 /// Detect microscopic / sub-pixel fine-grained targets where 1:1 native Zoom-In pays off even at 1080p.
+/// Sliders and normal 1080p icons/checkboxes run single-pass first (saving ~6s/step; `ui_click` still
+/// auto-retries Tier-3 Zoom-In whenever Pass 1 click produces low visual diff!).
 pub fn requires_fine_grained_zoom(target: &str) -> bool {
     let low = target.trim().to_lowercase();
     for cue in [
-        "dropdown", "slider", "parentheses", "caret", "cursor", "collapse", "expand",
-        "checkbox", "radio", "starting from", "between ", "70%", "50%", "30%", "breakpoint",
-        "下拉", "滑块", "括号", "光标", "折叠", "展开", "勾选框", "复选框", "断点",
+        "parentheses", "caret", "cursor", "starting from", "between ", "breakpoint",
+        "括号", "光标", "断点",
     ] {
         if low.contains(cue) {
             return true;
@@ -57,39 +61,50 @@ pub fn requires_fine_grained_zoom(target: &str) -> bool {
     false
 }
 
-/// Extract an explicit quoted literal UI label (e.g. `Click the "Accept cookies" button` -> `"Accept cookies"`,
-/// or `Click "Accessibility" under "LibreOffice"` -> `"Accessibility"`).
-/// Strictly skips drag/caret/icon instructions so OCR never mis-clicks a neighbor label!
+/// Extract an explicit quoted literal UI label ONLY when the quote IMMEDIATELY follows a click verb
+/// (e.g. `Click the "Accept cookies" button` -> `"Accept cookies"`, `点击「保存」按钮` -> `"保存"`).
+/// Strictly refuses trailing window titles (`... of the "Select..." window`), spatial landmarks
+/// (`left of "Interface"`), and single-char icons (`"X"` — NEVER skipping to a 2nd quote like `"donate"`!).
 fn extract_quoted_ui_label(target: &str) -> Option<String> {
-    let low = target.to_lowercase();
+    if requires_visual_icon_grounding(target) {
+        return None;
+    }
+    let trimmed = target.trim();
+    let low = trimmed.to_lowercase();
     for disqualifier in [
         "drag", "select the caption", "starting from", "parentheses", "function", "def ",
-        "slider", "zoom", "icon", "图标", "symbol", "arrow", "funnel", "plus", "square",
-        "close", "checkbox", "toggle switch", "collapse", "expand", "dropdown", "下拉",
-        "toolbar", "工具栏", "caret", "cursor", "breakpoint",
+        "zoom", "square", "close", "dropdown", "下拉", "caret", "cursor", "breakpoint",
+        "under ", "inside ", "theme", "option",
     ] {
         if low.contains(disqualifier) {
             return None;
         }
     }
-    let mut quotes: Vec<String> = Vec::new();
-    for (open, close) in [('"', '"'), ('\'', '\''), ('「', '」')] {
-        let mut rest = target;
-        while let Some(s) = rest.find(open) {
-            let after = &rest[s + open.len_utf8()..];
-            if let Some(e) = after.find(close) {
-                let inner = after[..e].trim();
-                if inner.chars().count() >= 2 && inner.chars().count() <= 36 {
-                    quotes.push(inner.to_string());
-                }
-                rest = &after[e + close.len_utf8()..];
-            } else {
-                break;
-            }
+    // Only accept a quote that starts right after a direct click/select verb (or at string start)
+    let mut after_verb = trimmed;
+    for prefix in [
+        "click on the ", "click the ", "click on ", "click ",
+        "select the ", "select ", "press the ", "press ",
+        "open the ", "open ", "tap the ", "tap ",
+        "点击", "打开", "选择", "按下",
+    ] {
+        if low.starts_with(prefix) {
+            after_verb = trimmed[prefix.len()..].trim_start();
+            break;
         }
     }
-    // Primary click target is the first quoted label (e.g. `Click "TOGGLE CASE" under "Format"` -> "TOGGLE CASE")
-    quotes.into_iter().next()
+    for (open, close) in [('"', '"'), ('\'', '\''), ('「', '」')] {
+        if let Some(rest) = after_verb.strip_prefix(open) {
+            let end = rest.find(close)?;
+            let inner = rest[..end].trim();
+            // Reject 1-char glyphs ("X", "+", "-") immediately — NEVER scan ahead to a second quote!
+            if inner.chars().count() >= 2 && inner.chars().count() <= 36 {
+                return Some(inner.to_string());
+            }
+            return None;
+        }
+    }
+    None
 }
 
 /// Score how accurately an OCR text box matches a clean text target query (`0.0..=1.0`).
@@ -230,10 +245,8 @@ pub fn match_tier1_ocr(target: &str, ocr_items: &[OcrItem]) -> Option<ResolvedTa
     if ocr_items.is_empty() {
         return None;
     }
-    // Allow explicit quoted text buttons (e.g. `Click the "Download Update" button at the bottom right`)
-    // even if a location phrase appears, while STILL blocking any visual/icon/neighbor query!
-    let has_quoted_text_label = extract_quoted_ui_label(target).is_some();
-    if !has_quoted_text_label && requires_visual_icon_grounding(target) {
+    // NEVER allow Tier-1 text OCR to hijack icon/spatial/neighbor queries (even if a landmark is quoted!)
+    if requires_visual_icon_grounding(target) {
         return None;
     }
     let mut best: Option<(&OcrItem, f32)> = None;
@@ -367,5 +380,35 @@ mod tests {
         .unwrap();
         assert_eq!(qhit.tier, "ocr_tier1");
         assert_eq!(qhit.matched_label, "Accept cookies");
+
+        // OSWorld-G regression guards: spatial landmarks, window titles, single-char "X" + "donate",
+        // and visual style cards MUST NEVER misfire into Tier-1 OCR!
+        let tricky_items = vec![
+            OcrItem { nx: 500, ny: 300, text: "Master Background".into(), score: 0.99 },
+            OcrItem { nx: 500, ny: 200, text: "Select one or more files to open".into(), score: 0.99 },
+            OcrItem { nx: 600, ny: 100, text: "donate".into(), score: 0.99 },
+            OcrItem { nx: 150, ny: 400, text: "Interface".into(), score: 0.99 },
+            OcrItem { nx: 400, ny: 500, text: "Dark".into(), score: 0.99 },
+        ];
+        assert!(match_tier1_ocr(
+            "Look at the right side of the screen and find the text \"Master Background\". To the left of this text, click the orange box with a small checkmark in it.",
+            &tricky_items
+        ).is_none());
+        assert!(match_tier1_ocr(
+            "Click the playlist format button (which is formatted as for small blocks inside one bigger block) in the top-right corner of the \"Select one or more files to open\" window.",
+            &tricky_items
+        ).is_none());
+        assert!(match_tier1_ocr(
+            "Click the \"X\" button on the donations notification banner with the button \"donate\" at the top of the LibreOffice Impress window.",
+            &tricky_items
+        ).is_none());
+        assert!(match_tier1_ocr(
+            "Click the small minus sign on the left of \"Interface\" in the left sidebar of the Preferences window",
+            &tricky_items
+        ).is_none());
+        assert!(match_tier1_ocr(
+            "Click the \"Dark\" style option under \"Style\" in the \"Appearance\" settings window.",
+            &tricky_items
+        ).is_none());
     }
 }

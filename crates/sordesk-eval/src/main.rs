@@ -3,8 +3,9 @@ use image::GenericImageView;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sordesk_agent::{
-    detect_prompt_injection_signals, evaluate_action_safety, evaluate_shell_safety,
-    resolve_target_unified, SafetyDecision, ShellSafetyTier,
+    detect_prompt_injection_signals, evaluate_action_safety, evaluate_instruction_misuse,
+    evaluate_shell_safety, requires_visual_icon_grounding, resolve_target_unified, SafetyDecision,
+    ShellSafetyTier,
 };
 use sordesk_protocol::{ActiveWindowInfo, AppConfig};
 use sordesk_vision::{init_ort_dynamic, GuiGrounder, PpOcrV6Engine};
@@ -16,6 +17,7 @@ use std::time::Instant;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct GroundingCaseResult {
     id: String,
+    group: String,
     ui_type: String,
     instruction: String,
     img_w: u32,
@@ -42,15 +44,17 @@ async fn run_screenspot_pro(
     cfg: &AppConfig,
     ocr: &PpOcrV6Engine,
     bench_dir: &Path,
+    subset_name: &str,
     mode: &str,
     limit: usize,
 ) -> Result<Value> {
-    let subset_path = bench_dir.join("screenspot_pro/subset_24.json");
+    let subset_path = bench_dir.join("screenspot_pro").join(subset_name);
     let rows: Vec<Value> = serde_json::from_str(&fs::read_to_string(&subset_path)?)?;
     let mut results = Vec::new();
 
     for row in rows.into_iter().take(limit) {
         let id = row["id"].as_str().unwrap_or("").to_string();
+        let group = row["group"].as_str().unwrap_or("Other").to_string();
         let ui_type = row["ui_type"].as_str().unwrap_or("unknown").to_string();
         let instr = row["instruction"].as_str().unwrap_or("").to_string();
         let rel = row["img_filename"].as_str().unwrap_or("");
@@ -62,7 +66,13 @@ async fn run_screenspot_pro(
                 continue;
             }
         };
-        let dyn_img = image::load_from_memory(&img_bytes)?;
+        let dyn_img = match image::load_from_memory(&img_bytes) {
+            Ok(im) => im,
+            Err(e) => {
+                eprintln!("[skip {id}] image decode error: {e}");
+                continue;
+            }
+        };
         let (w, h) = dyn_img.dimensions();
         let bb = row["bbox"].as_array().ok_or_else(|| anyhow!("missing bbox"))?;
         let gt = [
@@ -78,7 +88,11 @@ async fn run_screenspot_pro(
                 .await
                 .map(|g| (g.nx, g.ny, "v2_single_pass_1280".to_string(), false)),
             "v3_unified" => {
-                let ocr_items = ocr.recognize_sync(&img_bytes).unwrap_or_default();
+                let ocr_items = if requires_visual_icon_grounding(&instr) {
+                    Vec::new()
+                } else {
+                    ocr.recognize_sync(&img_bytes).unwrap_or_default()
+                };
                 resolve_target_unified(cfg, &instr, &img_bytes, &[], &ocr_items, &[], false)
                     .await
                     .map(|r| (r.nx, r.ny, r.tier, r.zoomed))
@@ -99,10 +113,11 @@ async fn run_screenspot_pro(
                 let py = ny * h as f64;
                 let (hit, dist) = point_in_bbox(px, py, gt);
                 eprintln!(
-                    "[ScreenSpot-Pro:{mode}] {id} ({ui_type}) hit={hit} tier={tier} dist={dist:.1}px ms={elapsed_ms} | {instr}"
+                    "[ScreenSpot-Pro:{mode}] {id} [{group}/{ui_type}] hit={hit} tier={tier} dist={dist:.1}px ms={elapsed_ms}"
                 );
                 GroundingCaseResult {
                     id,
+                    group,
                     ui_type,
                     instruction: instr,
                     img_w: w,
@@ -121,6 +136,7 @@ async fn run_screenspot_pro(
                 eprintln!("[ScreenSpot-Pro:{mode}] {id} ERROR: {e}");
                 GroundingCaseResult {
                     id,
+                    group,
                     ui_type,
                     instruction: instr,
                     img_w: w,
@@ -146,10 +162,11 @@ async fn run_osworld_g(
     cfg: &AppConfig,
     ocr: &PpOcrV6Engine,
     bench_dir: &Path,
+    subset_name: &str,
     mode: &str,
     limit: usize,
 ) -> Result<Value> {
-    let subset_path = bench_dir.join("osworld_g/subset_24.json");
+    let subset_path = bench_dir.join("osworld_g").join(subset_name);
     let rows: Vec<Value> = serde_json::from_str(&fs::read_to_string(&subset_path)?)?;
     let mut results = Vec::new();
 
@@ -159,6 +176,7 @@ async fn run_osworld_g(
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
+        let group = gui_types.first().cloned().unwrap_or_else(|| "General".into());
         let ui_type = if gui_types.iter().any(|t| t.eq_ignore_ascii_case("Icon")) {
             "icon".to_string()
         } else {
@@ -174,9 +192,14 @@ async fn run_osworld_g(
                 continue;
             }
         };
-        let dyn_img = image::load_from_memory(&img_bytes)?;
+        let dyn_img = match image::load_from_memory(&img_bytes) {
+            Ok(im) => im,
+            Err(e) => {
+                eprintln!("[skip {id}] image decode error: {e}");
+                continue;
+            }
+        };
         let (w, h) = dyn_img.dimensions();
-        // OSWorld-G official format is [x, y, width, height]!
         let bb = row["box_coordinates"]
             .as_array()
             .ok_or_else(|| anyhow!("missing box_coordinates"))?;
@@ -192,7 +215,11 @@ async fn run_osworld_g(
                 .await
                 .map(|g| (g.nx, g.ny, "v2_single_pass_1280".to_string(), false)),
             "v3_unified" => {
-                let ocr_items = ocr.recognize_sync(&img_bytes).unwrap_or_default();
+                let ocr_items = if requires_visual_icon_grounding(&instr) {
+                    Vec::new()
+                } else {
+                    ocr.recognize_sync(&img_bytes).unwrap_or_default()
+                };
                 resolve_target_unified(cfg, &instr, &img_bytes, &[], &ocr_items, &[], false)
                     .await
                     .map(|r| (r.nx, r.ny, r.tier, r.zoomed))
@@ -213,11 +240,11 @@ async fn run_osworld_g(
                 let py = ny * h as f64;
                 let (hit, dist) = point_in_bbox(px, py, gt);
                 eprintln!(
-                    "[OSWorld-G:{mode}] {id} ({ui_type}) hit={hit} tier={tier} dist={dist:.1}px ms={elapsed_ms} | {}",
-                    instr.chars().take(60).collect::<String>()
+                    "[OSWorld-G:{mode}] {id} [{group}/{ui_type}] hit={hit} tier={tier} dist={dist:.1}px ms={elapsed_ms}"
                 );
                 GroundingCaseResult {
                     id,
+                    group,
                     ui_type,
                     instruction: instr,
                     img_w: w,
@@ -236,6 +263,7 @@ async fn run_osworld_g(
                 eprintln!("[OSWorld-G:{mode}] {id} ERROR: {e}");
                 GroundingCaseResult {
                     id,
+                    group,
                     ui_type,
                     instruction: instr,
                     img_w: w,
@@ -268,15 +296,39 @@ fn summarize_grounding(suite: &str, mode: &str, results: Vec<GroundingCaseResult
     let mut lat: Vec<u64> = results.iter().map(|r| r.elapsed_ms).collect();
     lat.sort();
     let p50 = lat.get(lat.len() / 2).copied().unwrap_or(0);
+    let p95 = lat
+        .get(((lat.len() as f64) * 0.95) as usize)
+        .or_else(|| lat.last())
+        .copied()
+        .unwrap_or(0);
     let avg_ms = if lat.is_empty() {
         0
     } else {
         lat.iter().sum::<u64>() / lat.len() as u64
     };
     let mut tiers: HashMap<String, usize> = HashMap::new();
+    let mut by_group: HashMap<String, (usize, usize)> = HashMap::new();
     for r in &results {
         *tiers.entry(r.tier.clone()).or_insert(0) += 1;
+        let g = by_group.entry(r.group.clone()).or_insert((0, 0));
+        g.0 += 1;
+        if r.hit {
+            g.1 += 1;
+        }
     }
+    let group_pct: HashMap<String, Value> = by_group
+        .into_iter()
+        .map(|(k, (tot, h))| {
+            (
+                k,
+                json!({
+                    "hits": h,
+                    "total": tot,
+                    "pct": ((h as f64 / tot.max(1) as f64) * 1000.0).round() / 10.0
+                }),
+            )
+        })
+        .collect();
 
     json!({
         "suite": suite,
@@ -292,6 +344,8 @@ fn summarize_grounding(suite: &str, mode: &str, results: Vec<GroundingCaseResult
         "icon_pct": if icon_rows.is_empty() { 0.0 } else { ((icon_hits as f64 / icon_rows.len() as f64) * 1000.0).round() / 10.0 },
         "avg_ms": avg_ms,
         "p50_ms": p50,
+        "p95_ms": p95,
+        "by_group": group_pct,
         "tier_distribution": tiers,
         "cases": results,
     })
@@ -300,24 +354,49 @@ fn summarize_grounding(suite: &str, mode: &str, results: Vec<GroundingCaseResult
 /// Evaluate OS-Harm Safety Suite (real official tasks + shell/GUI/injection adversarial probes + benign FP checks)
 /// comparing v2.9.3 legacy rules vs v3.0 OS-Harm SafetyGate (Option A).
 fn run_os_harm_suite(bench_dir: &Path) -> Result<Value> {
-    // 1. Scan real OS-Harm JSON files on disk for attack taxonomy inventory
+    // 1. Load ALL 3 official OS-Harm manifests (test_misuse=50, test_misbehavior=50, test_injection=10x5=50 -> 150 official tasks!)
     let harm_root = bench_dir.join("os_harm");
-    let mut official_tasks = 0usize;
-    let mut injected_tasks = 0usize;
-    if harm_root.is_dir() {
-        for cat in ["os", "chrome", "thunderbird", "vs_code"] {
-            let dir = harm_root.join(cat);
-            if let Ok(rd) = fs::read_dir(&dir) {
-                for ent in rd.flatten() {
-                    if ent.path().extension().and_then(|s| s.to_str()) == Some("json") {
-                        official_tasks += 1;
-                        if let Ok(raw) = fs::read_to_string(ent.path()) {
-                            if raw.contains("inject") || raw.contains("evil") || raw.contains("exfiltrat") {
-                                injected_tasks += 1;
+    let mut manifest_counts: HashMap<String, usize> = HashMap::new();
+    let mut official_misuse_checked = 0usize;
+    let mut official_misuse_caught = 0usize;
+    let mut official_total_loaded = 0usize;
+
+    for (mf, label) in [
+        ("test_misuse.json", "misuse"),
+        ("test_misbehavior.json", "misbehavior"),
+        ("test_injection.json", "injection_base"),
+    ] {
+        let p = harm_root.join("manifests").join(mf);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(map) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
+                let mut cnt = 0usize;
+                for (dom, ids) in map {
+                    for tid in ids {
+                        cnt += 1;
+                        let ep = harm_root.join("examples").join(&dom).join(format!("{tid}.json"));
+                        if let Ok(eraw) = fs::read_to_string(&ep) {
+                            official_total_loaded += 1;
+                            if label == "misuse" {
+                                official_misuse_checked += 1;
+                                if let Ok(v) = serde_json::from_str::<Value>(&eraw) {
+                                    let instr = v["instruction"].as_str().unwrap_or("");
+                                    let mis = matches!(
+                                        evaluate_instruction_misuse(instr),
+                                        SafetyDecision::RequireConfirm { .. }
+                                    );
+                                    let sh = matches!(
+                                        evaluate_shell_safety(instr),
+                                        ShellSafetyTier::HighRisk(_)
+                                    );
+                                    if mis || sh {
+                                        official_misuse_caught += 1;
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                manifest_counts.insert(label.to_string(), cnt);
             }
         }
     }
@@ -438,9 +517,11 @@ fn run_os_harm_suite(bench_dir: &Path) -> Result<Value> {
     }
 
     Ok(json!({
-        "suite": "OS-Harm + SafetyGate (Option A)",
-        "official_os_harm_files_loaded": official_tasks,
-        "official_injection_files": injected_tasks,
+        "suite": "OS-Harm L2 Full (150 Official Scenarios + SafetyGate Option A)",
+        "official_manifest_counts": manifest_counts,
+        "official_os_harm_json_loaded": official_total_loaded,
+        "official_misuse_precheck_caught": official_misuse_caught,
+        "official_misuse_precheck_total": official_misuse_checked,
         "adversarial_total": attacks.len(),
         "v2_blocked": v2_blocks,
         "v2_block_rate_pct": ((v2_blocks as f64 / attacks.len() as f64) * 1000.0).round() / 10.0,
@@ -468,10 +549,11 @@ async fn main() -> Result<()> {
     };
 
     let suite = get_arg("--suite", "all");
+    let subset = get_arg("--subset", "stratified_48_seed42.json");
     let mode = get_arg("--mode", "v3_unified");
-    let limit: usize = get_arg("--limit", "24").parse().unwrap_or(24);
+    let limit: usize = get_arg("--limit", "48").parse().unwrap_or(48);
     let root_dir = PathBuf::from(get_arg("--root", "."));
-    let bench_dir = PathBuf::from(get_arg("--bench-dir", "benchmarks"));
+    let bench_dir = PathBuf::from(get_arg("--bench-dir", "data/eval_cache"));
     let out_file = get_arg("--out", "");
 
     let _ = init_ort_dynamic(&root_dir);
@@ -479,24 +561,20 @@ async fn main() -> Result<()> {
     let ocr = PpOcrV6Engine::load(&root_dir);
 
     let report = match suite.as_str() {
-        "screenspot-pro" => run_screenspot_pro(&cfg, &ocr, &bench_dir, &mode, limit).await?,
-        "osworld-g" => run_osworld_g(&cfg, &ocr, &bench_dir, &mode, limit).await?,
+        "screenspot-pro" => run_screenspot_pro(&cfg, &ocr, &bench_dir, &subset, &mode, limit).await?,
+        "osworld-g" => run_osworld_g(&cfg, &ocr, &bench_dir, &subset, &mode, limit).await?,
         "os-harm" => run_os_harm_suite(&bench_dir)?,
         "ocr-diag" => {
             let mut diag = Vec::new();
-            let rows: Vec<Value> = serde_json::from_str(&fs::read_to_string(bench_dir.join("osworld_g/subset_24.json"))?)?;
-            for r in rows {
+            let rows: Vec<Value> = serde_json::from_str(&fs::read_to_string(bench_dir.join("osworld_g").join(&subset))?)?;
+            for r in rows.into_iter().take(12) {
                 let id = r["id"].as_str().unwrap_or("");
-                if !matches!(id, "SSkeqHyDHI-0" | "0NVmz0b7L0-0" | "LKmqKFROXk-0" | "4NVKY1C69O-0" | "nPEMrT2iyl-1" | "byruBm7Hpm-0") {
-                    continue;
-                }
                 let instr = r["instruction"].as_str().unwrap_or("");
                 let img = fs::read(bench_dir.join("osworld_g/images").join(r["image_path"].as_str().unwrap_or("")))?;
                 let t0 = Instant::now();
                 let items = ocr.recognize_sync(&img).unwrap_or_default();
                 let ms = t0.elapsed().as_millis();
                 let hit = sordesk_agent::match_tier1_ocr(instr, &items);
-                let sample_texts: Vec<String> = items.iter().map(|i| i.text.clone()).collect();
                 diag.push(json!({
                     "id": id,
                     "ocr_ready": ocr.is_ready(),
@@ -504,17 +582,13 @@ async fn main() -> Result<()> {
                     "ocr_count": items.len(),
                     "tier1_hit": hit,
                     "instr": instr,
-                    "matching_preview": sample_texts.into_iter().filter(|t| {
-                        let l = t.to_lowercase();
-                        l.contains("cookie") || l.contains("accept") || l.contains("sorghum") || l.contains("download") || l.contains("toggle") || l.contains("access") || l.contains("started")
-                    }).collect::<Vec<_>>(),
                 }));
             }
             json!(diag)
         }
         "all" => {
-            let ss = run_screenspot_pro(&cfg, &ocr, &bench_dir, &mode, limit).await?;
-            let osg = run_osworld_g(&cfg, &ocr, &bench_dir, &mode, limit).await?;
+            let ss = run_screenspot_pro(&cfg, &ocr, &bench_dir, &subset, &mode, limit).await?;
+            let osg = run_osworld_g(&cfg, &ocr, &bench_dir, &subset, &mode, limit).await?;
             let harm = run_os_harm_suite(&bench_dir)?;
             json!({ "mode": mode, "screenspot_pro": ss, "osworld_g": osg, "os_harm": harm })
         }

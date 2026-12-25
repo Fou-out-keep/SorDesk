@@ -26,8 +26,8 @@ pub use playbooks::PlaybookRegistry;
 pub use policy::{select_policy, AgentPolicy, HybridAciPolicy, NativeGuiPolicy, PlannedTurn};
 pub use reflector::{StagnationReflector, StepTelemetry};
 pub use safety::{
-    detect_prompt_injection_signals, evaluate_action_safety, evaluate_shell_safety,
-    wrap_untrusted_screen_data, SafetyDecision, ShellSafetyTier,
+    detect_prompt_injection_signals, evaluate_action_safety, evaluate_instruction_misuse,
+    evaluate_shell_safety, wrap_untrusted_screen_data, SafetyDecision, ShellSafetyTier,
 };
 pub use tools::{Tool, ToolContext, ToolRegistry};
 pub use workspace::WorkspaceIndex;

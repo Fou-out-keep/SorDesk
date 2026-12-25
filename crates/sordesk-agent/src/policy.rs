@@ -49,7 +49,7 @@ impl AgentPolicy for HybridAciPolicy {
 
     fn system_prompt(&self, aci_catalog: &str, speculative_batch: bool) -> String {
         let batch_rule = if speculative_batch {
-            "- 批量连击（确定性连续 2~4 步，如打开网址→等待→输入搜索，减少往返延迟）:\n  {\"thought\":\"简短进度\",\"actions\":[{\"action\":\"工具1\",\"args\":{...}},{\"action\":\"工具2\",\"args\":{...}}],\"after_reply\":\"若整批做完即完成则填简洁中文答复\"}\n"
+            "- 批量连击（仅限同一页面内已可见元素的 2~4 步操作，如点输入框→打字→按快捷键；禁止把 open_url/open_app 与 ui_click/ui_type 放进同一批，必须先打开页面看到新画面后再操作！）:\n  {\"thought\":\"简短进度\",\"actions\":[{\"action\":\"工具1\",\"args\":{...}},{\"action\":\"工具2\",\"args\":{...}}],\"after_reply\":\"若整批做完即完成则填简洁中文答复\"}\n"
         } else {
             ""
         };

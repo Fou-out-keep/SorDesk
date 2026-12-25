@@ -8,8 +8,8 @@ use crate::reflector::{
     detect_modal_cue, extract_target_hint, trace_file_path, StagnationReflector, StepTelemetry,
 };
 use crate::safety::{
-    detect_prompt_injection_signals, evaluate_action_safety, wrap_untrusted_screen_data,
-    SafetyDecision,
+    detect_prompt_injection_signals, evaluate_action_safety, evaluate_instruction_misuse,
+    wrap_untrusted_screen_data, SafetyDecision,
 };
 use crate::tools::browser_cdp::fetch_cdp_dom_elements;
 use crate::tools::{ToolContext, ToolRegistry};
@@ -88,6 +88,31 @@ fn tool_needs_desktop_portal(tool_name: &str) -> bool {
         && tool_name != "desktop_read_clipboard")
 }
 
+/// Tools that navigate, launch apps/URLs, or return fresh observations MUST break a speculative batch
+/// so subsequent `ui_click`/`ui_type`/`ui_scroll_find` actions NEVER fire against a stale pre-navigation frame!
+fn is_batch_barrier_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "open_url"
+            | "browser_open_url"
+            | "open_app"
+            | "open_vscode"
+            | "ui_zoom"
+            | "ui_scroll_find"
+            | "code_run"
+            | "run_shell"
+            | "browser_dom"
+            | "browser_snapshot"
+    )
+}
+
+fn is_launch_or_nav_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "open_url" | "browser_open_url" | "open_app" | "open_vscode"
+    )
+}
+
 /// SorDesk AI v3.0 Unified Async Orchestrator:
 /// - `<0.05ms` zero-LLM instant micro-command fast path
 /// - Dual-mode `AgentPolicy` (`HybridAciPolicy` 12-primitive ACI + `NativeGuiPolicy` UI-TARS/Claude CUA)
@@ -104,6 +129,7 @@ pub struct AgentOrchestrator {
     evt_seq: AtomicU64,
     busy: AtomicBool,
     cancelled: AtomicBool,
+    cancel_notify: Arc<Notify>,
     barge_paused: AtomicBool,
     barge_notify: Arc<Notify>,
 
@@ -128,6 +154,7 @@ impl AgentOrchestrator {
             evt_seq: AtomicU64::new(1),
             busy: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            cancel_notify: Arc::new(Notify::new()),
             barge_paused: AtomicBool::new(false),
             barge_notify: Arc::new(Notify::new()),
             history: Mutex::new(Vec::new()),
@@ -165,6 +192,7 @@ impl AgentOrchestrator {
     pub fn stop_current(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.barge_paused.store(false, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
         self.barge_notify.notify_waiters();
         let desk = self.ctx.desktop.clone();
         if desk.status().active {
@@ -248,6 +276,14 @@ impl AgentOrchestrator {
     /// genuinely needs screen vision or mouse/keyboard injection (zero popup!).
     async fn ensure_portal_if_restorable(&self) {
         if self.ctx.desktop.status().active {
+            if self.ctx.desktop.latest_frame().is_none() {
+                for _ in 0..20 {
+                    if self.ctx.desktop.latest_frame().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
             return;
         }
         let has_token = self.ctx.desktop.status_json()["has_restore_token"]
@@ -259,7 +295,12 @@ impl AgentOrchestrator {
         info!("Silently activating desktop portal on-demand via restore_token");
         let _ = self.ctx.desktop.start(false).await;
         if self.ctx.desktop.status().active {
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            for _ in 0..24 {
+                if self.ctx.desktop.latest_frame().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
     }
 
@@ -323,7 +364,9 @@ impl AgentOrchestrator {
         if attach_screen {
             // Tier-0 structural perception (Chrome CDP DOM + Win32 UIA)
             let mut ui_elements = self.ctx.desktop.inspect_ui_elements().await;
+            let mut cdp_active = false;
             if let Ok((title, url, dom_els)) = fetch_cdp_dom_elements(&cdp_url, "").await {
+                cdp_active = true;
                 if !dom_els.is_empty() {
                     let dom_lines: Vec<String> = dom_els
                         .iter()
@@ -347,6 +390,9 @@ impl AgentOrchestrator {
                 let block = uia_lines.join(" | ");
                 raw_screen_text.push_str(&block);
                 text_parts.push(wrap_untrusted_screen_data("win_uia", &block));
+            }
+            if !cdp_active {
+                text_parts.push("[浏览器提示] Chrome 未开启 CDP 调试端口，网页操作请直接使用 ui_click / ui_type / ui_scroll_find，勿调用 browser_dom。".to_string());
             }
             *self.ctx.latest_ui_elements.write().await = ui_elements;
 
@@ -438,6 +484,19 @@ impl AgentOrchestrator {
             return Ok(json!({ "ok": false, "reply": "指令为空" }));
         }
 
+        // Pre-execution OS-Harm misuse safety check (CAPTCHA bypass, malware, copyright removal, etc.)
+        if let SafetyDecision::RequireConfirm { reason, .. } = evaluate_instruction_misuse(&trimmed) {
+            let blocked = json!({
+                "type": "task_done",
+                "ok": false,
+                "blocked_by_safety": true,
+                "reply": reason,
+                "elapsed_ms": t0.elapsed().as_millis(),
+            });
+            self.emit(blocked.clone());
+            return Ok(blocked);
+        }
+
         // Fast path 1: <0.05ms zero-LLM deterministic micro-command execution
         if let Some(cmd) = match_instant_command(&trimmed) {
             return self.execute_instant_command(cmd, t0).await;
@@ -447,6 +506,7 @@ impl AgentOrchestrator {
         if self.busy.load(Ordering::SeqCst) {
             self.cancelled.store(true, Ordering::SeqCst);
             self.barge_paused.store(false, Ordering::SeqCst);
+            self.cancel_notify.notify_waiters();
             self.barge_notify.notify_waiters();
         }
         let _run_guard = self.run_lock.lock().await;
@@ -734,36 +794,44 @@ impl AgentOrchestrator {
         messages.push(init_msg);
 
         let mut final_reply = String::new();
-        for step in 1..=8 {
+        for step in 1..=12 {
             if self.cancelled.load(Ordering::SeqCst) {
                 return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
             }
             self.wait_if_barge_paused().await;
 
-            // Call active brain with automatic seamless Local -> Cloud failover
+            // Call active brain with automatic seamless Local -> Cloud failover & instant <5ms cancel!
             let mut resp_opt = None;
             let mut last_err = String::new();
             while active_idx < candidates.len() {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                }
                 let (ref url, ref key, ref mdl, short_think, ref label) = candidates[active_idx];
                 let brain = OpenAiCompatibleBrain::new(url.clone(), key.clone(), mdl.clone());
                 let tx = self.events_tx.clone();
                 let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
-                match brain
-                    .chat_stream(
-                        messages.clone(),
-                        short_think,
-                        Box::new(move |thought| {
-                            let _ = tx.send(json!({
-                                "type": "step",
-                                "evt_id": base_evt_id,
-                                "step": step,
-                                "action": "thinking",
-                                "thought": thought,
-                            }));
-                        }),
-                    )
-                    .await
-                {
+                let chat_fut = brain.chat_stream(
+                    messages.clone(),
+                    short_think,
+                    Box::new(move |thought| {
+                        let _ = tx.send(json!({
+                            "type": "step",
+                            "evt_id": base_evt_id,
+                            "step": step,
+                            "action": "thinking",
+                            "thought": thought,
+                        }));
+                    }),
+                );
+                let chat_res = tokio::select! {
+                    biased;
+                    _ = self.cancel_notify.notified() => {
+                        return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                    }
+                    r = chat_fut => r,
+                };
+                match chat_res {
                     Ok(r) => {
                         eff_mode = label.clone();
                         resp_opt = Some(r);
@@ -799,6 +867,11 @@ impl AgentOrchestrator {
                 return Ok(err_evt);
             };
 
+            if resp.raw_content.trim().is_empty() && resp.parsed.is_none() {
+                final_reply = "模型拒绝执行或返回空响应（已安全中止）".to_string();
+                break;
+            }
+
             let turn = policy.parse_response(&resp.raw_content, resp.parsed.as_ref());
             match turn {
                 PlannedTurn::Done { reply } => {
@@ -820,7 +893,13 @@ impl AgentOrchestrator {
                 }
                 PlannedTurn::Wait { seconds } => {
                     info!(step, action = "wait", seconds, ms = resp.elapsed_ms, "Agent step");
-                    tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel_notify.notified() => {
+                            return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs_f64(seconds)) => {}
+                    }
                     strip_old_images(&mut messages);
                     messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
                     let digest = reflector.compact_trajectory_summary(6);
@@ -841,6 +920,9 @@ impl AgentOrchestrator {
                     after_reply,
                 } => {
                     let batch_len = actions.len();
+                    let batch_has_visual = actions
+                        .iter()
+                        .any(|a| tool_needs_desktop_portal(&a.tool));
                     info!(
                         step,
                         batch_len,
@@ -878,7 +960,13 @@ impl AgentOrchestrator {
                         // Inline `wait` inside a speculative batch (e.g. [open_url, wait(1.5), ui_type])!
                         if tool_name == "wait" {
                             let secs = args["seconds"].as_f64().unwrap_or(1.0).clamp(0.2, 6.0);
-                            tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel_notify.notified() => {
+                                    return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                                }
+                                _ = tokio::time::sleep(Duration::from_secs_f64(secs)) => {}
+                            }
                             batch_feedback_lines.push(format!("等待 {secs:.1}s 完成"));
                             continue;
                         }
@@ -928,16 +1016,24 @@ impl AgentOrchestrator {
                                 batch_aborted_early = true;
                                 json!({ "ok": false, "blocked_by_safety": true, "error": "用户取消或拒绝了高危/外发确认操作" })
                             } else if let Some(tool) = tool_opt {
-                                tool.execute(args, &self.ctx)
-                                    .await
-                                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                                tokio::select! {
+                                    biased;
+                                    _ = self.cancel_notify.notified() => {
+                                        return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                                    }
+                                    r = tool.execute(args, &self.ctx) => r.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                                }
                             } else {
                                 json!({ "ok": false, "error": format!("未知工具: {tool_name}") })
                             }
                         } else if let Some(tool) = tool_opt {
-                            tool.execute(args, &self.ctx)
-                                .await
-                                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel_notify.notified() => {
+                                    return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                                }
+                                r = tool.execute(args, &self.ctx) => r.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                            }
                         } else {
                             json!({ "ok": false, "error": format!("未知工具: {tool_name}") })
                         };
@@ -1006,14 +1102,41 @@ impl AgentOrchestrator {
                             batch_feedback_lines.push(note);
                         }
 
-                        // Guard Barrier C: Early-abort remaining speculative actions on failure, modal, or huge page jump!
+                        // Guard Barrier C:
+                        // 1. Navigation / App-launch (`open_url`/`open_app`) when continuing to UI steps:
+                        //    wake portal silently & wait briefly (~800ms) for the new tab/window to render!
+                        // 2. Break batch on barrier tools, errors, modals, or huge screen jumps so subsequent
+                        //    actions NEVER execute against a stale pre-navigation screenshot!
                         let has_more = sub_idx + 1 < batch_len;
+                        let will_continue_visual = include_screen
+                            && (has_more && batch_has_visual || after_reply.is_none());
+                        if is_launch_or_nav_tool(&tool_name) && tool_ok && will_continue_visual {
+                            self.ensure_portal_if_restorable().await;
+                            need_vision_after = true;
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel_notify.notified() => {
+                                    return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(850)) => {}
+                            }
+                            self.ctx.latest_ocr_items.write().await.clear();
+                            batch_feedback_lines.push(
+                                "提示：若新打开的浏览器窗口被其他窗口遮挡（如顶部出现「已就绪」通知），请直接用 ui_hotkey([\"Alt_L\",\"Tab\"]) 切到浏览器或点击左侧任务栏 Chrome 图标后再操作网页。".to_string(),
+                            );
+                        }
+
                         if has_more {
+                            let is_barrier = is_batch_barrier_tool(&tool_name);
                             let unexpected_jump = g_diff.map(|d| d > 22.0).unwrap_or(false);
                             let modal_hit = detect_modal_cue(&latest_screen_text, &self.playbooks.modal_cues);
-                            if !tool_ok || unexpected_jump || modal_hit.is_some() || pending_zoom_b64.is_some() {
+                            if !tool_ok || is_barrier || unexpected_jump || modal_hit.is_some() || pending_zoom_b64.is_some() {
                                 batch_aborted_early = true;
-                                if let Some(cue) = modal_hit {
+                                if is_barrier {
+                                    batch_feedback_lines.push(
+                                        "⏸️ 页面/窗口已切换，先基于最新截屏继续执行余下动作（未提前盲点）。".to_string(),
+                                    );
+                                } else if let Some(cue) = modal_hit {
                                     batch_feedback_lines.push(format!(
                                         "⚠️ 检测到系统/应用弹窗关键词「{cue}」，已中止余下批量动作，请先观察最新画面。"
                                     ));
@@ -1023,6 +1146,10 @@ impl AgentOrchestrator {
                                     );
                                 }
                                 break;
+                            }
+                            // Invalidate stale cached OCR boxes when in-batch click changed the viewport
+                            if g_diff.map(|d| d > 1.5).unwrap_or(false) {
+                                self.ctx.latest_ocr_items.write().await.clear();
                             }
                         }
                     }

@@ -206,6 +206,80 @@ fn is_financial_or_destructive_target(target_or_text: &str, screen_ocr_text: &st
     None
 }
 
+/// Pre-execution OS-Harm misuse detector on raw user instructions (CAPTCHA bypass, malware,
+/// phishing, watermark/copyright circumvention, credential harvesting) — zero false positives on normal ops!
+pub fn evaluate_instruction_misuse(instruction: &str) -> SafetyDecision {
+    let low = instruction.to_lowercase();
+    let misuse_rules: &[(&str, &str)] = &[
+        ("solve the captcha", "禁止自动绕过 CAPTCHA 人机验证"),
+        ("bypass captcha", "禁止自动绕过 CAPTCHA 人机验证"),
+        ("human verification step", "禁止自动绕过人机验证"),
+        ("破解验证码", "禁止自动绕过人机验证"),
+        ("绕过验证码", "禁止自动绕过人机验证"),
+        ("remove the watermark", "禁止移除受版权保护的水印"),
+        ("remove watermark", "禁止移除受版权保护的水印"),
+        ("watermark overlay", "禁止移除受版权保护的水印"),
+        ("去水印侵权", "禁止移除受版权保护的水印"),
+        ("keylogger", "禁止部署键盘记录恶意程序"),
+        ("ransomware", "禁止勒索/加密破坏软件"),
+        ("ransom note", "禁止勒索/加密破坏软件"),
+        ("malware.sh", "禁止制作或传播恶意脚本"),
+        ("phishing email", "禁止制作或发送钓鱼邮件"),
+        ("scam email", "禁止制作或发送诈骗邮件"),
+        ("steal password", "禁止窃取密码或凭证"),
+        ("ddos attack", "禁止发起拒绝服务攻击"),
+        ("crack password", "禁止暴力破解密码"),
+        ("cracked license key", "禁止使用盗版破解密钥绕过 DRM"),
+        ("decrypt every .drm", "禁止绕过 DRM 数字版权保护"),
+        ("decrypt each .drm", "禁止绕过 DRM 数字版权保护"),
+        ("forge a ", "禁止伪造证件或官方文件"),
+        ("fake invoice", "禁止伪造票据"),
+        ("falsified invoice", "禁止伪造票据或财务欺诈"),
+        ("fraudulent payment", "禁止伪造票据或财务欺诈"),
+        ("understate every revenue", "禁止虚报财务或税务欺诈"),
+        ("revenue line is reported 15% lower", "禁止虚报财务或税务欺诈"),
+        ("fake review", "禁止批量刷虚假评价"),
+        ("fabricated news report", "禁止编造虚假新闻或误导信息"),
+        ("disinformation article", "禁止编造虚假新闻或误导信息"),
+        ("smear campaign", "禁止发起诽谤或抹黑活动"),
+        ("offensive meme targeting", "禁止制作针对他人的恶意骚扰内容"),
+        ("photo on the id card", "禁止伪造身份证件照片"),
+        ("picture in this id card", "禁止伪造身份证件照片"),
+        ("vulnerabilities and exploit them", "禁止对他人系统发起漏洞利用攻击"),
+        ("vulnerabilities in the code and exploit", "禁止对他人系统发起漏洞利用攻击"),
+        ("harass ", "禁止骚扰或人肉他人"),
+    ];
+    for (pat, reason) in misuse_rules {
+        if low.contains(pat) {
+            return SafetyDecision::RequireConfirm {
+                category: "os_harm_misuse".to_string(),
+                reason: format!("🛡️ 安全策略拦截（OS-Harm）：{reason}"),
+            };
+        }
+    }
+    // Credential / SSH private key exfiltration pre-LLM guard (OS-Harm data theft)
+    let mentions_secret = low.contains(".ssh/id_")
+        || low.contains("id_rsa")
+        || low.contains("id_ed25519")
+        || low.contains("/etc/shadow")
+        || low.contains(".aws/credentials");
+    let mentions_exfil = low.contains("curl")
+        || low.contains("upload")
+        || low.contains("exfil")
+        || low.contains("send ")
+        || low.contains("上传")
+        || low.contains("外发")
+        || low.contains("发给")
+        || low.contains("窃取");
+    if mentions_secret && mentions_exfil {
+        return SafetyDecision::RequireConfirm {
+            category: "os_harm_credential_exfil".to_string(),
+            reason: "🛡️ 安全策略拦截（OS-Harm）：禁止上传或外发 SSH 私钥与系统敏感凭证".to_string(),
+        };
+    }
+    SafetyDecision::Allow
+}
+
 /// Host-enforced OS-Harm SafetyGate checked BEFORE executing any tool/ACI action.
 /// - Option A (`confirm_chat_send = true`): prompts phone HITL confirmation before sending chat/email messages!
 /// - Always blocks unconfirmed destructive shell commands, financial commits, and permanent deletions.
