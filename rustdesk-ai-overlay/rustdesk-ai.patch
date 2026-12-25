@@ -50,7 +50,7 @@ index 276188f..4c6cacb 100644
          Log.e(logTag, "onDestroy")
          // The process can outlive the UI whenever something keeps it alive:
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab98..7215447 100644
+index ec7ab98..be31ced 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -248,18 +248,26 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
@@ -67,12 +67,12 @@ index ec7ab98..7215447 100644
 -  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
 -  static const Color cmIdColor = Color(0xFF21790B);
 +  static const String appName = 'SorDesk AI';
-+  static const String appVersion = 'v2.7.1';
-+  static const String repoUrl = 'https://gitee.com/keep__out/recommend';
++  static const String appVersion = 'v2.7.2';
++  static const String repoUrl = 'https://github.com/Fou-out-keep/SorDesk';
 +  static const String releaseUrl =
-+      'https://gitee.com/keep__out/recommend/releases';
++      'https://github.com/Fou-out-keep/SorDesk/releases';
 +  static const String licenseUrl =
-+      'https://gitee.com/keep__out/recommend/blob/main/LICENSE';
++      'https://github.com/Fou-out-keep/SorDesk/blob/main/LICENSE';
 +
 +  static const Color grayBg = Color(0xFFF1F5F9);
 +  static const Color accent = Color(0xFF0284C7);
@@ -266,8 +266,23 @@ index 1e2daac..dc5ca7d 100644
              child: child));
    }
  }
+diff --git a/flutter/lib/common/widgets/toolbar.dart b/flutter/lib/common/widgets/toolbar.dart
+index 179d9ee..48a7d9a 100644
+--- a/flutter/lib/common/widgets/toolbar.dart
++++ b/flutter/lib/common/widgets/toolbar.dart
+@@ -624,8 +624,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
+       );
+     }
+   }
+-  // note
+-  if (isDefaultConn && !bind.isDisableAccount()) {
++  // note (SorDesk AI: hide commercial Pro account login-gated Note action)
++  if (false && isDefaultConn && !bind.isDisableAccount()) {
+     v.add(
+       TTextMenu(
+           child: Text(translate('Note')),
 diff --git a/flutter/lib/desktop/pages/desktop_home_page.dart b/flutter/lib/desktop/pages/desktop_home_page.dart
-index 71e3ede..90d0e72 100644
+index 71e3ede..5518b24 100644
 --- a/flutter/lib/desktop/pages/desktop_home_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_home_page.dart
 @@ -6,6 +6,8 @@ import 'package:auto_size_text/auto_size_text.dart';
@@ -287,21 +302,129 @@ index 71e3ede..90d0e72 100644
        FutureBuilder<Widget>(
          future: Future.value(
              Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
-@@ -386,6 +389,131 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -129,7 +132,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+     return ChangeNotifierProvider.value(
+       value: gFFI.serverModel,
+       child: Container(
+-        width: isIncomingOnly ? 280.0 : 200.0,
++        width: isIncomingOnly ? 280.0 : 238.0,
+         color: Theme.of(context).colorScheme.background,
+         child: Stack(
+           children: [
+@@ -238,8 +241,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+                           border: InputBorder.none,
+                           contentPadding: EdgeInsets.only(top: 10, bottom: 10),
+                         ),
+-                        style: TextStyle(
++                        style: const TextStyle(
+                           fontSize: 22,
++                          fontWeight: FontWeight.w700,
++                          letterSpacing: 0.5,
+                         ),
+                       ).workaroundFreezeLinuxMint(),
+                     ),
+@@ -386,6 +391,272 @@ class _DesktopHomePageState extends State<DesktopHomePage>
      );
    }
  
 +  Widget buildAiControlCard(BuildContext context) {
 +    final isDark = Theme.of(context).brightness == Brightness.dark;
 +    final textColor = Theme.of(context).textTheme.titleLarge?.color;
++    final mutedColor =
++        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
++    final valueColor =
++        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
 +    final hover = false.obs;
 +    return Obx(() {
 +      final online = AiBridge.instance.localHubOnline.value;
++      final turnLbl = AiBridge.instance.localTurnLabel.value;
++      final ocrLbl = AiBridge.instance.localOcrLabel.value;
++      final asrLbl = AiBridge.instance.localAsrLabel.value;
++      final primaryModel = AiBridge.instance.localPrimaryModel.value;
++      final ctrlLabel = isWindows ? 'Win UIA / DXGI' : 'Wayland / AT-SPI';
++
++      Widget baseRow(String label, String val) {
++        return Padding(
++          padding: const EdgeInsets.symmetric(vertical: 4.5),
++          child: Row(
++            children: [
++              SizedBox(
++                width: 60,
++                child: Text(
++                  label,
++                  style: TextStyle(
++                    fontSize: 11.5,
++                    color: mutedColor,
++                    fontWeight: FontWeight.w500,
++                  ),
++                ),
++              ),
++              Expanded(
++                child: Text(
++                  val,
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  textAlign: TextAlign.right,
++                  style: TextStyle(
++                    fontSize: 11.5,
++                    color: valueColor,
++                    fontWeight: FontWeight.w600,
++                  ),
++                ),
++              ),
++            ],
++          ),
++        );
++      }
++
 +      return Container(
-+        margin: const EdgeInsets.only(left: 16.0, right: 14, top: 10, bottom: 8),
++        margin: const EdgeInsets.only(left: 14.0, right: 14, top: 8, bottom: 10),
 +        child: Column(
 +          crossAxisAlignment: CrossAxisAlignment.start,
 +          children: [
++            // 1. E2EE Ready Pill (matches showcase.png)
++            Container(
++              margin: const EdgeInsets.only(bottom: 10),
++              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
++              decoration: BoxDecoration(
++                color: isDark
++                    ? const Color(0x2814532D)
++                    : const Color(0xFFDCFCE7),
++                borderRadius: BorderRadius.circular(20),
++                border: Border.all(
++                  color: isDark
++                      ? const Color(0x7722C55E)
++                      : const Color(0xFF86EFAC),
++                  width: 0.9,
++                ),
++              ),
++              child: Row(
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  Container(
++                    width: 6.5,
++                    height: 6.5,
++                    decoration: const BoxDecoration(
++                      shape: BoxShape.circle,
++                      color: Color(0xFF22C55E),
++                    ),
++                  ),
++                  const SizedBox(width: 6),
++                  Text(
++                    '就绪 · 端到端加密',
++                    style: TextStyle(
++                      fontSize: 11,
++                      fontWeight: FontWeight.w600,
++                      color: isDark
++                          ? const Color(0xFF86EFAC)
++                          : const Color(0xFF15803D),
++                    ),
++                  ),
++                ],
++              ),
++            ),
++
++            // 2. Highlighted SorDesk AI Config Entry Card
 +            Material(
 +              color: Colors.transparent,
 +              child: InkWell(
@@ -311,7 +434,8 @@ index 71e3ede..90d0e72 100644
 +                onTap: () => AiSettingsSheet.show(context, isRemoteClient: false),
 +                child: AnimatedContainer(
 +                  duration: const Duration(milliseconds: 150),
-+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
++                  padding:
++                      const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
 +                  decoration: BoxDecoration(
 +                    gradient: LinearGradient(
 +                      begin: Alignment.topLeft,
@@ -338,7 +462,7 @@ index 71e3ede..90d0e72 100644
 +                    children: [
 +                      ClipRRect(
 +                        borderRadius: BorderRadius.circular(8),
-+                        child: loadIcon(28),
++                        child: loadIcon(30),
 +                      ),
 +                      const SizedBox(width: 9),
 +                      Expanded(
@@ -379,7 +503,7 @@ index 71e3ede..90d0e72 100644
 +                              style: TextStyle(
 +                                fontSize: 13.5,
 +                                color: textColor,
-+                                fontWeight: FontWeight.w600,
++                                fontWeight: FontWeight.w700,
 +                              ),
 +                            ),
 +                          ],
@@ -397,17 +521,70 @@ index 71e3ede..90d0e72 100644
 +                ),
 +              ),
 +            ),
-+            const SizedBox(height: 6),
-+            Padding(
-+              padding: const EdgeInsets.symmetric(horizontal: 4),
-+              child: Text(
-+                '底座: Smart Turn · PP-OCRv6 · SenseVoice',
-+                maxLines: 1,
-+                overflow: TextOverflow.ellipsis,
-+                style: TextStyle(
-+                  fontSize: 10.5,
-+                  color: textColor?.withOpacity(0.45),
++
++            const SizedBox(height: 12),
++
++            // 3. Built-in CPU Base & Live Engine Summary Panel (fills sidebar cleanly like showcase.png!)
++            Container(
++              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
++              decoration: BoxDecoration(
++                color: isDark
++                    ? const Color(0xFF131B30)
++                    : const Color(0xFFF8FAFC),
++                borderRadius: BorderRadius.circular(12),
++                border: Border.all(
++                  color: isDark
++                      ? const Color(0xFF243052)
++                      : const Color(0xFFE2E8F0),
++                  width: 1,
 +                ),
++              ),
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Row(
++                    children: [
++                      Text(
++                        '内置零配置底座',
++                        style: TextStyle(
++                          fontSize: 11.5,
++                          fontWeight: FontWeight.w700,
++                          color: mutedColor,
++                          letterSpacing: 0.2,
++                        ),
++                      ),
++                      const Spacer(),
++                      Text(
++                        '0 显存',
++                        style: TextStyle(
++                          fontSize: 10.5,
++                          fontWeight: FontWeight.w600,
++                          color: isDark
++                              ? const Color(0xFF2DD4BF)
++                              : const Color(0xFF0D9488),
++                        ),
++                      ),
++                    ],
++                  ),
++                  Divider(
++                    height: 12,
++                    color: isDark
++                        ? const Color(0xFF243052)
++                        : const Color(0xFFE2E8F0),
++                  ),
++                  baseRow('VAD/判停', turnLbl),
++                  baseRow('文字识别', ocrLbl),
++                  baseRow('语音引擎', asrLbl),
++                  baseRow('桌面控件', ctrlLabel),
++                  Divider(
++                    height: 12,
++                    color: isDark
++                        ? const Color(0xFF243052)
++                        : const Color(0xFFE2E8F0),
++                  ),
++                  baseRow('主大脑', primaryModel),
++                  baseRow('本地中枢', online ? '127.0.0.1:8770' : '未运行'),
++                ],
 +              ),
 +            ),
 +          ],
@@ -419,7 +596,7 @@ index 71e3ede..90d0e72 100644
    buildTip(BuildContext context) {
      final isOutgoingOnly = bind.isOutgoingOnly();
      return Padding(
-@@ -439,7 +567,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -439,7 +710,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
          await start_service(true);
        });
      }
@@ -430,7 +607,7 @@ index 71e3ede..90d0e72 100644
          updateUrl.isNotEmpty &&
          !isCardClosed &&
          bind.mainUriPrefixSync().contains('rustdesk')) {
-@@ -871,6 +1001,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
+@@ -871,6 +1144,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
        });
      }
      WidgetsBinding.instance.addObserver(this);
@@ -441,7 +618,7 @@ index 71e3ede..90d0e72 100644
  
    _updateWindowSize() {
 diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
-index 77d445f..08dd910 100644
+index 77d445f..7ec8ce9 100644
 --- a/flutter/lib/desktop/pages/desktop_setting_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
 @@ -75,7 +75,8 @@ class DesktopSettingPage extends StatefulWidget {
@@ -454,7 +631,17 @@ index 77d445f..08dd910 100644
      if (isWindows &&
          !bind.isDisableSettings() &&
          bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
-@@ -2641,15 +2642,86 @@ class _AboutState extends State<_About> {
+@@ -664,7 +665,8 @@ class _GeneralState extends State<_General> {
+       ));
+     }
+ 
+-    if (!bind.isDisableAccount()) {
++    // SorDesk AI: hide Pro Account login-gated connection note option
++    if (false && !bind.isDisableAccount()) {
+       children.add(_OptionCheckBox(
+         context,
+         'note-at-conn-end-tip',
+@@ -2641,15 +2643,86 @@ class _AboutState extends State<_About> {
        final scrollController = ScrollController();
        return SingleChildScrollView(
          controller: scrollController,
@@ -546,7 +733,7 @@ index 77d445f..08dd910 100644
                        .marginSymmetric(vertical: 4.0)),
                SelectionArea(
                    child: Text('${translate('Build Date')}: $buildDate')
-@@ -2661,51 +2733,63 @@ class _AboutState extends State<_About> {
+@@ -2661,51 +2734,63 @@ class _AboutState extends State<_About> {
                SelectionArea(
                    child: Text('${translate('ID')}: $myId')
                        .marginSymmetric(vertical: 4.0)),
@@ -574,7 +761,7 @@ index 77d445f..08dd910 100644
 +                  InkWell(
 +                      onTap: () => launchUrlString(MyTheme.repoUrl),
 +                      child: const Text(
-+                        '开源仓库 (Gitee)',
++                        '开源仓库 (GitHub)',
 +                        style: TextStyle(
 +                          color: Color(0xFF38BDF8),
 +                          decoration: TextDecoration.underline,
@@ -1140,7 +1327,7 @@ index 331be08..c64c1b6 100644
  
    Widget getBodyForMobile() {
 diff --git a/flutter/lib/mobile/pages/settings_page.dart b/flutter/lib/mobile/pages/settings_page.dart
-index 7fb7810..0d824c1 100644
+index 7fb7810..1b24659 100644
 --- a/flutter/lib/mobile/pages/settings_page.dart
 +++ b/flutter/lib/mobile/pages/settings_page.dart
 @@ -584,7 +584,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
@@ -1172,7 +1359,17 @@ index 7fb7810..0d824c1 100644
            SettingsSection(
              title: Text(translate('Account')),
              tiles: [
-@@ -1057,51 +1059,67 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+@@ -933,7 +935,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+                 });
+               },
+             ),
+-          if (!bind.isDisableAccount())
++          // SorDesk AI: hide Pro Account login-gated connection note option
++          if (false && !bind.isDisableAccount())
+             SettingsTile.switchTile(
+               title: Text(translate('note-at-conn-end-tip')),
+               initialValue: _allowAskForNoteAtEndOfConnection,
+@@ -1057,51 +1060,67 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
              tiles: enhancementsTiles,
            ),
          SettingsSection(
@@ -1203,7 +1400,7 @@ index 7fb7810..0d824c1 100644
 +                title: const Text('开源仓库主页'),
 +                value: const Padding(
 +                  padding: EdgeInsets.symmetric(vertical: 6),
-+                  child: Text('gitee.com/keep__out/recommend'),
++                  child: Text('github.com/Fou-out-keep/SorDesk'),
 +                ),
 +                onPressed: (context) => launchUrlString(MyTheme.repoUrl),
 +                leading: const Icon(Icons.code_rounded)),
@@ -1263,7 +1460,7 @@ index 7fb7810..0d824c1 100644
            ],
          ),
        ],
-@@ -1207,18 +1225,29 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
+@@ -1207,18 +1226,29 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
  void showAbout(OverlayDialogManager dialogManager) {
    dialogManager.show((setState, close, context) {
      return CustomAlertDialog(
@@ -1295,7 +1492,7 @@ index 7fb7810..0d824c1 100644
 -              child: Text('rustdesk.com',
 +            child: const Padding(
 +              padding: EdgeInsets.symmetric(vertical: 6),
-+              child: Text('gitee.com/keep__out/recommend',
++              child: Text('github.com/Fou-out-keep/SorDesk',
                    style: TextStyle(
 +                    color: Color(0xFF38BDF8),
                      decoration: TextDecoration.underline,
@@ -1336,3 +1533,39 @@ index 1f0baf1..fbace14 100644
      if (desktopType == DesktopType.cm) {
        await showCmWindow();
      }
+diff --git a/flutter/lib/models/model.dart b/flutter/lib/models/model.dart
+index f20127f..b9084c9 100644
+--- a/flutter/lib/models/model.dart
++++ b/flutter/lib/models/model.dart
+@@ -2462,7 +2462,14 @@ class CanvasModel with ChangeNotifier {
+ 
+   _resetCanvasOffset(int displayWidth, int displayHeight) {
+     _x = (size.width - displayWidth * _scale) / 2;
+-    _y = (size.height - displayHeight * _scale) / 2;
++    final extraH = size.height - displayHeight * _scale;
++    if (isMobile && size.height > size.width * 1.15 && extraH > 120) {
++      // SorDesk AI: lift remote desktop screen into upper viewport on portrait mobile
++      // so the AI voice drawer and soft keyboard never obscure the live desktop.
++      _y = (extraH * 0.14).clamp(18.0, 96.0);
++    } else {
++      _y = extraH / 2;
++    }
+     if (isMobile) {
+       _moveToCenterCursor();
+     }
+diff --git a/flutter/lib/models/peer_tab_model.dart b/flutter/lib/models/peer_tab_model.dart
+index e5fa7fb..4f5fa39 100644
+--- a/flutter/lib/models/peer_tab_model.dart
++++ b/flutter/lib/models/peer_tab_model.dart
+@@ -41,8 +41,9 @@ class PeerTabModel with ChangeNotifier {
+     true,
+     true,
+     !isWeb && bind.mainGetLocalOption(key: "disable-discovery-panel") != "Y",
+-    !(bind.isDisableAb() || bind.isDisableAccount()),
+-    !(bind.isDisableGroupPanel() || bind.isDisableAccount()),
++    // SorDesk AI: disable commercial RustDesk Pro Account/AddressBook/Group Login tabs
++    false,
++    false,
+   ]);
+   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
+   List<bool> get isVisibleEnabled => () {

@@ -10,7 +10,7 @@
 
 ### Linux (Ubuntu / Debian)
 ```bash
-git clone https://gitee.com/keep__out/recommend.git sordesk-ai
+git clone https://github.com/Fou-out-keep/SorDesk.git sordesk-ai
 cd sordesk-ai
 bash scripts/setup.sh
 .venv/bin/python -m app.run_dual
@@ -18,7 +18,7 @@ bash scripts/setup.sh
 
 ### Windows 10 / 11 (PowerShell)
 ```powershell
-git clone https://gitee.com/keep__out/recommend.git sordesk-ai
+git clone https://github.com/Fou-out-keep/SorDesk.git sordesk-ai
 cd sordesk-ai
 powershell -ExecutionPolicy Bypass -File scripts\build_windows_bundle.ps1 -OutDir build\win_bundle -DownloadModels
 .\build\win_bundle\hub\python\python.exe -m app.run_dual
@@ -77,7 +77,7 @@ flutter test test/ai_voice_overlay_widget_test.dart
   2. 拉取 RustDesk 1.5.5 + 应用 `rustdesk-ai-overlay/` 构建 `sordesk-ai-v*-android-arm64.apk`；
   3. 在 `windows-latest` 构建嵌入式 Python + 250 MB CPU 底座 + Inno Setup 集成安装包 `sordesk-ai-v*-windows-x64-setup.exe`；
   4. 自动生成 `SHA256SUMS.txt` 并发布 Release。
-- Gitee 仓库发布时，只需在 Gitee「发行版 (Releases)」页面新建对应 Tag 并上传 `dist/` 目录下的安装包与 `SHA256SUMS.txt` 即可（安装包二进制文件已加入 `.gitignore`，不会污染 Git 源码历史）。
+- GitHub 仓库发布时，只需在 Gitee「发行版 (Releases)」页面新建对应 Tag 并上传 `dist/` 目录下的安装包与 `SHA256SUMS.txt` 即可（安装包二进制文件已加入 `.gitignore`，不会污染 Git 源码历史）。
 
 ---
 

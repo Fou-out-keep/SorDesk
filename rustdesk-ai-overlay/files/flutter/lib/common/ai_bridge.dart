@@ -50,6 +50,10 @@ class AiBridge {
   final Rxn<Map<String, dynamic>> pendingConfirm = Rxn<Map<String, dynamic>>();
   final Rxn<Map<String, dynamic>> pendingClarify = Rxn<Map<String, dynamic>>();
   final RxBool localHubOnline = false.obs;
+  final RxString localPrimaryModel = '未配置'.obs;
+  final RxString localTurnLabel = 'Smart Turn v3.2'.obs;
+  final RxString localOcrLabel = 'PP-OCRv6 Small'.obs;
+  final RxString localAsrLabel = 'SenseVoice 0.23B'.obs;
   final RxBool privacyScreenOn = false.obs;
   final RxBool opsBusy = false.obs;
   final RxMap<String, dynamic> hostTelemetry = <String, dynamic>{}.obs;
@@ -135,14 +139,39 @@ class AiBridge {
     }
   }
 
-  /// Auto-ensure local Recommend AI Hub is running on Linux or Windows desktop (single-app experience!).
+  void _updateLocalRuntimeSummary(Map<String, dynamic> data) {
+    try {
+      final ocr = data['ocr'] ?? data['local_ocr'];
+      if (ocr is Map && (ocr['engine'] ?? '').toString().isNotEmpty) {
+        final e = ocr['engine'].toString();
+        localOcrLabel.value =
+            e.contains('PP-OCRv6') ? 'PP-OCRv6 Small' : e.split('(').first.trim();
+      }
+      final asr = data['asr'];
+      if (asr is Map && (asr['engine'] ?? '').toString().isNotEmpty) {
+        final e = asr['engine'].toString();
+        localAsrLabel.value = e.split('(').first.trim();
+      }
+      final cfg = data['config'];
+      if (cfg is Map) {
+        final m = (cfg['local_llm_model'] ?? '').toString().trim();
+        localPrimaryModel.value = m.isNotEmpty ? m : '待配置主大脑';
+      }
+    } catch (_) {}
+  }
+
+  /// Auto-ensure local SorDesk AI Hub is running on Linux or Windows desktop (single-app experience!).
   Future<bool> ensureLocalHubRunning() async {
     try {
       final resp = await http
-          .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
+          .get(Uri.parse('$_hubBaseUrl/api/status'), headers: _hubHeaders())
           .timeout(const Duration(seconds: 2));
       if (resp.statusCode == 200) {
         localHubOnline.value = true;
+        try {
+          _updateLocalRuntimeSummary(
+              jsonDecode(resp.body) as Map<String, dynamic>);
+        } catch (_) {}
         return true;
       }
     } catch (_) {}
@@ -187,9 +216,15 @@ class AiBridge {
     }
     try {
       final resp = await http
-          .get(Uri.parse('$_hubBaseUrl/api/v2/status'), headers: _hubHeaders())
+          .get(Uri.parse('$_hubBaseUrl/api/status'), headers: _hubHeaders())
           .timeout(const Duration(seconds: 2));
       localHubOnline.value = resp.statusCode == 200;
+      if (localHubOnline.value) {
+        try {
+          _updateLocalRuntimeSummary(
+              jsonDecode(resp.body) as Map<String, dynamic>);
+        } catch (_) {}
+      }
       return localHubOnline.value;
     } catch (_) {}
     localHubOnline.value = false;
@@ -285,6 +320,7 @@ class AiBridge {
     }
     final st = jsonDecode(stResp.body) as Map<String, dynamic>;
     localHubOnline.value = true;
+    _updateLocalRuntimeSummary(st);
     Map<String, dynamic> presets = {};
     try {
       final prResp = await http

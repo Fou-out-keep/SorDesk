@@ -1,9 +1,9 @@
 ﻿# SorDesk AI — One-Line Windows 10/11 Installer (PowerShell)
 # Usage:
-#   irm https://gitee.com/keep__out/recommend/raw/main/scripts/install_windows.ps1 | iex
+#   irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 | iex
 param(
-    [string]$Version = "v2.7.1",
-    [string]$RepoUrl = "https://gitee.com/keep__out/recommend"
+    [string]$Version = "v2.7.2",
+    [string]$RepoUrl = "https://github.com/Fou-out-keep/SorDesk"
 )
 
 $ErrorActionPreference = "Stop"

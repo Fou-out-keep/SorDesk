@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SorDesk AI — One-Line Ubuntu / Debian Linux Installer
 # Usage:
-#   curl -fsSL https://gitee.com/keep__out/recommend/raw/main/scripts/install_linux.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh | bash
 set -euo pipefail
 
-VERSION="${SORDESK_VERSION:-v2.7.1}"
-REPO_URL="${SORDESK_REPO_URL:-https://gitee.com/keep__out/recommend}"
+VERSION="${SORDESK_VERSION:-v2.7.2}"
+REPO_URL="${SORDESK_REPO_URL:-https://github.com/Fou-out-keep/SorDesk}"
 INSTALL_DIR="${SORDESK_DIR:-$HOME/sordesk-ai}"
 
 echo "============================================================"
