@@ -52,9 +52,9 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX �
 
 | 平台 | 推荐安装包 | 快速安装 / 下载 |
 | :--- | :--- | :--- |
-| **Android 手机端** | `sordesk-ai-v2.7.2-android-arm64.apk` | [前往 Releases 下载 APK](https://github.com/Fou-out-keep/SorDesk/releases)（直接安装即用） |
-| **Windows 10 / 11** | `sordesk-ai-v2.7.2-windows-x64-setup.exe` | [下载集成安装包](https://github.com/Fou-out-keep/SorDesk/releases) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
-| **Linux (Ubuntu / Debian)** | `sordesk-ai-v2.7.2-linux-amd64.deb` | [下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
+| **Android 手机端** | `sordesk-ai-v2.9.0-android-arm64.apk` | [前往 Releases 下载 APK](https://github.com/Fou-out-keep/SorDesk/releases)（直接安装即用） |
+| **Windows 10 / 11** | `sordesk-ai-v2.9.0-windows-x64-setup.exe` | [下载集成安装包](https://github.com/Fou-out-keep/SorDesk/releases) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
+| **Linux (Ubuntu / Debian)** | `sordesk-ai-v2.9.0-linux-amd64.deb` | [下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
 
 ---
 
@@ -103,7 +103,7 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、本地 ONNX �
 
 ## 🚀 3 步快速上手
 
-1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v2.7.2](docs/download.md)。
+1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v2.9.0](docs/download.md)。
 2. **填入一个大模型 API**：打开电脑端左侧栏 **「SorDesk AI」**（或手机连上后点 AI 抽屉右上角配置图标），选择预设（Ollama / LM Studio / 阿里云百炼 / OpenAI / 自定义网关）填入 Base URL 与 Key，点击 **「测试」** 通过后保存。
 3. **开始控屏与运维**：在手机端连接电脑，点击底部栏 ✦ 图标或悬浮球——直接**按住说话**、点绿色电话**免提连麦**，或点击顶部快捷栏**一键看显存 / 进终端 / 开隐私屏**。
 

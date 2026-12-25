@@ -5,6 +5,8 @@ pub enum InstantCommand {
     KeyTap { key: &'static str, label: &'static str },
     KeyCombo { keys: &'static [&'static str], label: &'static str },
     OpsAction { action: &'static str, label: &'static str },
+    OpenApp { app: &'static str, label: &'static str },
+    OpenVscode { label: &'static str },
 }
 
 fn normalize_cmd(raw: &str) -> String {
@@ -62,13 +64,38 @@ pub fn match_instant_command(raw: &str) -> Option<InstantCommand> {
         return None;
     }
     // Never intercept compound or conditional instructions
-    for connector in ["然后", "并且", "再去", "顺便", "如果", "把", "搜索", "打开", "发给"] {
+    for connector in ["然后", "并且", "再去", "顺便", "如果", "把", "搜索", "发给", "文件夹", "项目", "目录"] {
         if t.contains(connector) {
             return None;
         }
     }
 
     match t.as_str() {
+        "电脑状态" | "查看电脑状态" | "查看显存" | "看显存" | "主机状态" => {
+            Some(InstantCommand::OpsAction {
+                action: "telemetry",
+                label: "宿主机实时状态",
+            })
+        }
+        "打开微信" | "启动微信" => Some(InstantCommand::OpenApp {
+            app: "wechat",
+            label: "微信",
+        }),
+        "打开浏览器" | "打开chrome" | "启动chrome" => Some(InstantCommand::OpenApp {
+            app: "chrome",
+            label: "Chrome 浏览器",
+        }),
+        "打开终端" | "启动终端" => Some(InstantCommand::OpenApp {
+            app: "terminal",
+            label: "系统终端",
+        }),
+        "打开文件管理器" | "打开文件" => Some(InstantCommand::OpenApp {
+            app: "files",
+            label: "文件管理器",
+        }),
+        "打开vscode" | "打开 vscode" | "打开vs code" | "启动vscode" => {
+            Some(InstantCommand::OpenVscode { label: "VS Code" })
+        }
         "暂停" | "继续播放" | "播放" | "暂停播放" | "暂停一下" | "play" | "pause" => {
             Some(InstantCommand::KeyTap {
                 key: "space",

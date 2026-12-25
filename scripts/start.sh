@@ -27,7 +27,9 @@ done
 if [ -n "$RUST_BIN" ]; then
   EXEC_CMD=("$RUST_BIN")
 else
-  EXEC_CMD=("$ROOT_DIR/.venv/bin/python" -m app.run_dual)
+  echo "[SorDesk] 未找到 bin/sordesk-hub，正在编译纯 Rust 中枢..."
+  bash "$ROOT_DIR/scripts/setup.sh"
+  EXEC_CMD=("$ROOT_DIR/bin/sordesk-hub")
 fi
 
 if [ "${1:-}" = "--bg" ]; then

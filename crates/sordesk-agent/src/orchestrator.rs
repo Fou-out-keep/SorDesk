@@ -281,6 +281,29 @@ impl AgentOrchestrator {
         if let Some(cmd) = match_instant_command(&trimmed) {
             match cmd {
                 InstantCommand::OpsAction { action, label } => {
+                    if action == "telemetry" {
+                        let cfg = self.ctx.config.read().await;
+                        let asr_name = if cfg.asr_model.is_empty() {
+                            "SenseVoice-Small Rust"
+                        } else {
+                            &cfg.asr_model
+                        };
+                        let tel = self
+                            .ctx
+                            .display_ops
+                            .quick_telemetry(self.ctx.desktop.status(), &cfg.local_llm_model, asr_name)
+                            .await;
+                        let out = json!({
+                            "type": "task_done",
+                            "ok": tel.ok,
+                            "fast_path": true,
+                            "brain_mode": "instant",
+                            "elapsed_ms": t0.elapsed().as_millis(),
+                            "reply": tel.summary,
+                        });
+                        self.emit(out.clone());
+                        return Ok(out);
+                    }
                     let res = match action {
                         "lock_screen" => self.ctx.display_ops.lock_screen().await,
                         "privacy_on" => self.ctx.display_ops.set_privacy_screen(true).await,
@@ -295,6 +318,40 @@ impl AgentOrchestrator {
                     let out = json!({
                         "type": "task_done",
                         "ok": res.ok,
+                        "fast_path": true,
+                        "brain_mode": "instant",
+                        "elapsed_ms": t0.elapsed().as_millis(),
+                        "reply": reply,
+                    });
+                    self.emit(out.clone());
+                    return Ok(out);
+                }
+                InstantCommand::OpenApp { app, label } => {
+                    let res = self.ctx.app_launcher.open_app(app);
+                    let (ok, reply) = match res {
+                        Ok(msg) => (true, format!("⚡ 已为你打开 {label}（{msg}）")),
+                        Err(e) => (false, format!("打开 {label} 失败: {e}")),
+                    };
+                    let out = json!({
+                        "type": "task_done",
+                        "ok": ok,
+                        "fast_path": true,
+                        "brain_mode": "instant",
+                        "elapsed_ms": t0.elapsed().as_millis(),
+                        "reply": reply,
+                    });
+                    self.emit(out.clone());
+                    return Ok(out);
+                }
+                InstantCommand::OpenVscode { label } => {
+                    let res = self.ctx.app_launcher.open_vscode(None);
+                    let (ok, reply) = match res {
+                        Ok(msg) => (true, format!("⚡ 已为你打开 {label}（{msg}）")),
+                        Err(e) => (false, format!("打开 {label} 失败: {e}")),
+                    };
+                    let out = json!({
+                        "type": "task_done",
+                        "ok": ok,
                         "fast_path": true,
                         "brain_mode": "instant",
                         "elapsed_ms": t0.elapsed().as_millis(),
