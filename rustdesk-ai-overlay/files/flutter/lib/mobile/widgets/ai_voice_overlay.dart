@@ -818,8 +818,9 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
               ),
             Obx(() => Row(
                   children: [
-                    Flexible(
+                    Expanded(
                       child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
                         onTap: _ai.sendPing,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -843,7 +844,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                                 style: TextStyle(
                                   color: titleColor,
                                   fontSize: compactKb ? 13 : 14.5,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
@@ -876,34 +877,33 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                                 ),
                               ),
                             ],
+                            if (compactKb) ...[
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: _cycleBrainMode,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? _kRdDarkCard : _kRdLightCard,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: _kRdAccent.withOpacity(0.45)),
+                                  ),
+                                  child: Text(
+                                    _brainShortLabel(_ai.brainMode.value),
+                                    style: const TextStyle(
+                                        color: _kRdAccent,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
                     ),
-                    if (compactKb) ...[
-                      const SizedBox(width: 8),
-                      GestureDetector(
-                        onTap: _cycleBrainMode,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: isDark ? _kRdDarkCard : _kRdLightCard,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: _kRdAccent.withOpacity(0.45)),
-                          ),
-                          child: Text(
-                            _brainShortLabel(_ai.brainMode.value),
-                            style: const TextStyle(
-                                color: _kRdAccent,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const Spacer(),
                     if (!compactKb)
                       IconButton(
                         key: const Key('rdai_open_settings'),

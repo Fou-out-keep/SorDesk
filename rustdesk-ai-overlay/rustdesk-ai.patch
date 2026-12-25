@@ -50,7 +50,7 @@ index 276188f..4c6cacb 100644
          Log.e(logTag, "onDestroy")
          // The process can outlive the UI whenever something keeps it alive:
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab98..a4d5abf 100644
+index ec7ab98..7215447 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -248,18 +248,26 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
@@ -91,7 +91,25 @@ index ec7ab98..a4d5abf 100644
  
    // ListTile
    static const ListTileThemeData listTileTheme = ListTileThemeData(
-@@ -471,30 +479,37 @@ class MyTheme {
+@@ -377,6 +385,8 @@ class MyTheme {
+     scaffoldBackgroundColor: Colors.white,
+     dialogBackgroundColor: Colors.white,
+     appBarTheme: AppBarTheme(
++      backgroundColor: Color(0xFF0F172A),
++      foregroundColor: Colors.white,
+       shadowColor: Colors.transparent,
+     ),
+     dialogTheme: DialogTheme(
+@@ -452,7 +462,7 @@ class MyTheme {
+         style:
+             MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
+     colorScheme: ColorScheme.light(
+-        primary: Colors.blue, secondary: accent, background: grayBg),
++        primary: Color(0xFF0284C7), secondary: accent, background: grayBg),
+     popupMenuTheme: PopupMenuThemeData(
+         color: Colors.white,
+         shape: RoundedRectangleBorder(
+@@ -471,30 +481,37 @@ class MyTheme {
    static ThemeData darkTheme = ThemeData(
      useMaterial3: false,
      brightness: Brightness.dark,
@@ -135,7 +153,7 @@ index ec7ab98..a4d5abf 100644
              ),
            )
          : null,
-@@ -509,7 +524,7 @@ class MyTheme {
+@@ -509,7 +526,7 @@ class MyTheme {
          color: accent80,
        ),
      ),
@@ -144,7 +162,7 @@ index ec7ab98..a4d5abf 100644
      visualDensity: VisualDensity.adaptivePlatformDensity,
      tabBarTheme: const TabBarTheme(
        labelColor: Colors.white70,
-@@ -537,18 +552,18 @@ class MyTheme {
+@@ -537,18 +554,18 @@ class MyTheme {
          disabledForegroundColor: Colors.white70,
          disabledBackgroundColor: Colors.white10,
          shape: RoundedRectangleBorder(
@@ -167,7 +185,7 @@ index ec7ab98..a4d5abf 100644
          ),
        ),
      ),
-@@ -558,17 +573,19 @@ class MyTheme {
+@@ -558,17 +575,19 @@ class MyTheme {
      listTileTheme: listTileTheme,
      menuBarTheme: MenuBarThemeData(
          style: MenuStyle(
@@ -193,7 +211,7 @@ index ec7ab98..a4d5abf 100644
    ).copyWith(
      extensions: <ThemeExtension<dynamic>>[
        ColorThemeExtension.dark,
-@@ -3061,7 +3078,7 @@ int versionCmp(String v1, String v2) {
+@@ -3061,7 +3080,7 @@ int versionCmp(String v1, String v2) {
  }
  
  String getWindowName({WindowType? overrideType}) {
@@ -665,7 +683,7 @@ index 09250a8..9447941 100644
            darkTheme: MyTheme.darkTheme,
            themeMode: MyTheme.currentThemeMode(),
 diff --git a/flutter/lib/mobile/pages/connection_page.dart b/flutter/lib/mobile/pages/connection_page.dart
-index ff5dc82..eb76395 100644
+index ff5dc82..e77ce36 100644
 --- a/flutter/lib/mobile/pages/connection_page.dart
 +++ b/flutter/lib/mobile/pages/connection_page.dart
 @@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/state_model.dart';
@@ -874,7 +892,7 @@ index ff5dc82..eb76395 100644
 +                              ),
 +                              const SizedBox(height: 3),
 +                              Text(
-+                                '语音控屏 · 极速运维 · 隐私屏 · 远程终端',
++                                '语音控屏 · 极速运维 · 隐私屏 · 终端',
 +                                maxLines: 1,
 +                                overflow: TextOverflow.ellipsis,
 +                                style: TextStyle(
