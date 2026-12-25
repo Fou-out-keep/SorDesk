@@ -520,7 +520,7 @@ impl AgentOrchestrator {
             } else if has_token {
                 "按需待机（打开网页/应用/跑脚本无需开启；调用 ui_* 时将自动静默启用）".to_string()
             } else {
-                "未开启（仅在必须操作画面时再调用 enable_desktop_control）".to_string()
+                "未开启（打开网页/应用/跑脚本无需开启；若必须看屏或点击界面，可调用 host_ops(op=\"enable_portal\") 弹窗授权）".to_string()
             }
         ));
         if !active_win.summary.is_empty() {
@@ -959,6 +959,14 @@ impl AgentOrchestrator {
         let mut active_idx = 0usize;
         let model = candidates[0].2.clone();
 
+        info!(
+            task_id = %task_id,
+            brain_mode = %eff_mode,
+            model = %model,
+            vision = vision_needed,
+            instruction = %instruction.chars().take(120).collect::<String>(),
+            "Task started"
+        );
         self.emit(json!({
             "type": "task_start",
             "task_id": task_id,
@@ -1069,19 +1077,83 @@ impl AgentOrchestrator {
             let turn = policy.parse_response(&resp.raw_content, resp.parsed.as_ref());
             match turn {
                 PlannedTurn::Done { reply } => {
-                    info!(step, action = "done", ms = resp.elapsed_ms, "Agent step");
+                    info!(
+                        step,
+                        action = "done",
+                        brain_mode = %eff_mode,
+                        ms = resp.elapsed_ms,
+                        reply = %reply.chars().take(120).collect::<String>(),
+                        "Agent step"
+                    );
                     final_reply = reply;
                     break;
                 }
                 PlannedTurn::AskUser { question, options } => {
-                    info!(step, action = "ask_user", ms = resp.elapsed_ms, "Agent step");
+                    info!(
+                        step,
+                        action = "ask_user",
+                        brain_mode = %eff_mode,
+                        ms = resp.elapsed_ms,
+                        question = %question.chars().take(120).collect::<String>(),
+                        "Agent step"
+                    );
                     let cid = format!("clr-{}", self.evt_seq.fetch_add(1, Ordering::Relaxed));
+                    let (tx, rx) = oneshot::channel();
+                    self.pending_clarifies.lock().await.insert(cid.clone(), tx);
                     self.emit(json!({
                         "type": "ask_user",
                         "clarify_id": cid,
                         "question": question,
                         "options": options,
                     }));
+                    // Wait for user clarification button click OR instant preemption if user speaks/types a new task!
+                    // Prevents emitting `task_done` 1ms later which previously wiped the mobile clarify card!
+                    let clarify_res = tokio::select! {
+                        biased;
+                        _ = self.cancel_notify.notified() => None,
+                        r = tokio::time::timeout(Duration::from_secs(45), rx) => match r {
+                            Ok(Ok(ans)) if !ans.trim().is_empty() => Some(ans),
+                            _ => None,
+                        }
+                    };
+                    self.pending_clarifies.lock().await.remove(&cid);
+
+                    if let Some(answer) = clarify_res {
+                        info!(step, answer = %answer.chars().take(80).collect::<String>(), "User supplied clarification");
+                        messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
+                        let digest = reflector.compact_trajectory_summary(6);
+                        let (obs, stxt, next_tiles) = self
+                            .build_observation_message(
+                                &format!("用户补充确认：{answer}"),
+                                include_screen && self.ctx.desktop.status().active,
+                                None,
+                                &digest,
+                                prev_sent_tiles.as_ref(),
+                            )
+                            .await;
+                        latest_screen_text = stxt;
+                        prev_sent_tiles = next_tiles;
+                        messages.push(obs);
+                        continue;
+                    }
+
+                    // Persist the clarification question in conversation history so a subsequent voice/text reply has full context!
+                    {
+                        let mut hist = self.history.lock().await;
+                        hist.push(json!({ "role": "user", "content": instruction }));
+                        hist.push(json!({ "role": "assistant", "content": question }));
+                        if hist.len() > 24 {
+                            hist.drain(..8);
+                        }
+                    }
+                    if self.cancelled.load(Ordering::SeqCst) {
+                        return Ok(json!({
+                            "type": "ask_user_superseded",
+                            "ok": true,
+                            "reply": question,
+                            "elapsed_ms": t0.elapsed().as_millis(),
+                        }));
+                    }
                     final_reply = question;
                     break;
                 }

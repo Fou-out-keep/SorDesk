@@ -410,8 +410,23 @@ impl SenseVoiceEngine {
             }
         }
 
+        let cleaned = text_buf.trim().to_string();
+        // Filter out SenseVoice `<|nospeech|>` / non-speech noise hallucinations (cough/BGM/mic clicks)
+        let meaningful_chars = cleaned
+            .chars()
+            .filter(|c| c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c))
+            .count();
+        let filtered_text = if detected_lang == "nospeech"
+            || meaningful_chars == 0
+            || (event != "Speech" && meaningful_chars <= 2)
+        {
+            String::new()
+        } else {
+            cleaned
+        };
+
         Ok(SenseVoiceResult {
-            text: text_buf.trim().to_string(),
+            text: filtered_text,
             language: detected_lang,
             emotion,
             event,

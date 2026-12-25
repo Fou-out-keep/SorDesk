@@ -224,10 +224,10 @@ impl Default for TurnConfig {
     fn default() -> Self {
         Self {
             vad_threshold: 0.45,
-            stop_ms: 520,
-            hard_stop_ms: 1450,
-            smart_turn_threshold: 0.55,
-            min_speech_ms: 280,
+            stop_ms: 680,
+            hard_stop_ms: 1650,
+            smart_turn_threshold: 0.68,
+            min_speech_ms: 320,
             max_utterance_ms: 16_000,
         }
     }

@@ -25,13 +25,14 @@ pub fn classify_partial_speech(partial_text: &str, agent_is_busy: bool) -> Early
     }
     let low = trimmed.to_lowercase();
 
-    // E0: Ultra-fast mid-speech barge-in abort (beats waiting for end-of-turn by 1.5-2.5 seconds!)
-    if is_barge_in_stop_phrase(trimmed) {
-        return EarlyAction::AbortNow {
-            matched_cue: trimmed.to_string(),
-        };
-    }
+    // E0: Ultra-fast mid-speech barge-in abort — ONLY when an agent task is actively running!
+    // Never wipe the user's speech buffer while idle (e.g. starting a sentence with "等一下帮我打开...").
     if agent_is_busy {
+        if is_barge_in_stop_phrase(trimmed) {
+            return EarlyAction::AbortNow {
+                matched_cue: trimmed.to_string(),
+            };
+        }
         for urgent_stop in ["别发", "别点", "快停", "停下来", "算了别", "不要发", "取消操作", "stop now", "abort"] {
             if low.contains(urgent_stop) {
                 return EarlyAction::AbortNow {
@@ -95,9 +96,18 @@ mod tests {
             EarlyAction::AbortNow { .. }
         ));
         assert!(matches!(
-            classify_partial_speech("停", false),
+            classify_partial_speech("停", true),
             EarlyAction::AbortNow { .. }
         ));
+        // When idle, "等一下" / "停" MUST NOT wipe the growing utterance buffer mid-sentence!
+        assert_eq!(
+            classify_partial_speech("等一下", false),
+            EarlyAction::KeepListening
+        );
+        assert_eq!(
+            classify_partial_speech("停", false),
+            EarlyAction::KeepListening
+        );
         assert!(matches!(
             classify_partial_speech("帮我打开画图软件画一只鹈鹕", false),
             EarlyAction::PrefetchScreen { .. }

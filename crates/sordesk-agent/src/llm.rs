@@ -356,15 +356,17 @@ impl LlmProvider for OpenAiCompatibleBrain {
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut last_thought = String::new();
-        let mut sse_buf = String::new();
+        // Buffer raw bytes and split on `\n` (0x0A) BEFORE UTF-8 decoding so a multi-byte
+        // Chinese character split across TCP chunks is NEVER corrupted into U+FFFD!
+        let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
         let mut stream = resp.bytes_stream();
 
         while let Some(chunk) = stream.next().await {
             let bytes = chunk?;
-            sse_buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(nl) = sse_buf.find('\n') {
-                let line = sse_buf[..nl].trim().to_string();
-                sse_buf.drain(..=nl);
+            raw_buf.extend_from_slice(&bytes);
+            while let Some(nl) = raw_buf.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = raw_buf.drain(..=nl).collect();
+                let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;
                 };
@@ -394,8 +396,9 @@ impl LlmProvider for OpenAiCompatibleBrain {
         }
 
         // Some third-party gateways return non-SSE JSON even when stream=true; parse gracefully!
-        if content.is_empty() && !sse_buf.trim().is_empty() {
-            if let Ok(v) = serde_json::from_str::<Value>(sse_buf.trim()) {
+        if content.is_empty() && !raw_buf.is_empty() {
+            let tail = String::from_utf8_lossy(&raw_buf);
+            if let Ok(v) = serde_json::from_str::<Value>(tail.trim()) {
                 if let Some(c) = v["choices"][0]["message"]["content"].as_str() {
                     content.push_str(c);
                 }

@@ -948,6 +948,13 @@ async fn route_voice(
 
     match transcribe_unified(&st, &cfg, wav_16k).await {
         Ok((text, engine, latency_ms)) => {
+            info!(
+                route = "api_voice",
+                engine = %engine,
+                latency_ms,
+                text = %text.chars().take(120).collect::<String>(),
+                "Voice transcribed"
+            );
             if auto_run && !text.is_empty() {
                 let orch = st.orchestrator.clone();
                 let t = text.clone();
@@ -1087,7 +1094,7 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
             let t = evt["type"].as_str().unwrap_or("");
             if matches!(
                 t,
-                "step" | "task_done" | "task_stopped" | "confirm_required" | "ask_user"
+                "task_start" | "step" | "task_done" | "task_stopped" | "confirm_required" | "ask_user"
             ) {
                 let mut s = ws_tx_fwd.lock().await;
                 if s.send(Message::Text(evt.to_string())).await.is_err() {
@@ -1105,6 +1112,7 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         let mut pcm_bytes: Option<Vec<u8>> = None;
+        let mut flushed_audio: Option<Vec<f32>> = None;
 
         match msg {
             Message::Binary(pcm) => {
@@ -1114,8 +1122,13 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                 if let Ok(val) = serde_json::from_str::<Value>(&txt) {
                     match val["op"].as_str().unwrap_or("") {
                         "stream_start" => {
-                            if let Some(bm) = val["brain_mode"].as_str() {
-                                brain_mode = Some(bm.to_string());
+                            if let Some(bm) = val["brain_mode"]
+                                .as_str()
+                                .or_else(|| val["brain"].as_str())
+                            {
+                                if !bm.trim().is_empty() {
+                                    brain_mode = Some(bm.trim().to_string());
+                                }
                             }
                             if let Ok(mut tr) = tracker.lock() {
                                 tr.reset();
@@ -1141,7 +1154,12 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
                         "stream_stop" => break,
                         "flush" => {
                             let tr = tracker.clone();
-                            let _ = tokio::task::spawn_blocking(move || tr.lock().unwrap().force_flush()).await;
+                            if let Ok(Some(audio)) =
+                                tokio::task::spawn_blocking(move || tr.lock().unwrap().force_flush())
+                                    .await
+                            {
+                                flushed_audio = Some(audio);
+                            }
                         }
                         _ => {}
                     }
@@ -1150,6 +1168,9 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
             Message::Close(_) => break,
             _ => {}
         }
+
+        let mut ready_turn: Option<(Vec<f32>, Option<String>, Option<f32>)> =
+            flushed_audio.map(|a| (a, Some("manual_flush".to_string()), None));
 
         if let Some(pcm_vec) = pcm_bytes {
             let tr = tracker.clone();
@@ -1244,59 +1265,72 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
             }
 
             if let Some(audio) = ev.complete_audio {
-                was_in_speech = false;
-                prefetched_this_turn = false;
-                let gen_id = early_sess.next_generation();
-                let wav = encode_wav_16k(&audio);
-                let cfg = st.config.read().await.clone();
-                {
-                    let mut s = ws_tx.lock().await;
-                    let _ = s
-                        .send(Message::Text(
-                            json!({
-                                "type": "turn_end",
-                                "generation_id": gen_id,
-                                "reason": ev.complete_reason,
-                                "turn_prob": ev.turn_prob,
-                            })
-                            .to_string(),
-                        ))
-                        .await;
-                }
-                match transcribe_unified(&st, &cfg, wav).await {
-                    Ok((text, engine, latency_ms)) if !text.is_empty() => {
-                        if early_sess.is_stale(gen_id) {
-                            continue;
-                        }
-                        {
-                            let mut s = ws_tx.lock().await;
-                            let _ = s
-                                .send(Message::Text(
-                                    json!({
-                                        "type": "transcript",
-                                        "generation_id": gen_id,
-                                        "text": text,
-                                        "raw": text,
-                                        "engine": engine,
-                                        "latency_ms": latency_ms,
-                                    })
-                                    .to_string(),
-                                ))
-                                .await;
-                        }
-                        if is_barge_in_stop_phrase(&text) {
-                            st.orchestrator.stop_current();
-                        } else {
-                            st.orchestrator.resume_from_barge_in();
-                            let orch = st.orchestrator.clone();
-                            let bm = brain_mode.clone();
-                            tokio::spawn(async move {
-                                let _ = orch.run_task(text, bm, true).await;
-                            });
-                        }
+                ready_turn = Some((audio, ev.complete_reason, ev.turn_prob));
+            }
+        }
+
+        if let Some((audio, complete_reason, turn_prob)) = ready_turn {
+            was_in_speech = false;
+            prefetched_this_turn = false;
+            let gen_id = early_sess.next_generation();
+            let wav = encode_wav_16k(&audio);
+            let cfg = st.config.read().await.clone();
+            {
+                let mut s = ws_tx.lock().await;
+                let _ = s
+                    .send(Message::Text(
+                        json!({
+                            "type": "turn_end",
+                            "generation_id": gen_id,
+                            "reason": complete_reason,
+                            "turn_prob": turn_prob,
+                        })
+                        .to_string(),
+                    ))
+                    .await;
+            }
+            match transcribe_unified(&st, &cfg, wav).await {
+                Ok((text, engine, latency_ms)) if !text.is_empty() => {
+                    info!(
+                        route = "ws_voice_stream",
+                        engine = %engine,
+                        latency_ms,
+                        text = %text.chars().take(120).collect::<String>(),
+                        "Voice transcribed"
+                    );
+                    if early_sess.is_stale(gen_id) {
+                        continue;
                     }
-                    _ => st.orchestrator.resume_from_barge_in(),
+                    {
+                        let mut s = ws_tx.lock().await;
+                        let _ = s
+                            .send(Message::Text(
+                                json!({
+                                    "type": "transcript",
+                                    "generation_id": gen_id,
+                                    "text": text,
+                                    "raw": text,
+                                    "engine": engine,
+                                    "latency_ms": latency_ms,
+                                })
+                                .to_string(),
+                            ))
+                            .await;
+                    }
+                    if is_barge_in_stop_phrase(&text)
+                        && (st.orchestrator.is_busy() || st.desktop.status().active)
+                    {
+                        st.orchestrator.stop_current();
+                    } else {
+                        st.orchestrator.resume_from_barge_in();
+                        let orch = st.orchestrator.clone();
+                        let bm = brain_mode.clone();
+                        tokio::spawn(async move {
+                            let _ = orch.run_task(text, bm, true).await;
+                        });
+                    }
                 }
+                _ => st.orchestrator.resume_from_barge_in(),
             }
         }
     }

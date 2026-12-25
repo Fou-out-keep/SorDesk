@@ -317,13 +317,13 @@ impl Tool for HostOpsTool {
         "host_ops"
     }
     fn description(&self) -> &str {
-        "宿主机运维与剪贴板：op 支持 telemetry(显存内存状态)/privacy_on/privacy_off/lock/virtual_display/release_mouse/clipboard_read/clipboard_write"
+        "宿主机运维与剪贴板：op 支持 telemetry(显存内存状态)/privacy_on/privacy_off/lock/virtual_display/enable_portal(弹出控屏授权)/release_mouse/clipboard_read/clipboard_write"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "操作名：telemetry / privacy_on / privacy_off / lock / virtual_display / release_mouse / clipboard_read / clipboard_write" },
+                "op": { "type": "string", "description": "操作名：telemetry / privacy_on / privacy_off / lock / virtual_display / enable_portal / release_mouse / clipboard_read / clipboard_write" },
                 "text": { "type": "string", "description": "clipboard_write 时写入的文本" }
             },
             "required": ["op"]
@@ -354,6 +354,10 @@ impl Tool for HostOpsTool {
             "privacy_off" => Ok(serde_json::to_value(ctx.display_ops.set_privacy_screen(false).await)?),
             "lock" | "lock_screen" => Ok(serde_json::to_value(ctx.display_ops.lock_screen().await)?),
             "virtual_display" => Ok(serde_json::to_value(ctx.display_ops.virtual_display_status())?),
+            "enable_portal" | "enable_desktop_control" | "start_portal" => {
+                let st = ctx.desktop.start(false).await?;
+                Ok(json!({ "ok": st["active"].as_bool().unwrap_or(false), "portal": st }))
+            }
             "release_mouse" | "stop_portal" => {
                 let st = ctx.desktop.stop().await?;
                 Ok(json!({ "ok": true, "message": "已释放桌面与鼠标接管", "portal": st }))
