@@ -39,15 +39,26 @@ fn endpoint_key(url: &str) -> String {
     no_scheme.split('/').next().unwrap_or("").to_string()
 }
 
-/// Fast 30-second health circuit-breaker for offline local gateways (e.g. local KllmQ stopped):
-/// prevents repeated dead-port attempts across LLM, ASR, and GUI grounder so failover is 0ms!
+fn scoped_endpoint_key(url: &str, scope: &str, model: &str) -> String {
+    let host = endpoint_key(url);
+    if host.is_empty() {
+        return String::new();
+    }
+    let sc = scope.trim().to_lowercase();
+    let mdl = model.trim().to_lowercase();
+    format!("{host}::{sc}::{mdl}")
+}
+
+/// Fast per-service/model health circuit-breaker for offline local endpoints.
+/// Keyed by `(host:port, service_scope, model)` so on unified multi-model gateways (KllmQ / OneAPI /
+/// LiteLLM) an offline ASR or GUI sub-model NEVER trips or evicts a healthy primary LLM brain!
 fn down_cache() -> &'static Mutex<HashMap<String, Instant>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn is_endpoint_tripped(base_url: &str) -> bool {
-    let key = endpoint_key(base_url);
+pub fn is_service_tripped(base_url: &str, scope: &str, model: &str) -> bool {
+    let key = scoped_endpoint_key(base_url, scope, model);
     if key.is_empty() {
         return false;
     }
@@ -62,8 +73,8 @@ pub fn is_endpoint_tripped(base_url: &str) -> bool {
     false
 }
 
-pub fn mark_endpoint_down(base_url: &str, cooldown_secs: u64) {
-    let key = endpoint_key(base_url);
+pub fn mark_service_down(base_url: &str, scope: &str, model: &str, cooldown_secs: u64) {
+    let key = scoped_endpoint_key(base_url, scope, model);
     if key.is_empty() {
         return;
     }
@@ -72,14 +83,26 @@ pub fn mark_endpoint_down(base_url: &str, cooldown_secs: u64) {
     }
 }
 
-pub fn mark_endpoint_up(base_url: &str) {
-    let key = endpoint_key(base_url);
+pub fn mark_service_up(base_url: &str, scope: &str, model: &str) {
+    let key = scoped_endpoint_key(base_url, scope, model);
     if key.is_empty() {
         return;
     }
     if let Ok(mut map) = down_cache().lock() {
         map.remove(&key);
     }
+}
+
+pub fn is_endpoint_tripped(base_url: &str) -> bool {
+    is_service_tripped(base_url, "gateway", "")
+}
+
+pub fn mark_endpoint_down(base_url: &str, cooldown_secs: u64) {
+    mark_service_down(base_url, "gateway", "", cooldown_secs)
+}
+
+pub fn mark_endpoint_up(base_url: &str) {
+    mark_service_up(base_url, "gateway", "")
 }
 
 /// Detect desktop HTTP/HTTPS proxy from env OR Linux GNOME gsettings (critical when running under systemd!).
@@ -307,26 +330,28 @@ impl LlmProvider for OpenAiCompatibleBrain {
 
         let t0 = Instant::now();
         let resp = match req.send().await {
-            Ok(r) => {
-                mark_endpoint_up(&self.base_url);
-                r
-            }
+            Ok(r) => r,
             Err(e) => {
                 if is_local_or_lan_url(&self.base_url) {
-                    mark_endpoint_down(&self.base_url, 30);
+                    mark_service_down(&self.base_url, "llm", &self.model, 20);
                 }
                 return Err(e.into());
             }
         };
         let status = resp.status();
         if !status.is_success() {
+            let code = status.as_u16();
+            if is_local_or_lan_url(&self.base_url) && matches!(code, 502 | 503 | 504) {
+                mark_service_down(&self.base_url, "llm", &self.model, 20);
+            }
             let body = resp.text().await.unwrap_or_default();
             return Err(anyhow!(
                 "LLM HTTP {}: {}",
-                status.as_u16(),
+                code,
                 &body[..body.len().min(240)]
             ));
         }
+        mark_service_up(&self.base_url, "llm", &self.model);
 
         let mut content = String::new();
         let mut reasoning = String::new();
@@ -476,7 +501,9 @@ pub async fn probe_openai_endpoint(base_url: &str, api_key: &str, model: &str) -
 }
 
 /// Transcribe 16kHz WAV audio via an external ASR API.
-/// Supports both `openai_audio` (`/audio/transcriptions`) and `chat_audio` (`/chat/completions`).
+/// Supports both `openai_audio` (`/audio/transcriptions`) and `chat_audio` (`/chat/completions`)
+/// with automatic bidirectional protocol fallback AND per-model circuit-breaker isolation so an
+/// offline ASR sub-model on a shared gateway (e.g. KllmQ) NEVER trips the primary LLM brain!
 pub async fn transcribe_audio_api(
     base_url: &str,
     api_key: &str,
@@ -490,14 +517,38 @@ pub async fn transcribe_audio_api(
     if base.is_empty() {
         return Err(anyhow!("ASR base_url not configured"));
     }
-    if is_local_or_lan_url(base) && is_endpoint_tripped(base) {
-        return Err(anyhow!("Local ASR endpoint in 30s offline cooldown"));
-    }
     let proto = protocol.trim().to_lowercase();
     let eff_model = if model.is_empty() { "whisper-1" } else { model };
+    if is_local_or_lan_url(base) && is_service_tripped(base, "asr", eff_model) {
+        return Err(anyhow!("Local ASR model '{eff_model}' in 20s offline cooldown"));
+    }
 
     let res = if proto == "chat_audio" {
-        transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes).await
+        match transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes).await {
+            Ok(txt) => Ok(txt),
+            Err(err) => {
+                let es = err.to_string();
+                // Auto-recover when gateway explicitly requires OpenAI `/audio/transcriptions`!
+                if es.contains("HTTP 400")
+                    || es.contains("HTTP 404")
+                    || es.contains("HTTP 405")
+                    || es.contains("audio/transcriptions")
+                {
+                    transcribe_via_openai_multipart(
+                        base,
+                        api_key,
+                        eff_model,
+                        language,
+                        prompt_hint,
+                        wav_bytes,
+                    )
+                    .await
+                    .map_err(|e2| anyhow!("ASR failed (chat_audio: {err}; multipart_retry: {e2})"))
+                } else {
+                    Err(err)
+                }
+            }
+        }
     } else {
         match transcribe_via_openai_multipart(
             base,
@@ -511,18 +562,25 @@ pub async fn transcribe_audio_api(
         {
             Ok(txt) => Ok(txt),
             Err(err) if proto == "auto" || proto.is_empty() => {
-                transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes)
-                    .await
-                    .map_err(|e2| anyhow!("ASR failed (multipart: {err}; chat_audio: {e2})"))
+                let es = err.to_string();
+                // Only fall back to chat_audio if multipart endpoint itself is unsupported (not 502 upstream down)
+                if es.contains("HTTP 404") || es.contains("HTTP 405") || es.contains("HTTP 400") {
+                    transcribe_via_chat_audio(base, api_key, eff_model, prompt_hint, &wav_bytes)
+                        .await
+                        .map_err(|e2| anyhow!("ASR failed (multipart: {err}; chat_audio: {e2})"))
+                } else {
+                    Err(err)
+                }
             }
             Err(err) => Err(err),
         }
     };
 
     if res.is_err() && is_local_or_lan_url(base) {
-        mark_endpoint_down(base, 30);
+        // Isolate cooldown strictly to `("asr", eff_model)` so primary LLM on the same port stays 100% untouched!
+        mark_service_down(base, "asr", eff_model, 20);
     } else if res.is_ok() {
-        mark_endpoint_up(base);
+        mark_service_up(base, "asr", eff_model);
     }
     res
 }
@@ -644,5 +702,23 @@ mod tests {
         assert!(is_local_or_lan_url("http://127.0.0.1:11434/v1"));
         assert!(is_local_or_lan_url("http://192.168.1.20:8000/v1"));
         assert!(!is_local_or_lan_url("https://api.openai.com/v1"));
+    }
+
+    #[test]
+    fn test_circuit_breaker_isolates_asr_from_primary_llm_on_shared_gateway() {
+        let gw = "http://127.0.0.1:8731/v1";
+        mark_service_up(gw, "llm", "kllmq-qwen4-35b-a3b");
+        mark_service_up(gw, "asr", "Qwen3-ASR-1.7B");
+
+        // Tripping an offline ASR sub-model on the unified gateway MUST NOT trip the healthy LLM brain!
+        mark_service_down(gw, "asr", "Qwen3-ASR-1.7B", 20);
+        assert!(is_service_tripped(gw, "asr", "Qwen3-ASR-1.7B"));
+        assert!(
+            !is_service_tripped(gw, "llm", "kllmq-qwen4-35b-a3b"),
+            "ASR failure must NEVER trip primary LLM on shared gateway!"
+        );
+
+        mark_service_up(gw, "asr", "Qwen3-ASR-1.7B");
+        assert!(!is_service_tripped(gw, "asr", "Qwen3-ASR-1.7B"));
     }
 }

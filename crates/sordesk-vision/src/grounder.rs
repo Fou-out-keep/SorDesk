@@ -50,13 +50,18 @@ fn is_local_url(url: &str) -> bool {
         || host.starts_with("172.17.")
 }
 
-fn endpoint_key(url: &str) -> String {
+fn endpoint_model_key(url: &str, model: &str) -> String {
     let low = url.trim().to_lowercase();
     let stripped = low
         .strip_prefix("http://")
         .or_else(|| low.strip_prefix("https://"))
         .unwrap_or(&low);
-    stripped.split('/').next().unwrap_or("").to_string()
+    let host = stripped.split('/').next().unwrap_or("");
+    if host.is_empty() {
+        String::new()
+    } else {
+        format!("{host}::{}", model.trim().to_lowercase())
+    }
 }
 
 fn grounder_down_cache() -> &'static Mutex<HashMap<String, Instant>> {
@@ -64,8 +69,8 @@ fn grounder_down_cache() -> &'static Mutex<HashMap<String, Instant>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn is_tripped(base_url: &str) -> bool {
-    let key = endpoint_key(base_url);
+fn is_tripped(base_url: &str, model: &str) -> bool {
+    let key = endpoint_model_key(base_url, model);
     if key.is_empty() {
         return false;
     }
@@ -80,8 +85,8 @@ fn is_tripped(base_url: &str) -> bool {
     false
 }
 
-fn mark_down(base_url: &str, secs: u64) {
-    let key = endpoint_key(base_url);
+fn mark_down(base_url: &str, model: &str, secs: u64) {
+    let key = endpoint_model_key(base_url, model);
     if !key.is_empty() {
         if let Ok(mut map) = grounder_down_cache().lock() {
             map.insert(key, Instant::now() + Duration::from_secs(secs));
@@ -89,8 +94,8 @@ fn mark_down(base_url: &str, secs: u64) {
     }
 }
 
-fn mark_up(base_url: &str) {
-    let key = endpoint_key(base_url);
+fn mark_up(base_url: &str, model: &str) {
+    let key = endpoint_model_key(base_url, model);
     if !key.is_empty() {
         if let Ok(mut map) = grounder_down_cache().lock() {
             map.remove(&key);
@@ -301,7 +306,7 @@ impl GuiGrounder {
         };
 
         if let Some(ep) = gui_ep {
-            let tripped = is_local_url(&ep.0) && is_tripped(&ep.0);
+            let tripped = is_local_url(&ep.0) && is_tripped(&ep.0, &ep.2);
             if !tripped && !(prefer_cloud && is_local_url(&ep.0) && cloud_ep.is_some()) {
                 out.push(ep);
             } else if cloud_ep.is_none() {
@@ -356,25 +361,26 @@ impl GuiGrounder {
             req = req.bearer_auth(api_key);
         }
         let resp = match req.send().await {
-            Ok(r) => {
-                mark_up(base_url);
-                r
-            }
+            Ok(r) => r,
             Err(e) => {
                 if is_local_url(base_url) {
-                    mark_down(base_url, 30);
+                    mark_down(base_url, model, 20);
                 }
                 return Err(e.into());
             }
         };
         if !resp.status().is_success() {
             let st = resp.status().as_u16();
+            if is_local_url(base_url) && matches!(st, 502 | 503 | 504) {
+                mark_down(base_url, model, 20);
+            }
             let body = resp.text().await.unwrap_or_default();
             return Err(anyhow!(
                 "GUI Grounder HTTP {st}: {}",
                 &body[..body.len().min(180)]
             ));
         }
+        mark_up(base_url, model);
         let body: Value = resp.json().await?;
         let text = body["choices"][0]["message"]["content"]
             .as_str()
@@ -397,7 +403,7 @@ impl GuiGrounder {
     ) -> Result<(f64, f64, String)> {
         let mut last_err = String::from("无可用 GUI 视觉定位接口");
         for (url, key, model) in candidates {
-            if is_local_url(url) && is_tripped(url) && candidates.len() > 1 {
+            if is_local_url(url) && is_tripped(url, model) && candidates.len() > 1 {
                 continue;
             }
             match Self::query_once(

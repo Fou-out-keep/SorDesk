@@ -13,8 +13,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sordesk_agent::{
-    classify_partial_speech, execute_ptc_action, is_barge_in_stop_phrase, is_endpoint_tripped,
-    is_local_or_lan_url, probe_openai_endpoint, transcribe_audio_api, AgentOrchestrator,
+    classify_partial_speech, execute_ptc_action, is_barge_in_stop_phrase, is_local_or_lan_url,
+    is_service_tripped, probe_openai_endpoint, transcribe_audio_api, AgentOrchestrator,
     EarlyAction, EarlyDecisionSession, McpBridge, PlaybookRegistry, ToolContext, ToolRegistry,
     WorkspaceIndex,
 };
@@ -121,9 +121,14 @@ async fn transcribe_unified(
     let (asr_url, asr_key, asr_model, _) = cfg.resolved_asr_endpoint();
     let hint = st.workspace.read().await.hotwords_prompt_hint();
 
+    let eff_asr_model = if asr_model.is_empty() {
+        "whisper-1".to_string()
+    } else {
+        asr_model.clone()
+    };
     let skip_external = !asr_url.is_empty()
         && is_local_or_lan_url(&asr_url)
-        && is_endpoint_tripped(&asr_url);
+        && is_service_tripped(&asr_url, "asr", &eff_asr_model);
 
     if !asr_url.is_empty() && !skip_external {
         match transcribe_audio_api(

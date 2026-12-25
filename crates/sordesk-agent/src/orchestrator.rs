@@ -1,6 +1,6 @@
 use crate::instant::{match_instant_command, InstantCommand};
 use crate::llm::{
-    is_endpoint_tripped, is_local_or_lan_url, LlmProvider, OpenAiCompatibleBrain,
+    is_local_or_lan_url, is_service_tripped, LlmProvider, OpenAiCompatibleBrain,
 };
 use crate::playbooks::PlaybookRegistry;
 use crate::policy::{select_policy, PlannedTurn};
@@ -902,7 +902,14 @@ impl AgentOrchestrator {
                 }
             } else {
                 let local_down = is_local_or_lan_url(&cfg.local_llm_base_url)
-                    && is_endpoint_tripped(&cfg.local_llm_base_url);
+                    && is_service_tripped(&cfg.local_llm_base_url, "llm", &cfg.local_llm_model);
+                if local_down {
+                    warn!(
+                        model = %cfg.local_llm_model,
+                        base_url = %cfg.local_llm_base_url,
+                        "Primary local LLM in short cooldown; falling back to cloud backup"
+                    );
+                }
                 if has_local && !local_down {
                     list.push(local_ep.clone());
                 }

@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-agent"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1868,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-eval"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "image",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-hub"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-platform"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-protocol"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "sordesk-vision"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "async-trait",

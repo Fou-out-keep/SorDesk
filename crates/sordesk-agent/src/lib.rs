@@ -19,9 +19,10 @@ pub use grounding_router::{
 };
 pub use instant::{is_barge_in_stop_phrase, match_instant_command, InstantCommand};
 pub use llm::{
-    extract_streaming_thought, is_endpoint_tripped, is_local_or_lan_url, mark_endpoint_down,
-    mark_endpoint_up, probe_openai_endpoint, shared_http_client, transcribe_audio_api,
-    BrainResponse, LlmProvider, OpenAiCompatibleBrain,
+    extract_streaming_thought, is_endpoint_tripped, is_local_or_lan_url, is_service_tripped,
+    mark_endpoint_down, mark_endpoint_up, mark_service_down, mark_service_up,
+    probe_openai_endpoint, shared_http_client, transcribe_audio_api, BrainResponse, LlmProvider,
+    OpenAiCompatibleBrain,
 };
 pub use mcp::McpBridge;
 pub use orchestrator::{needs_screen_vision, AgentOrchestrator};
