@@ -1,5 +1,5 @@
 diff --git a/flutter/android/app/src/main/AndroidManifest.xml b/flutter/android/app/src/main/AndroidManifest.xml
-index e078818..89cdf55 100644
+index e078818..c18913d 100644
 --- a/flutter/android/app/src/main/AndroidManifest.xml
 +++ b/flutter/android/app/src/main/AndroidManifest.xml
 @@ -15,6 +15,7 @@
@@ -10,15 +10,17 @@ index e078818..89cdf55 100644
      <uses-permission android:name="android.permission.WAKE_LOCK" />
      <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
      <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-@@ -29,7 +30,7 @@
+@@ -29,8 +30,8 @@
      <application
          android:name=".MainApplication"
          android:icon="@mipmap/ic_launcher"
 -        android:label="RustDesk"
-+        android:label="RustDesk AI"
-         android:roundIcon="@mipmap/ic_launcher"
+-        android:roundIcon="@mipmap/ic_launcher"
++        android:label="SorDesk AI"
++        android:roundIcon="@mipmap/ic_launcher_round"
          android:supportsRtl="true">
  
+         <receiver
 diff --git a/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt b/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt
 index 276188f..4c6cacb 100644
 --- a/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt
@@ -47,16 +49,6 @@ index 276188f..4c6cacb 100644
          documentPicker.close()
          Log.e(logTag, "onDestroy")
          // The process can outlive the UI whenever something keeps it alive:
-diff --git a/flutter/android/gradle.properties b/flutter/android/gradle.properties
-index 804b29b..3121775 100644
---- a/flutter/android/gradle.properties
-+++ b/flutter/android/gradle.properties
-@@ -1,4 +1,4 @@
--org.gradle.jvmargs=-Xmx1024M
-+org.gradle.jvmargs=-Xmx2g
- android.useAndroidX=true
- android.enableJetifier=true
- org.gradle.daemon=false
 diff --git a/flutter/lib/common/widgets/remote_input.dart b/flutter/lib/common/widgets/remote_input.dart
 index 1e2daac..dc5ca7d 100644
 --- a/flutter/lib/common/widgets/remote_input.dart
@@ -104,7 +96,7 @@ index 1e2daac..dc5ca7d 100644
    }
  }
 diff --git a/flutter/lib/desktop/pages/desktop_home_page.dart b/flutter/lib/desktop/pages/desktop_home_page.dart
-index 71e3ede..3c83be6 100644
+index 71e3ede..9801f3a 100644
 --- a/flutter/lib/desktop/pages/desktop_home_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_home_page.dart
 @@ -6,6 +6,8 @@ import 'package:auto_size_text/auto_size_text.dart';
@@ -169,7 +161,7 @@ index 71e3ede..3c83be6 100644
 +                              Row(
 +                                children: [
 +                                  Text(
-+                                    'AI 控屏',
++                                    'SorDesk AI',
 +                                    style: TextStyle(
 +                                      fontSize: 13,
 +                                      color: textColor?.withOpacity(0.55),
@@ -363,10 +355,10 @@ index ff5dc82..6f566a0 100644
            _buildRemoteIDTextField(),
          ])),
 diff --git a/flutter/lib/mobile/pages/remote_page.dart b/flutter/lib/mobile/pages/remote_page.dart
-index 331be08..7b3afda 100644
+index 331be08..c64c1b6 100644
 --- a/flutter/lib/mobile/pages/remote_page.dart
 +++ b/flutter/lib/mobile/pages/remote_page.dart
-@@ -22,7 +22,9 @@ import '../../models/input_model.dart';
+@@ -22,9 +22,12 @@ import '../../models/input_model.dart';
  import '../../models/model.dart';
  import '../../models/platform_model.dart';
  import '../../models/shortcut_model.dart';
@@ -375,8 +367,11 @@ index 331be08..7b3afda 100644
 +import '../widgets/ai_voice_overlay.dart';
  import '../widgets/dialog.dart';
  import '../widgets/custom_scale_widget.dart';
++import 'terminal_page.dart';
  
-@@ -103,6 +105,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+ final initText = '1' * 1024;
+ 
+@@ -103,6 +106,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
    final FocusNode _mobileFocusNode = FocusNode();
    final FocusNode _physicalFocusNode = FocusNode();
    var _showEdit = false; // use soft keyboard
@@ -384,7 +379,7 @@ index 331be08..7b3afda 100644
  
    Worker? _waylandKeyboardGateWorker;
    bool _waylandKeyboardGateInitialized = false;
-@@ -283,11 +286,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -283,11 +287,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
          ),
        );
  
@@ -429,7 +424,7 @@ index 331be08..7b3afda 100644
            gFFI.ffiModel.pi.version.isNotEmpty) {
          gFFI.invokeMethod("enable_soft_keyboard", false);
        }
-@@ -313,7 +348,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -313,7 +349,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
        _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
              overlays: SystemUiOverlay.values);
@@ -440,7 +435,7 @@ index 331be08..7b3afda 100644
        });
      }
      // update for Scaffold
-@@ -592,12 +629,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -592,12 +630,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
      return RawPointerMouseRegion(
        cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
        inputModel: inputModel,
@@ -456,7 +451,7 @@ index 331be08..7b3afda 100644
                child: child)
            : child,
      );
-@@ -685,6 +723,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -685,6 +724,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                    ))
                          ]) +
                    [
@@ -477,7 +472,7 @@ index 331be08..7b3afda 100644
                      IconButton(
                        color: Colors.white,
                        icon: Icon(Icons.more_vert),
-@@ -732,6 +784,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -732,6 +785,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
            FloatingMouse(
              ffi: gFFI,
            ),
@@ -489,6 +484,27 @@ index 331be08..7b3afda 100644
 +                    sendProtocolMessage: (msg) =>
 +                        bind.sessionSendChat(sessionId: sessionId, text: msg),
 +                    onSoftKeyboardToggle: _setAiSoftKeyboardEnabled,
++                    onOpenTerminal: () async {
++                      await _setAiSoftKeyboardEnabled(true);
++                      try {
++                        await Navigator.push(
++                          context,
++                          MaterialPageRoute(
++                            builder: (_) => TerminalPage(
++                              id: widget.id,
++                              loginMethod: widget.loginMethod,
++                              password: widget.password,
++                              isSharedPassword: widget.isSharedPassword,
++                              forceRelay: widget.forceRelay,
++                            ),
++                          ),
++                        );
++                      } finally {
++                        if (mounted) {
++                          await _setAiSoftKeyboardEnabled(false);
++                        }
++                      }
++                    },
 +                  )
 +                : const SizedBox.shrink()),
 +          ),
@@ -496,7 +512,7 @@ index 331be08..7b3afda 100644
  
    Widget getBodyForMobile() {
 diff --git a/flutter/lib/mobile/pages/settings_page.dart b/flutter/lib/mobile/pages/settings_page.dart
-index 7fb7810..b6dfbd4 100644
+index 7fb7810..a6f5c28 100644
 --- a/flutter/lib/mobile/pages/settings_page.dart
 +++ b/flutter/lib/mobile/pages/settings_page.dart
 @@ -647,7 +647,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
@@ -527,15 +543,15 @@ index 7fb7810..b6dfbd4 100644
 -                  await launchUrl(Uri.parse(url));
 -                },
 -                title: Text('${translate('Version')}: $version'),
--                value: Padding(
-+                title: Text('Recommend AI v2.6.0 (RustDesk $version)'),
-+                value: const Padding(
-                   padding: EdgeInsets.symmetric(vertical: 8),
++                title: Text('SorDesk AI v2.7.0'),
+                 value: Padding(
+-                  padding: EdgeInsets.symmetric(vertical: 8),
 -                  child: Text('rustdesk.com',
 -                      style: TextStyle(
 -                        decoration: TextDecoration.underline,
 -                      )),
-+                  child: Text('AI 语音控屏定制版 · 端到端加密'),
++                  padding: const EdgeInsets.symmetric(vertical: 8),
++                  child: Text('基于开源 RustDesk $version (AGPL-3.0) · AI 语音控屏'),
                  ),
 -                leading: Icon(Icons.info)),
 +                leading: Icon(Icons.auto_awesome)),
@@ -577,18 +593,3 @@ index 1f0baf1..fbace14 100644
      if (desktopType == DesktopType.cm) {
        await showCmWindow();
      }
-diff --git a/flutter/pubspec.lock b/flutter/pubspec.lock
-index 77a8af8..882722f 100644
---- a/flutter/pubspec.lock
-+++ b/flutter/pubspec.lock
-@@ -339,8 +339,8 @@ packages:
-     dependency: "direct main"
-     description:
-       path: "."
--      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
--      resolved-ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
-+      ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
-+      resolved-ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
-       url: "https://github.com/rustdesk-org/rustdesk_desktop_multi_window"
-     source: git
-     version: "0.1.0"

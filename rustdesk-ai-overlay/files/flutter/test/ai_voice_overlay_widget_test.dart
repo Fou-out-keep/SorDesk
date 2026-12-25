@@ -57,6 +57,7 @@ void main() {
     );
 
     bool canvasTapped = false;
+    bool terminalOpened = false;
     final sent = <String>[];
     final kbStates = <bool>[];
 
@@ -81,6 +82,9 @@ void main() {
                     sendProtocolMessage: (msg) => sent.add(msg),
                     onSoftKeyboardToggle: (enable) async {
                       kbStates.add(enable);
+                    },
+                    onOpenTerminal: () async {
+                      terminalOpened = true;
                     },
                   ),
                 ),
@@ -170,6 +174,9 @@ void main() {
                 sendProtocolMessage: (msg) => sent.add(msg),
                 onSoftKeyboardToggle: (enable) async {
                   kbStates.add(enable);
+                },
+                onOpenTerminal: () async {
+                  terminalOpened = true;
                 },
               ),
             ),
@@ -273,6 +280,42 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump(const Duration(milliseconds: 120));
     expect(kbStates.last, isFalse);
+
+    // 11. Test v2.7 SorDesk AI Quick Ops Pill Bar (instant telemetry, direct terminal, privacy toggle)
+    expect(find.text('SorDesk AI'), findsOneWidget);
+    expect(find.byKey(const Key('rdai_quick_ops_bar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('rdai_ops_terminal')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(terminalOpened, isTrue);
+
+    await tester.tap(find.byKey(const Key('rdai_ops_telemetry')));
+    await tester.pump(const Duration(milliseconds: 80));
+    final telReqRaw = sent.lastWhere((m) => m.contains('"op":"ops_action"') && m.contains('"telemetry"'));
+    final telReqId = RegExp(r'"req_id":"([^"]+)"').firstMatch(telReqRaw)!.group(1)!;
+    await ai.handleIncoming(
+      id: 1,
+      isClientMode: true,
+      text:
+          '__RDAI_EVT__:{"type":"ops_result","req_id":"$telReqId","ok":true,"privacy":{"enabled":false},"summary":"SorDesk AI 主机状态\\n• AMD GTT: 0.6 / 96.0 GiB · 46°C"}',
+      sendReply: (_) {},
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.textContaining('AMD GTT: 0.6 / 96.0 GiB'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('rdai_ops_privacy')));
+    await tester.pump(const Duration(milliseconds: 80));
+    final privReqRaw = sent.lastWhere((m) => m.contains('"op":"ops_action"') && m.contains('"privacy_toggle"'));
+    final privReqId = RegExp(r'"req_id":"([^"]+)"').firstMatch(privReqRaw)!.group(1)!;
+    await ai.handleIncoming(
+      id: 1,
+      isClientMode: true,
+      text:
+          '__RDAI_EVT__:{"type":"ops_result","req_id":"$privReqId","ok":true,"enabled":true,"message":"已开启隐私息屏"}',
+      sendReply: (_) {},
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(ai.privacyScreenOn.value, isTrue);
+    expect(find.text('隐私屏·开'), findsOneWidget);
 
     // Drain any toast notice timer cleanly
     await tester.pump(const Duration(seconds: 4));

@@ -50,6 +50,9 @@ class AiBridge {
   final Rxn<Map<String, dynamic>> pendingConfirm = Rxn<Map<String, dynamic>>();
   final Rxn<Map<String, dynamic>> pendingClarify = Rxn<Map<String, dynamic>>();
   final RxBool localHubOnline = false.obs;
+  final RxBool privacyScreenOn = false.obs;
+  final RxBool opsBusy = false.obs;
+  final RxMap<String, dynamic> hostTelemetry = <String, dynamic>{}.obs;
   final Map<String, Completer<Map<String, dynamic>>> _rpcPending = {};
   int _rpcSeq = 0;
 
@@ -159,6 +162,7 @@ class AiBridge {
       final localApp = Platform.environment['LOCALAPPDATA'] ?? '';
       final hubRoots = <String>[
         '$exeDir\\hub',
+        if (localApp.isNotEmpty) '$localApp\\SorDeskAI\\hub',
         if (localApp.isNotEmpty) '$localApp\\RecommendAI\\hub',
       ];
       for (final root in hubRoots) {
@@ -190,6 +194,51 @@ class AiBridge {
     } catch (_) {}
     localHubOnline.value = false;
     return false;
+  }
+
+  /// Run instant host quick-ops action over encrypted __RDAI__ RPC (0-LLM, <50ms):
+  /// `telemetry` | `privacy_toggle` | `privacy_on` | `privacy_off` | `lock_screen` | `portal_reauth` | `virtual_display_status`
+  Future<Map<String, dynamic>> runHostOpsAction(String action) async {
+    if (opsBusy.value) {
+      return {'ok': false, 'error': '操作进行中'};
+    }
+    opsBusy.value = true;
+    try {
+      final res = await _sendRpc(
+        {'op': 'ops_action', 'action': action},
+        timeout: const Duration(seconds: 8),
+      );
+      if (action == 'telemetry') {
+        if (res['ok'] == true) {
+          hostTelemetry.assignAll(res);
+          if (res['privacy'] is Map) {
+            privacyScreenOn.value = res['privacy']['enabled'] == true;
+          }
+          final summary = (res['summary'] ?? '').toString().trim();
+          if (summary.isNotEmpty) {
+            _appendFeed(AiFeedItem(kind: 'assistant', text: summary, tag: '极速运维'));
+          }
+        } else {
+          showNotice((res['error'] ?? '获取主机状态失败').toString());
+        }
+      } else if (action.startsWith('privacy_')) {
+        if (res['ok'] == true) {
+          privacyScreenOn.value = res['enabled'] == true;
+          showNotice((res['message'] ?? (privacyScreenOn.value ? '已开启隐私屏' : '已关闭隐私屏')).toString());
+        } else {
+          showNotice((res['error'] ?? '隐私屏切换失败').toString());
+        }
+      } else {
+        final msg = (res['message'] ?? res['error'] ?? (res['ok'] == true ? '已执行' : '操作失败')).toString();
+        showNotice(msg);
+      }
+      return res;
+    } catch (e) {
+      showNotice('主机运维指令失败: $e');
+      return {'ok': false, 'error': '$e'};
+    } finally {
+      opsBusy.value = false;
+    }
   }
 
   /// Fetch unified host settings + built-in base status (Single Source of Truth = Controlled Host).
@@ -662,7 +711,8 @@ class AiBridge {
     final type = (evt['type'] ?? '').toString();
     if (type == 'settings_data' ||
         type == 'settings_saved' ||
-        type == 'settings_test_result') {
+        type == 'settings_test_result' ||
+        type == 'ops_result') {
       final rid = (evt['req_id'] ?? '').toString();
       final comp = _rpcPending.remove(rid);
       if (comp != null && !comp.isCompleted) {
@@ -878,6 +928,7 @@ class AiBridge {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = [
       Platform.environment['RUSTDESK_AI_TOKEN_FILE'] ?? '',
+      if (localApp.isNotEmpty) '$localApp\\SorDeskAI\\hub\\data\\auth_token.txt',
       if (localApp.isNotEmpty) '$localApp\\RecommendAI\\hub\\data\\auth_token.txt',
       '$exeDir${Platform.pathSeparator}hub${Platform.pathSeparator}data${Platform.pathSeparator}auth_token.txt',
       if (home.isNotEmpty) '$home/.config/recommend/auth_token.txt',
@@ -1332,6 +1383,39 @@ class AiBridge {
           'req_id': reqId,
           'ok': false,
           'detail': '$e',
+        });
+      }
+      return;
+    }
+
+    if (op == 'ops_action') {
+      final reqId = (req['req_id'] ?? '').toString();
+      final action = (req['action'] ?? 'telemetry').toString();
+      try {
+        final resp = await http
+            .post(
+              Uri.parse('$_hubBaseUrl/api/ops/action'),
+              headers: _hubHeaders(jsonContent: true),
+              body: jsonEncode({'action': action}),
+            )
+            .timeout(const Duration(seconds: 6));
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          _sendHostEvt(connId, {'type': 'ops_result', 'req_id': reqId, ...data});
+        } else {
+          _sendHostEvt(connId, {
+            'type': 'ops_result',
+            'req_id': reqId,
+            'ok': false,
+            'error': '宿主接口返回 ${resp.statusCode}',
+          });
+        }
+      } catch (e) {
+        _sendHostEvt(connId, {
+          'type': 'ops_result',
+          'req_id': reqId,
+          'ok': false,
+          'error': '$e',
         });
       }
       return;

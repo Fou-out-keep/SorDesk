@@ -20,12 +20,14 @@ class AiVoiceOverlay extends StatefulWidget {
   final String sessionKey;
   final void Function(String text) sendProtocolMessage;
   final Future<void> Function(bool enable)? onSoftKeyboardToggle;
+  final Future<void> Function()? onOpenTerminal;
 
   const AiVoiceOverlay({
     Key? key,
     required this.sessionKey,
     required this.sendProtocolMessage,
     this.onSoftKeyboardToggle,
+    this.onOpenTerminal,
   }) : super(key: key);
 
   @override
@@ -364,6 +366,8 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                             _buildSheetHeader(compactKb: compactKb, isDark: isDark),
                             if (!compactKb) ...[
                               _buildBrainSegmentedControl(isDark: isDark),
+                              const SizedBox(height: 6),
+                              _buildQuickOpsBar(isDark: isDark),
                               const SizedBox(height: 6),
                               Divider(height: 1, color: dividerColor),
                             ],
@@ -819,7 +823,7 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
                           ),
                           const SizedBox(width: 7),
                           Text(
-                            compactKb ? 'AI 控屏' : 'AI 语音控屏',
+                            'SorDesk AI',
                             style: TextStyle(
                               color: titleColor,
                               fontSize: compactKb ? 13 : 14.5,
@@ -967,6 +971,147 @@ class _AiVoiceOverlayState extends State<AiVoiceOverlay>
         ),
       ),
     );
+  }
+
+  Future<void> _confirmLockScreen() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('锁定远程电脑？'),
+        content: const Text('将立即锁定被控主机桌面，远程查看需重新输入电脑系统密码解锁。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认锁屏'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      unawaited(_ai.runHostOpsAction('lock_screen'));
+    }
+  }
+
+  Widget _buildQuickOpsBar({bool isDark = true}) {
+    final pillBg = isDark ? _kRdDarkCard : _kRdLightCard;
+    final pillBorder = isDark ? Colors.white12 : _kRdLightBorder;
+    final textColor = isDark ? Colors.white70 : Colors.black87;
+
+    return Obx(() {
+      final privOn = _ai.privacyScreenOn.value;
+      final busy = _ai.opsBusy.value;
+
+      Widget pill({
+        required Key key,
+        required IconData icon,
+        required String label,
+        required VoidCallback onTap,
+        bool active = false,
+        Color? activeColor,
+      }) {
+        final ac = activeColor ?? _kRdAccent;
+        return Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: Material(
+            color: active ? ac.withOpacity(isDark ? 0.24 : 0.14) : pillBg,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              key: key,
+              borderRadius: BorderRadius.circular(8),
+              onTap: busy
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onTap();
+                    },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: active ? ac.withOpacity(0.75) : pillBorder,
+                    width: 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 13.5,
+                      color: active ? ac : _kRdAccent,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: active ? ac : textColor,
+                        fontSize: 11.5,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return SizedBox(
+        height: 29,
+        child: ListView(
+          key: const Key('rdai_quick_ops_bar'),
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          children: [
+            pill(
+              key: const Key('rdai_ops_telemetry'),
+              icon: Icons.memory_rounded,
+              label: '显存/状态',
+              onTap: () => unawaited(_ai.runHostOpsAction('telemetry')),
+            ),
+            if (widget.onOpenTerminal != null)
+              pill(
+                key: const Key('rdai_ops_terminal'),
+                icon: Icons.terminal_rounded,
+                label: '远程终端',
+                onTap: () => unawaited(widget.onOpenTerminal!.call()),
+              ),
+            pill(
+              key: const Key('rdai_ops_privacy'),
+              icon: privOn
+                  ? Icons.visibility_off_rounded
+                  : Icons.visibility_outlined,
+              label: privOn ? '隐私屏·开' : '隐私屏',
+              active: privOn,
+              activeColor: const Color(0xFF16A34A),
+              onTap: () => unawaited(_ai.runHostOpsAction('privacy_toggle')),
+            ),
+            pill(
+              key: const Key('rdai_ops_lock'),
+              icon: Icons.lock_outline_rounded,
+              label: '锁屏',
+              onTap: () => unawaited(_confirmLockScreen()),
+            ),
+            pill(
+              key: const Key('rdai_ops_portal'),
+              icon: Icons.screen_share_outlined,
+              label: '控屏授权',
+              onTap: () => unawaited(_ai.runHostOpsAction('portal_reauth')),
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   Widget _buildConfirmBanner() {

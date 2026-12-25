@@ -1024,3 +1024,58 @@ def test_v210_windows_cross_platform_adapter():
     assert "Ctrl+L" in get_app_playbook_hint({"app": "explorer", "title": "此电脑"})
     assert "run_shell" in get_app_playbook_hint({"app": "WindowsTerminal", "title": "PowerShell"})
     assert "desktop_video_seek" in get_app_playbook_hint({"app": "msedge", "title": "Bilibili"})
+
+
+def test_v211_quick_ops_privacy_and_virtual_display():
+    """
+    Verify SorDesk AI v2.7.0 Quick Ops telemetry, privacy screen (mocked safely), and virtual display probe:
+      1) get_quick_ops_telemetry runs in <150ms with 0 LLM calls and formats RAM/Disk/GPU/Portal/Privacy summary
+      2) virtual_display_status returns complete Linux VKMS / Windows IDD metadata
+      3) set_privacy_screen & lock_screen invoke correct OS command cleanly (mocked so test never blanks screen!)
+    """
+    import subprocess
+    from app.display_ctl import HostDisplayOps
+
+    ops = HostDisplayOps()
+    tel = ops.get_quick_ops_telemetry(
+        portal_status={"active": True, "width": 1920, "height": 1080, "state": "active"},
+        llm_model="test-vlm",
+        asr_engine="SenseVoice-Small",
+    )
+    assert tel["ok"] is True
+    assert tel["latency_ms"] < 250.0, f"Telemetry too slow: {tel['latency_ms']}ms"
+    assert tel["ram"]["total_gib"] > 0 and tel["disk"]["total_gib"] > 0
+    assert "SorDesk AI 主机状态" in tel["summary"]
+    assert "1920×1080" in tel["summary"]
+
+    vd = ops.virtual_display_status()
+    assert vd["driver"] in ("vkms", "RustDeskIddDriver / Amyuni IDD")
+    assert "setup_script" in vd and "hint" in vd
+
+    # Safely mock subprocess.run to verify GNOME Mutter PowerSaveMode + ScreenSaver.Lock calls without blanking host display!
+    calls: list[list[str]] = []
+    orig_run = subprocess.run
+
+    def _fake_run(cmd, *a, **kw):
+        calls.append(list(cmd))
+
+        class _R:
+            returncode = 0
+            stdout = "(<int32 0>,)"
+            stderr = ""
+
+        return _R()
+
+    subprocess.run = _fake_run  # type: ignore[assignment]
+    try:
+        r_on = ops.set_privacy_screen(True)
+        assert r_on["ok"] is True and r_on["enabled"] is True
+        r_off = ops.set_privacy_screen(False)
+        assert r_off["ok"] is True and r_off["enabled"] is False
+        r_lock = ops.lock_screen()
+        assert r_lock["ok"] is True
+        assert any("PowerSaveMode" in " ".join(c) and "<int32 1>" in " ".join(c) for c in calls), calls
+        assert any("PowerSaveMode" in " ".join(c) and "<int32 0>" in " ".join(c) for c in calls), calls
+        assert any("ScreenSaver.Lock" in " ".join(c) or "lock-session" in " ".join(c) for c in calls), calls
+    finally:
+        subprocess.run = orig_run  # type: ignore[assignment]

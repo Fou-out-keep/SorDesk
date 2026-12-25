@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Recommend AI — One-Line Ubuntu / Debian Linux Installer
+# SorDesk AI — One-Line Ubuntu / Debian Linux Installer
 # Usage:
 #   curl -fsSL https://gitee.com/keep__out/recommend/raw/main/scripts/install_linux.sh | bash
 set -euo pipefail
 
-VERSION="${RECOMMEND_VERSION:-v2.6.0}"
-REPO_URL="${RECOMMEND_REPO_URL:-https://gitee.com/keep__out/recommend}"
-INSTALL_DIR="${RECOMMEND_DIR:-$HOME/recommend-ai}"
+VERSION="${SORDESK_VERSION:-v2.7.0}"
+REPO_URL="${SORDESK_REPO_URL:-https://gitee.com/keep__out/recommend}"
+INSTALL_DIR="${SORDESK_DIR:-$HOME/sordesk-ai}"
 
 echo "============================================================"
-echo "  Recommend AI ${VERSION} — Ubuntu / Debian 一键安装"
+echo "  SorDesk AI ${VERSION} — Ubuntu / Debian 一键安装"
 echo "============================================================"
 
 if [ ! -d "$INSTALL_DIR/.git" ]; then
@@ -23,8 +23,8 @@ fi
 echo "[2/4] 安装 Python 虚拟环境与 250 MB 纯 CPU 零配置底座 ..."
 bash "$INSTALL_DIR/scripts/setup.sh"
 
-echo "[3/4] 下载并安装 RustDesk AI Linux 客户端 (.deb) ..."
-DEB_NAME="rustdesk-ai-${VERSION}-linux-amd64.deb"
+echo "[3/4] 下载并安装 SorDesk AI Linux 客户端 (.deb) ..."
+DEB_NAME="sordesk-ai-${VERSION}-linux-amd64.deb"
 DEB_URL="${REPO_URL}/releases/download/${VERSION}/${DEB_NAME}"
 TMP_DEB="/tmp/${DEB_NAME}"
 if curl -fL "$DEB_URL" -o "$TMP_DEB"; then
@@ -38,7 +38,7 @@ echo "[4/4] 注册并启动 systemd 用户后台引擎 (recommend-hub.service) .
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/recommend-hub.service" <<EOF
 [Unit]
-Description=Recommend AI Voice & Desktop Control Hub
+Description=SorDesk AI Voice & Desktop Control Hub
 After=graphical-session.target xdg-desktop-portal.service network-online.target
 PartOf=graphical-session.target
 
@@ -68,5 +68,5 @@ systemctl --user daemon-reload
 systemctl --user enable --now recommend-hub.service
 
 echo ""
-echo "✅ Recommend AI ${VERSION} 安装完成！"
-echo "   下一步：打开桌面端 RustDesk AI → 左侧栏「AI 控屏」→ 填入主大脑 API URL/Key 即可使用。"
+echo "✅ SorDesk AI ${VERSION} 安装完成！"
+echo "   下一步：打开桌面端 SorDesk AI → 左侧栏「SorDesk AI」→ 填入主大脑 API URL/Key 即可使用。"

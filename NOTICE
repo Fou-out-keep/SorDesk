@@ -1,0 +1,13 @@
+SorDesk AI — Attribution & Open-Source Notice (AGPL-3.0)
+
+SorDesk AI is an independent open-source remote desktop and AI voice control
+suite that incorporates a customized client derivative based on RustDesk
+(https://github.com/rustdesk/rustdesk, commit c8fcee5 / v1.5.5).
+
+- Upstream RustDesk Copyright: RustDesk Contributors
+- License: GNU Affero General Public License v3.0 (AGPL-3.0)
+- Full incremental client patch and custom AI source files are published
+  under AGPL-3.0 in `rustdesk-ai-overlay/`.
+
+"SorDesk AI" and the SorDesk AI icon/brand assets are original to this project
+and are not affiliated with or endorsed by RustDesk.

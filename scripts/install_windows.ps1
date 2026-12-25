@@ -1,17 +1,17 @@
-﻿# Recommend AI — One-Line Windows 10/11 Installer (PowerShell)
+﻿# SorDesk AI — One-Line Windows 10/11 Installer (PowerShell)
 # Usage:
 #   irm https://gitee.com/keep__out/recommend/raw/main/scripts/install_windows.ps1 | iex
 param(
-    [string]$Version = "v2.6.0",
+    [string]$Version = "v2.7.0",
     [string]$RepoUrl = "https://gitee.com/keep__out/recommend"
 )
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================"
-Write-Host "  Recommend AI $Version — Windows x64 一键安装"
+Write-Host "  SorDesk AI $Version — Windows x64 一键安装"
 Write-Host "============================================================"
 
-$SetupName = "recommend-ai-$Version-windows-x64-setup.exe"
+$SetupName = "sordesk-ai-$Version-windows-x64-setup.exe"
 $SetupUrl = "$RepoUrl/releases/download/$Version/$SetupName"
 $TmpExe = Join-Path $env:TEMP $SetupName
 
@@ -21,10 +21,10 @@ try {
     Write-Host "[2/2] 正在启动安装向导 ..."
     Start-Process -FilePath $TmpExe -Wait
     Remove-Item -Force $TmpExe -ErrorAction SilentlyContinue
-    Write-Host "✅ 安装完成！请打开桌面的 Recommend AI，在左侧「AI 控屏」填入大模型接口即可。"
+    Write-Host "✅ 安装完成！请打开桌面的 SorDesk AI，在左侧「SorDesk AI」填入大模型接口即可。"
 } catch {
     Write-Warning "尚未在 Release 找到 $SetupName，切换为源码一键部署模式 ..."
-    $InstallDir = Join-Path $env:LOCALAPPDATA "RecommendAI\src"
+    $InstallDir = Join-Path $env:LOCALAPPDATA "SorDeskAI\src"
     if (-not (Test-Path $InstallDir)) {
         git clone --depth 1 "$RepoUrl.git" $InstallDir
     }

@@ -488,7 +488,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '本机 AI 控屏配置',
+                  'SorDesk AI · 本机模型配置',
                   style: TextStyle(
                     color: titleColor,
                     fontSize: 16,

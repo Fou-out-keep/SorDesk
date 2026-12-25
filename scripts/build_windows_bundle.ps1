@@ -1,4 +1,4 @@
-﻿# Recommend AI v2.6 — Windows Host Bundle Builder (Embedded Python + Hub + CPU Models)
+﻿# SorDesk AI v2.7 — Windows Host Bundle Builder (Embedded Python + Hub + CPU Models)
 # Usage on Windows 10/11 (PowerShell):
 #   powershell -ExecutionPolicy Bypass -File scripts\build_windows_bundle.ps1 -OutDir build\win_bundle
 param(
@@ -48,11 +48,14 @@ Write-Host "[3/5] Installing Python + Windows DXGI/UIA dependencies ..."
 & $PyExe -m pip install --upgrade pip --no-warn-script-location
 & $PyExe -m pip install -r (Join-Path $RepoRoot "requirements-windows.txt") --no-warn-script-location
 
-Write-Host "[4/5] Copying Recommend AI engine files ..."
+Write-Host "[4/5] Copying SorDesk AI engine files ..."
 Copy-Item -Recurse -Force (Join-Path $RepoRoot "app") (Join-Path $HubDir "app")
 Copy-Item -Force (Join-Path $RepoRoot "config.example.env") (Join-Path $HubDir "config.example.env")
 Copy-Item -Force (Join-Path $RepoRoot "requirements.txt") (Join-Path $HubDir "requirements.txt")
 Copy-Item -Force (Join-Path $RepoRoot "requirements-windows.txt") (Join-Path $HubDir "requirements-windows.txt")
+if (Test-Path (Join-Path $RepoRoot "assets\sordesk-ai.ico")) {
+    Copy-Item -Force (Join-Path $RepoRoot "assets\sordesk-ai.ico") (Join-Path $HubDir "sordesk-ai.ico")
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $HubDir "data"), (Join-Path $HubDir "logs") | Out-Null
 
 # Copy optional pre-downloaded CPU base models if present or requested

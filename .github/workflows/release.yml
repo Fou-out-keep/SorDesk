@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.6.0)'
+        description: 'Release tag name (e.g. v2.7.0)'
         required: true
-        default: 'v2.6.0'
+        default: 'v2.7.0'
 
 permissions:
   contents: write
@@ -67,7 +67,7 @@ jobs:
           flutter pub get
           flutter build apk --release --target-platform=android-arm64 --build-name="$VER"
           mkdir -p ../../release-artifacts
-          cp build/app/outputs/flutter-apk/app-release.apk "../../release-artifacts/rustdesk-ai-${TAG}-android-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "../../release-artifacts/sordesk-ai-${TAG}-android-arm64.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -108,7 +108,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: dist/recommend-ai-*-windows-x64-setup.exe
+          path: dist/sordesk-ai-*-windows-x64-setup.exe
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS

@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SorDesk AI v2.7.0 — AI 原生跨平台远程桌面与控屏下载中心</title>
+  <link rel="icon" type="image/png" href="assets/sordesk-ai-icon.png" />
+  <style>
+    :root {
+      --bg: #080d1e;
+      --surface: rgba(18, 26, 52, 0.78);
+      --surface-strong: rgba(24, 34, 66, 0.92);
+      --border: rgba(148, 163, 184, 0.18);
+      --accent: #38bdf8;
+      --accent2: #2dd4bf;
+      --indigo: #6366f1;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at 18% 12%, rgba(56,189,248,0.16), transparent 36%),
+                  radial-gradient(circle at 82% 18%, rgba(99,102,241,0.16), transparent 38%),
+                  radial-gradient(circle at 55% 88%, rgba(45,212,191,0.12), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.6;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 28px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand img { width: 46px; height: 46px; border-radius: 12px; box-shadow: 0 8px 24px rgba(56,189,248,0.28); }
+    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+    .brand span { font-size: 12px; color: var(--accent); background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); padding: 2px 9px; border-radius: 99px; margin-left: 8px; }
+    nav { display: flex; gap: 18px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
+    nav a:hover { color: var(--text); }
+
+    .hero {
+      text-align: center; padding: 54px 12px 36px;
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 99px;
+      background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56,189,248,0.35);
+      color: #bae6fd; font-size: 13px; margin-bottom: 20px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    .hero h2 {
+      font-size: clamp(32px, 5vw, 52px); font-weight: 800; line-height: 1.18;
+      background: linear-gradient(120deg, #ffffff 15%, #7dd3fc 58%, #5eead4 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      margin-bottom: 16px;
+    }
+    .hero p {
+      max-width: 720px; margin: 0 auto 30px; color: var(--muted); font-size: 17px;
+    }
+
+    .recommended-box {
+      max-width: 760px; margin: 0 auto 40px; padding: 24px 26px;
+      border-radius: 22px; background: var(--surface-strong);
+      border: 1px solid rgba(56,189,248,0.45);
+      box-shadow: 0 20px 56px rgba(2, 6, 23, 0.65), 0 0 36px rgba(56,189,248,0.12);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 20px; flex-wrap: wrap; text-align: left;
+    }
+    .rec-info small { color: var(--accent2); font-weight: 600; font-size: 12.5px; letter-spacing: 0.4px; }
+    .rec-info h3 { font-size: 22px; margin: 4px 0 4px; }
+    .rec-info p { font-size: 13.5px; color: var(--muted); margin: 0; }
+    .btn-primary {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 13px 26px; border-radius: 14px; font-weight: 700; font-size: 15px;
+      background: linear-gradient(135deg, #0284c7, #0d9488);
+      color: #fff; box-shadow: 0 10px 28px rgba(14,165,233,0.35);
+      transition: transform .15s ease, box-shadow .15s ease;
+      white-space: nowrap;
+    }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(14,165,233,0.5); }
+
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 20px; margin-bottom: 48px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; backdrop-filter: blur(16px);
+      display: flex; flex-direction: column; gap: 14px;
+      transition: border-color .2s ease, transform .2s ease;
+    }
+    .card:hover { border-color: rgba(56,189,248,0.48); transform: translateY(-3px); }
+    .card.highlight { border-color: rgba(45,212,191,0.65); box-shadow: 0 0 28px rgba(45,212,191,0.12); }
+    .card-head { display: flex; align-items: center; justify-content: space-between; }
+    .card-head h3 { font-size: 19px; }
+    .badge { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: rgba(148,163,184,0.14); color: #cbd5e1; }
+    .card p { font-size: 14px; color: var(--muted); flex: 1; }
+    .cmd-box {
+      background: rgba(8, 13, 30, 0.9); border: 1px solid rgba(148,163,184,0.2);
+      border-radius: 12px; padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #bae6fd;
+    }
+    .cmd-box code { overflow-x: auto; white-space: nowrap; flex: 1; }
+    .copy-btn {
+      background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35);
+      border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; flex-shrink: 0;
+    }
+    .copy-btn:hover { background: rgba(56,189,248,0.28); }
+    .btn-outline {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 11px 16px; border-radius: 12px; font-weight: 600; font-size: 14px;
+      background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.38); color: #e0f2fe;
+    }
+    .btn-outline:hover { background: rgba(56,189,248,0.22); }
+
+    .showcase {
+      margin: 16px 0 48px; border-radius: 22px; overflow: hidden;
+      border: 1px solid var(--border); box-shadow: 0 24px 64px rgba(2, 6, 23, 0.7);
+    }
+    .showcase img { display: block; width: 100%; height: auto; }
+
+    footer {
+      text-align: center; color: var(--muted); font-size: 13px;
+      padding-top: 28px; border-top: 1px solid var(--border);
+    }
+    footer a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <img src="assets/sordesk-ai-icon.png" alt="SorDesk AI Logo" />
+        <div>
+          <h1>SorDesk AI<span>v2.7.0</span></h1>
+        </div>
+      </div>
+      <nav>
+        <a href="download.md">Markdown 下载清单</a>
+        <a href="architecture.md">系统架构</a>
+        <a href="development.md">源码构建</a>
+        <a href="https://gitee.com/keep__out/recommend" target="_blank">Gitee 仓库</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow"><span class="dot"></span> 端到端加密 · 零公网暴露 · AGPL-3.0 开源</div>
+      <h2>AI 原生跨平台远程桌面与控屏</h2>
+      <p>
+        手机动口不动手，精准操控 Windows 与 Linux 电脑。内置 250 MB 纯 CPU 零配置底座、&lt;25ms 显存极速运维卡、本地隐私息屏、无头虚拟显示器、远程终端与 TCP 端口隧道。
+      </p>
+
+      <div class="recommended-box" id="recBox">
+        <div class="rec-info">
+          <small id="recEyebrow">已自动识别您的系统</small>
+          <h3 id="recTitle">SorDesk AI v2.7.0 全平台发行版</h3>
+          <p id="recDesc">选择下方对应平台的安装包，或点击右侧按钮前往 Gitee Releases 获取最新构建。</p>
+        </div>
+        <a class="btn-primary" id="recBtn" href="https://gitee.com/keep__out/recommend/releases">⬇️ 立即下载</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card" id="card-android">
+        <div class="card-head">
+          <h3>📱 Android 手机端</h3>
+          <span class="badge">ARM64 APK</span>
+        </div>
+        <p>
+          微信手感 0ms 按住说话、绿色电话免提全双工连麦、极速显存/状态运维卡、会话内直开远程终端与隐私息屏开关。
+        </p>
+        <a class="btn-outline" href="https://gitee.com/keep__out/recommend/releases/download/v2.7.0/sordesk-ai-v2.7.0-android-arm64.apk">
+          下载 sordesk-ai-v2.7.0-android-arm64.apk
+        </a>
+      </article>
+
+      <article class="card" id="card-windows">
+        <div class="card-head">
+          <h3>🪟 Windows 10 / 11</h3>
+          <span class="badge">x64 EXE</span>
+        </div>
+        <p>
+          一体化安装向导：内置桌面客户端 + 嵌入式 Python 3.12 + DXGI/UIA 控屏驱动 + 250 MB CPU 底座 + 隐私息屏与 IDD 虚拟屏支持。
+        </p>
+        <div class="cmd-box">
+          <code id="cmd-win">irm https://gitee.com/keep__out/recommend/raw/main/scripts/install_windows.ps1 | iex</code>
+          <button class="copy-btn" onclick="copyText('cmd-win', this)">复制</button>
+        </div>
+        <a class="btn-outline" href="https://gitee.com/keep__out/recommend/releases/download/v2.7.0/sordesk-ai-v2.7.0-windows-x64-setup.exe">
+          下载 Windows 集成安装包 (.exe)
+        </a>
+      </article>
+
+      <article class="card" id="card-linux">
+        <div class="card-head">
+          <h3>🐧 Linux (Ubuntu / Debian)</h3>
+          <span class="badge">AMD64 DEB</span>
+        </div>
+        <p>
+          原生 Wayland Portal 10fps 采集 + 单线程 AT-SPI + GNOME Mutter 隐私息屏 + VKMS 虚拟显示器 + systemd 用户级守护自启。
+        </p>
+        <div class="cmd-box">
+          <code id="cmd-linux">curl -fsSL https://gitee.com/keep__out/recommend/raw/main/scripts/install_linux.sh | bash</code>
+          <button class="copy-btn" onclick="copyText('cmd-linux', this)">复制</button>
+        </div>
+        <a class="btn-outline" href="https://gitee.com/keep__out/recommend/releases/download/v2.7.0/sordesk-ai-v2.7.0-linux-amd64.deb">
+          下载 Linux 安装包 (.deb)
+        </a>
+      </article>
+    </section>
+
+    <div class="showcase">
+      <img src="assets/showcase.png" alt="SorDesk AI 界面展示" />
+    </div>
+
+    <footer>
+      <p>
+        SorDesk AI · 基于开源 <a href="https://github.com/rustdesk/rustdesk" target="_blank">RustDesk 1.5.5</a> 构建 · 遵循 <a href="../LICENSE">AGPL-3.0</a> 开源协议 ·
+        <a href="https://gitee.com/keep__out/recommend/releases/download/v2.7.0/SHA256SUMS.txt">SHA256SUMS 校验文件</a>
+      </p>
+    </footer>
+  </div>
+
+  <script>
+    function copyText(id, btn) {
+      const txt = document.getElementById(id).textContent;
+      navigator.clipboard.writeText(txt).then(() => {
+        const old = btn.textContent;
+        btn.textContent = '已复制 ✓';
+        setTimeout(() => btn.textContent = old, 1800);
+      });
+    }
+
+    (function detectOS() {
+      const ua = (navigator.userAgent || '').toLowerCase();
+      const base = 'https://gitee.com/keep__out/recommend/releases/download/v2.7.0/';
+      const eyebrow = document.getElementById('recEyebrow');
+      const title = document.getElementById('recTitle');
+      const desc = document.getElementById('recDesc');
+      const btn = document.getElementById('recBtn');
+
+      if (/android/.test(ua)) {
+        eyebrow.textContent = '✨ 为您的 Android 设备推荐';
+        title.textContent = 'SorDesk AI v2.7.0 · Android ARM64 APK';
+        desc.textContent = '直接下载安装，支持单手按住说话、免提连麦、极速看显存与会话内直开远程终端。';
+        btn.href = base + 'sordesk-ai-v2.7.0-android-arm64.apk';
+        btn.textContent = '⬇️ 下载 Android APK';
+        document.getElementById('card-android').classList.add('highlight');
+      } else if (/windows|win64|win32/.test(ua)) {
+        eyebrow.textContent = '✨ 为您的 Windows 电脑推荐';
+        title.textContent = 'SorDesk AI v2.7.0 · Windows x64 集成安装包';
+        desc.textContent = '内置桌面端 + 嵌入式 Python + 250 MB 纯 CPU 底座，双击安装即用，零额外环境依赖。';
+        btn.href = base + 'sordesk-ai-v2.7.0-windows-x64-setup.exe';
+        btn.textContent = '⬇️ 下载 Windows EXE';
+        document.getElementById('card-windows').classList.add('highlight');
+      } else if (/linux/.test(ua)) {
+        eyebrow.textContent = '✨ 为您的 Linux 电脑推荐';
+        title.textContent = 'SorDesk AI v2.7.0 · Ubuntu / Debian DEB';
+        desc.textContent = '原生 Wayland Portal 控屏 + Mutter 隐私息屏 + VKMS 虚拟屏，推荐使用下方一键安装命令。';
+        btn.href = base + 'sordesk-ai-v2.7.0-linux-amd64.deb';
+        btn.textContent = '⬇️ 下载 Linux DEB';
+        document.getElementById('card-linux').classList.add('highlight');
+      }
+    })();
+  </script>
+</body>
+</html>

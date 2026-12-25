@@ -24,6 +24,7 @@ from .asr_service import asr_service
 from .atspi_ctl import atspi_ctl
 from .browser_ctl import chrome_ctl
 from .config import ROOT_DIR, config
+from .display_ctl import display_ops
 from .gui_grounder import gui_grounder
 from .llm_router import _cloud_proxy, _is_local_or_lan_url, orchestrator
 from .ocr_service import ocr_service
@@ -39,7 +40,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("recommend.main")
 
-app = FastAPI(title="Recommend AI Remote & Voice Control Engine", version="2.6.0")
+app = FastAPI(title="SorDesk AI Remote & Voice Control Engine", version="2.7.0")
 
 _portal_watchdog_task: asyncio.Task | None = None
 _screen_kw_task: asyncio.Task | None = None
@@ -276,11 +277,11 @@ async def _check_local_llm() -> dict[str, Any]:
 async def index():
     return JSONResponse(
         {
-            "service": "recommend-ai-engine",
-            "version": "2.6.0",
+            "service": "sordesk-ai-engine",
+            "version": "2.7.0",
             "status": "running",
             "web_ui": False,
-            "note": "请在 RustDesk AI 手机端或电脑端原生界面内使用与配置。",
+            "note": "请在 SorDesk AI 手机端或电脑端原生界面内使用与配置。",
         }
     )
 
@@ -559,7 +560,7 @@ async def clarify_task(request: Request, body: ClarifyReq):
 async def v2_status(request: Request):
     _check_http_auth(request)
     return {
-        "version": "2.6.0",
+        "version": "2.7.0",
         "architecture": "external_api_plus_cpu_base",
         "web_ui_enabled": False,
         "ocr": await ocr_service.status(),
@@ -569,6 +570,8 @@ async def v2_status(request: Request):
         "workspace": workspace_index.status(),
         "turn_detector": turn_detector_status(),
         "omni_front": omni_front_brain.status(),
+        "privacy": display_ops.get_privacy_state(),
+        "virtual_display": display_ops.virtual_display_status(),
         "features": {
             "ocr_mode": config.ocr_mode,
             "ocr_profile": config.ocr_profile,
@@ -580,6 +583,68 @@ async def v2_status(request: Request):
             "bg_keyword_cache": bool(orchestrator.last_screen_keywords),
         },
     }
+
+
+class OpsActionReq(BaseModel):
+    action: str  # telemetry | privacy_on | privacy_off | privacy_toggle | lock_screen | portal_reauth | virtual_display_status
+
+
+@app.get("/api/ops/telemetry")
+async def ops_telemetry(request: Request):
+    _check_http_auth(request)
+    asr_st = asr_service.status()
+    return await asyncio.to_thread(
+        display_ops.get_quick_ops_telemetry,
+        portal_desktop.status(),
+        config.local_llm_model or "",
+        str(asr_st.get("engine") or ""),
+        "",
+    )
+
+
+@app.post("/api/ops/action")
+async def ops_action(request: Request, body: OpsActionReq):
+    _check_http_auth(request)
+    act = (body.action or "").strip().lower()
+    if act == "telemetry":
+        asr_st = asr_service.status()
+        res = await asyncio.to_thread(
+            display_ops.get_quick_ops_telemetry,
+            portal_desktop.status(),
+            config.local_llm_model or "",
+            str(asr_st.get("engine") or ""),
+            "",
+        )
+        return {"action": act, **res}
+    if act in ("privacy_on", "privacy_off", "privacy_toggle"):
+        if act == "privacy_toggle":
+            cur = await asyncio.to_thread(display_ops.get_privacy_state)
+            target = not bool(cur.get("enabled"))
+        else:
+            target = act == "privacy_on"
+        res = await asyncio.to_thread(display_ops.set_privacy_screen, target)
+        return {"action": act, **res}
+    if act == "lock_screen":
+        res = await asyncio.to_thread(display_ops.lock_screen)
+        return {"action": act, **res}
+    if act == "portal_reauth":
+        st = await asyncio.to_thread(portal_desktop.start, True, True)
+        await ws_hub.broadcast({"type": "portal_status", "portal": st})
+        ok = bool(st.get("active"))
+        return {
+            "action": act,
+            "ok": ok,
+            "portal": st,
+            "message": (
+                f"桌面控屏已重新授权 ({st.get('width', 0)}×{st.get('height', 0)})"
+                if ok
+                else "已在电脑端弹出 Wayland 控屏授权框，请点击「共享」确认"
+            ),
+        }
+    if act == "virtual_display_status":
+        vd = await asyncio.to_thread(display_ops.virtual_display_status)
+        return {"action": act, "ok": True, "virtual_display": vd, "message": vd.get("hint", "")}
+    raise HTTPException(status_code=400, detail=f"未知运维指令: {act}")
 
 
 @app.websocket("/ws/voice_stream")
