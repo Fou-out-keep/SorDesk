@@ -65,6 +65,10 @@ pub trait AppLauncher: Send + Sync {
     fn open_app(&self, name: &str) -> Result<String>;
     fn open_vscode(&self, path: Option<&str>) -> Result<String>;
     fn open_url(&self, url: &str, browser: Option<&str>) -> Result<String>;
+    /// Discover installed desktop applications on the host OS (Linux `.desktop` / Windows Start Menu).
+    fn list_installed_apps(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Compile-time OS abstraction for screen capture, clipboard, active-window inspection,

@@ -68,9 +68,9 @@ impl Default for PortalInner {
 
 /// 100% Native Rust Linux Wayland Desktop Controller:
 /// - Pure Rust `zbus` async D-Bus `org.freedesktop.portal.Desktop` (`RemoteDesktop` + `ScreenCast`)
-/// - PipeWire 10fps 1280x720 JPEG frame stream (0% GPU encoder)
+/// - Native-sharpness PipeWire JPEG frame stream (up to 1920px wide, aspect-preserving, 0% GPU encoder)
 /// - Native `zbus` Pointer / Scroll / Keyboard Keysym injection (zero `sudo`, zero `xdotool`)
-/// - Pure Rust `arboard` clipboard (XWayland / Wayland bridged)
+/// - Pure Rust `arboard` clipboard (XWayland / Wayland bridged) + X11/XWayland human mouse yield
 pub struct LinuxPortalController {
     data_dir: PathBuf,
     inner: Arc<AsyncMutex<PortalInner>>,
@@ -82,6 +82,8 @@ pub struct LinuxPortalController {
     last_activity: StdRwLock<Instant>,
     /// Lightweight fallback for Wayland windows where `_NET_ACTIVE_WINDOW` is unavailable (zero `libatspi`!).
     last_launched_app: StdRwLock<Option<(String, Instant)>>,
+    /// Tracks `(ai_target_px, x11_cursor_baseline_px)` for safe, zero-false-positive human mouse yield.
+    mouse_takeover_state: StdRwLock<Option<((f64, f64), Option<(i32, i32)>)>>,
 }
 
 impl LinuxPortalController {
@@ -101,6 +103,14 @@ impl LinuxPortalController {
             clipboard: StdMutex::new(None),
             last_activity: StdRwLock::new(Instant::now()),
             last_launched_app: StdRwLock::new(None),
+            mouse_takeover_state: StdRwLock::new(None),
+        }
+    }
+
+    fn record_ai_pointer(&self, px: f64, py: f64) {
+        let x11_pos = query_x11_pointer_px();
+        if let Ok(mut g) = self.mouse_takeover_state.write() {
+            *g = Some(((px, py), x11_pos));
         }
     }
 
@@ -201,10 +211,12 @@ impl LinuxPortalController {
     fn spawn_pipewire_jpeg_reader(
         pw_raw_fd: i32,
         node_id: u32,
+        stream_w: u32,
+        stream_h: u32,
         frame_store: Arc<StdRwLock<FrameState>>,
     ) -> Result<Child> {
-        // Spawn lightweight 10fps 1280x720 JPEG PipeWire capture using host gst-launch-1.0
-        // (0% GPU encoder usage, zero C compile headers needed!).
+        // Capture native PipeWire sharpness up to 1920px wide (aspect-preserving, 0% GPU encoder)
+        // so both PP-OCRv6 and 1:1 `ui_zoom` / Tier-3 Zoom-In inspect crisp native text & icons!
         let dup_fd = unsafe { libc::dup(pw_raw_fd) };
         if dup_fd < 0 {
             return Err(anyhow!("Failed to dup PipeWire fd"));
@@ -217,33 +229,47 @@ impl LinuxPortalController {
             }
         }
 
+        let fd_arg = format!("fd={dup_fd}");
+        let path_arg = format!("path={node_id}");
+        let mut args: Vec<String> = vec![
+            "-q".into(),
+            "pipewiresrc".into(),
+            fd_arg,
+            path_arg,
+            "do-timestamp=true".into(),
+            "keepalive-time=250".into(),
+            "!".into(),
+            "videorate".into(),
+            "drop-only=true".into(),
+            "!".into(),
+            "video/x-raw,framerate=8/1".into(),
+        ];
+        if stream_w > 1920 && stream_h > 0 {
+            let cap_w = 1920u32;
+            let cap_h = (((stream_h as f64) * (cap_w as f64 / stream_w as f64)).round() as u32)
+                .max(2)
+                & !1;
+            args.extend([
+                "!".into(),
+                "videoscale".into(),
+                "!".into(),
+                format!("video/x-raw,width={cap_w},height={cap_h}"),
+            ]);
+        }
+        args.extend([
+            "!".into(),
+            "videoconvert".into(),
+            "!".into(),
+            "jpegenc".into(),
+            "quality=80".into(),
+            "!".into(),
+            "fdsink".into(),
+            "fd=1".into(),
+        ]);
+
         let mut std_cmd = std::process::Command::new("gst-launch-1.0");
         std_cmd
-            .args([
-                "-q",
-                "pipewiresrc",
-                &format!("fd={dup_fd}"),
-                &format!("path={node_id}"),
-                "do-timestamp=true",
-                "keepalive-time=250",
-                "!",
-                "videorate",
-                "drop-only=true",
-                "!",
-                "video/x-raw,framerate=10/1",
-                "!",
-                "videoscale",
-                "!",
-                "video/x-raw,width=1280,height=720",
-                "!",
-                "videoconvert",
-                "!",
-                "jpegenc",
-                "quality=72",
-                "!",
-                "fdsink",
-                "fd=1",
-            ])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -547,8 +573,13 @@ impl DesktopController for LinuxPortalController {
                 self.save_restore_token(&new_tok);
             }
 
-            let child =
-                Self::spawn_pipewire_jpeg_reader(std_fd.as_raw_fd(), node_id, self.frame.clone())?;
+            let child = Self::spawn_pipewire_jpeg_reader(
+                std_fd.as_raw_fd(),
+                node_id,
+                width,
+                height,
+                self.frame.clone(),
+            )?;
 
             let mut g = self.inner.lock().await;
             g.stream_node = node_id;
@@ -648,8 +679,8 @@ impl DesktopController for LinuxPortalController {
             "frame_age_ms": age_ms,
             "has_restore_token": self.restore_token_path().is_file(),
             "needs_reauth": g.5,
-            "fps": 10,
-            "quality": 72,
+            "fps": 8,
+            "quality": 80,
         })
     }
 
@@ -671,6 +702,7 @@ impl DesktopController for LinuxPortalController {
         let opts: HashMap<&str, ZValue<'_>> = HashMap::new();
         self.call_rd("NotifyPointerMotionAbsolute", &(obj, opts, node, x, y))
             .await?;
+        self.record_ai_pointer(x, y);
         Ok((x, y))
     }
 
@@ -727,38 +759,55 @@ impl DesktopController for LinuxPortalController {
         step_ms: u64,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<usize> {
+        let (_, _, w, h) = self.get_session_and_dims().await?;
         let mut completed = 0usize;
         let pause = Duration::from_millis(step_ms.clamp(6, 35));
         for stroke in strokes {
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) || self.check_human_mouse_takeover() {
                 break;
             }
             if stroke.len() < 2 {
                 continue;
             }
-            self.move_mouse_norm(stroke[0].0, stroke[0].1).await?;
-            tokio::time::sleep(Duration::from_millis(16)).await;
+            let (mut prev_x, mut prev_y) = stroke[0];
+            self.move_mouse_norm(prev_x, prev_y).await?;
+            tokio::time::sleep(Duration::from_millis(20)).await;
             self.mouse_button("left", true).await?;
             let draw_res: Result<()> = async {
-                tokio::time::sleep(Duration::from_millis(12)).await;
+                tokio::time::sleep(Duration::from_millis(16)).await;
                 for &(nx, ny) in &stroke[1..] {
                     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         return Ok(());
                     }
-                    self.move_mouse_norm(nx, ny).await?;
-                    tokio::time::sleep(pause).await;
+                    // Subdivide long segments (>24px) so compositors & drawing apps never cut corners!
+                    let dx_px = (nx - prev_x) * w as f64;
+                    let dy_px = (ny - prev_y) * h as f64;
+                    let dist_px = (dx_px * dx_px + dy_px * dy_px).sqrt();
+                    let sub_steps = ((dist_px / 24.0).ceil() as usize).clamp(1, 20);
+                    for s in 1..=sub_steps {
+                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        let t = s as f64 / sub_steps as f64;
+                        let ix = prev_x + (nx - prev_x) * t;
+                        let iy = prev_y + (ny - prev_y) * t;
+                        self.move_mouse_norm(ix, iy).await?;
+                        tokio::time::sleep(pause).await;
+                    }
+                    prev_x = nx;
+                    prev_y = ny;
                 }
-                tokio::time::sleep(Duration::from_millis(12)).await;
+                tokio::time::sleep(Duration::from_millis(18)).await;
                 Ok(())
             }
             .await;
             let _ = self.mouse_button("left", false).await;
             draw_res?;
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) || self.check_human_mouse_takeover() {
                 break;
             }
             completed += 1;
-            tokio::time::sleep(Duration::from_millis(18)).await;
+            tokio::time::sleep(Duration::from_millis(22)).await;
         }
         Ok(completed)
     }
@@ -920,6 +969,126 @@ impl DesktopController for LinuxPortalController {
             .read()
             .map(|t| t.elapsed().as_secs())
             .unwrap_or(0)
+    }
+
+    fn check_human_mouse_takeover(&self) -> bool {
+        let Some(((ai_x, ai_y), baseline_opt)) = self.mouse_takeover_state.read().ok().and_then(|g| *g)
+        else {
+            return false;
+        };
+        let Some((cur_x, cur_y)) = query_x11_pointer_px() else {
+            return false;
+        };
+        // On pure Wayland surfaces, XWayland freezes its pointer coordinate; ignore unchanged baseline!
+        if let Some((bx, by)) = baseline_opt {
+            let drift_from_base =
+                (((cur_x - bx) as f64).powi(2) + ((cur_y - by) as f64).powi(2)).sqrt();
+            if drift_from_base <= 56.0 {
+                return false;
+            }
+        }
+        let dist_from_ai =
+            ((cur_x as f64 - ai_x).powi(2) + (cur_y as f64 - ai_y).powi(2)).sqrt();
+        if dist_from_ai > 60.0 {
+            warn!(
+                cur_x,
+                cur_y,
+                ai_x = ai_x.round(),
+                ai_y = ai_y.round(),
+                "Human physical mouse takeover detected on Linux desktop"
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reset_mouse_takeover_baseline(&self) {
+        if let Ok(mut g) = self.mouse_takeover_state.write() {
+            *g = None;
+        }
+    }
+}
+
+/// Dynamic zero-dependency `libX11.so.6` `XQueryPointer` probe (~0.1ms, safe fallback if headless).
+fn query_x11_pointer_px() -> Option<(i32, i32)> {
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
+    use std::sync::OnceLock;
+
+    struct X11Fns {
+        open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+        default_root_window: unsafe extern "C" fn(*mut c_void) -> c_ulong,
+        query_pointer: unsafe extern "C" fn(
+            *mut c_void,
+            c_ulong,
+            *mut c_ulong,
+            *mut c_ulong,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_uint,
+        ) -> c_int,
+        close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
+    }
+    unsafe impl Send for X11Fns {}
+    unsafe impl Sync for X11Fns {}
+
+    static X11: OnceLock<Option<X11Fns>> = OnceLock::new();
+    let fns = X11
+        .get_or_init(|| unsafe {
+            let lib_name = CString::new("libX11.so.6").ok()?;
+            let handle = libc::dlopen(lib_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if handle.is_null() {
+                return None;
+            }
+            let sym = |name: &str| -> Option<*mut c_void> {
+                let cs = CString::new(name).ok()?;
+                let p = libc::dlsym(handle, cs.as_ptr());
+                if p.is_null() {
+                    None
+                } else {
+                    Some(p)
+                }
+            };
+            Some(X11Fns {
+                open_display: std::mem::transmute(sym("XOpenDisplay")?),
+                default_root_window: std::mem::transmute(sym("XDefaultRootWindow")?),
+                query_pointer: std::mem::transmute(sym("XQueryPointer")?),
+                close_display: std::mem::transmute(sym("XCloseDisplay")?),
+            })
+        })
+        .as_ref()?;
+
+    let env = LinuxAppLauncher::new().desktop_env();
+    let disp = env.get("DISPLAY")?;
+    let c_disp = CString::new(disp.as_str()).ok()?;
+    unsafe {
+        let dpy = (fns.open_display)(c_disp.as_ptr());
+        if dpy.is_null() {
+            return None;
+        }
+        let root = (fns.default_root_window)(dpy);
+        let (mut rr, mut cr) = (0 as c_ulong, 0 as c_ulong);
+        let (mut rx, mut ry, mut wx, mut wy) = (0 as c_int, 0 as c_int, 0 as c_int, 0 as c_int);
+        let mut mask = 0 as c_uint;
+        let ok = (fns.query_pointer)(
+            dpy,
+            root,
+            &mut rr,
+            &mut cr,
+            &mut rx,
+            &mut ry,
+            &mut wx,
+            &mut wy,
+            &mut mask,
+        );
+        (fns.close_display)(dpy);
+        if ok != 0 {
+            Some((rx, ry))
+        } else {
+            None
+        }
     }
 }
 

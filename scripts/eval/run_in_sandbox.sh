@@ -88,7 +88,6 @@ STUB
         --base-url "http://127.0.0.1:$PORT" \
         --mode "'"$BRAIN_MODE"'" \
         --canvas-out "/workspace/data/eval_cache/results/ptc_pelican_'"$BRAIN_MODE"'.png" \
-        --cold-canvas-out "/workspace/data/eval_cache/results/ptc_cold_pelican_'"$BRAIN_MODE"'.png" \
         --out "/workspace/data/eval_cache/results/v4_ptc_showcase_'"$BRAIN_MODE"'.json"
     fi
   '

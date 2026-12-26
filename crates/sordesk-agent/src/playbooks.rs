@@ -153,7 +153,7 @@ mod tests {
             summary: String::new(),
         };
         let hint = reg.hint_for_window(&win).unwrap();
-        assert!(hint.contains("desktop_video_seek"));
+        assert!(hint.contains("media_seek"));
 
         let modal = ActiveWindowInfo {
             app: "polkit-gnome".into(),

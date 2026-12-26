@@ -557,6 +557,189 @@ impl Default for LinuxAppLauncher {
     }
 }
 
+#[derive(Debug, Clone)]
+struct DesktopAppEntry {
+    id: String,
+    name: String,
+    zh_name: String,
+    generic: String,
+    keywords: String,
+    categories: String,
+    exec_bin: String,
+    exec_args: Vec<String>,
+}
+
+fn split_desktop_exec(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escape = false;
+    for ch in raw.chars() {
+        if escape {
+            cur.push(ch);
+            escape = false;
+            continue;
+        }
+        if ch == '\\' && in_quote != Some('\'') {
+            escape = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    // Strip freedesktop field codes (%u, %U, %f, %F, %i, %c, %k, etc.)
+    parts
+        .into_iter()
+        .filter(|tok| !(tok.starts_with('%') && tok.len() == 2))
+        .collect()
+}
+
+fn scan_xdg_desktop_apps() -> Vec<DesktopAppEntry> {
+    let mut dirs: Vec<PathBuf> = vec![
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/var/lib/snapd/desktop/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let hp = PathBuf::from(home);
+        dirs.push(hp.join(".local/share/applications"));
+        dirs.push(hp.join(".local/share/flatpak/exports/share/applications"));
+    }
+
+    let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("desktop"))
+            .collect();
+        files.sort();
+
+        for path in files {
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() || !seen_ids.insert(id.clone()) {
+                continue;
+            }
+
+            let mut in_main = false;
+            let mut is_app = true;
+            let mut hidden = false;
+            let mut name = String::new();
+            let mut zh_name = String::new();
+            let mut generic = String::new();
+            let mut keywords = String::new();
+            let mut categories = String::new();
+            let mut exec_raw = String::new();
+
+            for line in content.lines() {
+                let l = line.trim();
+                if l.is_empty() || l.starts_with('#') {
+                    continue;
+                }
+                if l.starts_with('[') && l.ends_with(']') {
+                    in_main = l == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_main {
+                    continue;
+                }
+                let Some((k, v)) = l.split_once('=') else {
+                    continue;
+                };
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "Type" => {
+                        if !v.eq_ignore_ascii_case("Application") {
+                            is_app = false;
+                        }
+                    }
+                    "NoDisplay" | "Hidden" => {
+                        if v.eq_ignore_ascii_case("true") {
+                            hidden = true;
+                        }
+                    }
+                    "Name" if name.is_empty() => name = v.to_string(),
+                    "Name[zh_CN]" | "Name[zh]" if zh_name.is_empty() => zh_name = v.to_string(),
+                    "GenericName" | "GenericName[zh_CN]" => {
+                        if !generic.is_empty() {
+                            generic.push(' ');
+                        }
+                        generic.push_str(v);
+                    }
+                    "Keywords" | "Keywords[zh_CN]" => {
+                        if !keywords.is_empty() {
+                            keywords.push(' ');
+                        }
+                        keywords.push_str(v);
+                    }
+                    "Categories" => categories = v.to_string(),
+                    "Exec" if exec_raw.is_empty() => exec_raw = v.to_string(),
+                    _ => {}
+                }
+            }
+
+            if !is_app || hidden || exec_raw.is_empty() {
+                continue;
+            }
+            let tokens = split_desktop_exec(&exec_raw);
+            if tokens.is_empty() {
+                continue;
+            }
+            // Handle `env FOO=bar actual_bin ...` wrapper cleanly
+            let mut idx = 0usize;
+            if tokens[0] == "env" || tokens[0] == "/usr/bin/env" {
+                idx = 1;
+                while idx < tokens.len() && tokens[idx].contains('=') {
+                    idx += 1;
+                }
+            }
+            if idx >= tokens.len() {
+                continue;
+            }
+            out.push(DesktopAppEntry {
+                id,
+                name,
+                zh_name,
+                generic,
+                keywords,
+                categories,
+                exec_bin: tokens[idx].clone(),
+                exec_args: tokens[(idx + 1)..].to_vec(),
+            });
+        }
+    }
+    out
+}
+
 impl LinuxAppLauncher {
     pub fn new() -> Self {
         Self
@@ -572,15 +755,37 @@ impl LinuxAppLauncher {
             "edge" | "msedge" => vec!["microsoft-edge", "microsoft-edge-stable"],
             "vscode" | "code" | "vs code" => vec!["code", "codium", "cursor"],
             "wechat" | "weixin" | "微信" => vec!["wechat", "wechat-universal"],
+            "feishu" | "lark" | "飞书" => vec!["bytedance-feishu-stable", "feishu"],
             "terminal" | "终端" => vec!["gnome-terminal", "ptyxis", "alacritty", "kitty", "konsole"],
             "files" | "文件" | "文件管理器" => vec!["nautilus", "dolphin", "nemo", "thunar"],
             "settings" | "设置" | "系统设置" => vec!["gnome-control-center", "systemsettings"],
+            "calculator" | "calc" | "计算器" => vec!["gnome-calculator", "kcalc", "galculator", "xcalc"],
+            "editor" | "notepad" | "记事本" | "文本编辑器" => {
+                vec!["gnome-text-editor", "gedit", "kate", "mousepad"]
+            }
+            "画图" | "画板" | "绘图" | "白板" | "涂鸦" | "paint" | "mspaint" | "drawing" | "whiteboard" | "sketch" => {
+                vec![
+                    "kolourpaint",
+                    "pinta",
+                    "drawing",
+                    "mypaint",
+                    "krita",
+                    "gimp",
+                    "xournalpp",
+                    "inkscape",
+                    "libreoffice-draw",
+                ]
+            }
             "antigravity" | "反重力" => vec!["antigravity"],
             _ => vec![],
         }
     }
 
     fn find_executable(cmd: &str) -> Option<PathBuf> {
+        let direct = Path::new(cmd);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct.to_path_buf());
+        }
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in path_var.split(':') {
                 let p = Path::new(dir).join(cmd);
@@ -600,6 +805,26 @@ impl LinuxAppLauncher {
             }
         }
         None
+    }
+
+    fn spawn_desktop_entry(entry: &DesktopAppEntry, env: &HashMap<String, String>) -> Result<String> {
+        let exe = Self::find_executable(&entry.exec_bin)
+            .ok_or_else(|| anyhow!("应用可执行文件不存在: {}", entry.exec_bin))?;
+        Command::new(&exe)
+            .args(&entry.exec_args)
+            .envs(env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let label = if !entry.zh_name.is_empty() && entry.zh_name != entry.name {
+            format!("{} ({})", entry.name, entry.zh_name)
+        } else if !entry.name.is_empty() {
+            entry.name.clone()
+        } else {
+            entry.id.clone()
+        };
+        Ok(format!("已启动 {label} ({})", exe.display()))
     }
 }
 
@@ -666,24 +891,15 @@ impl AppLauncher for LinuxAppLauncher {
     }
 
     fn open_app(&self, name: &str) -> Result<String> {
-        let low = name.trim().to_lowercase();
-        if matches!(
-            low.as_str(),
-            "画板" | "画图" | "白板" | "绘图" | "paint" | "drawing" | "canvas" | "whiteboard"
-        ) {
-            let port = std::env::var("PORT").unwrap_or_else(|_| "8770".to_string());
-            return self.open_url(&format!("http://127.0.0.1:{port}/canvas"), Some("chrome"));
-        }
+        let trimmed = name.trim();
+        let low = trimmed.to_lowercase();
         let env = self.desktop_env();
-        let mut candidates: Vec<String> = Self::resolve_alias(name)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        if candidates.is_empty() {
-            candidates.push(name.trim().to_string());
-        }
-        for c in &candidates {
-            if let Some(exe) = Self::find_executable(c) {
+        let desktop_apps = scan_xdg_desktop_apps();
+
+        // 1. Try canonical alias executable / .desktop ID matches (all real installed OS apps!)
+        let aliases = Self::resolve_alias(trimmed);
+        for alias in &aliases {
+            if let Some(exe) = Self::find_executable(alias) {
                 Command::new(&exe)
                     .envs(&env)
                     .stdin(Stdio::null())
@@ -692,8 +908,79 @@ impl AppLauncher for LinuxAppLauncher {
                     .spawn()?;
                 return Ok(format!("已启动 {}", exe.display()));
             }
+            if let Some(entry) = desktop_apps.iter().find(|e| {
+                e.id.eq_ignore_ascii_case(alias)
+                    || e.id.to_lowercase().ends_with(&format!(".{alias}"))
+                    || e.name.eq_ignore_ascii_case(alias)
+            }) {
+                return Self::spawn_desktop_entry(entry, &env);
+            }
         }
-        Err(anyhow!("未找到可执行应用: {name}"))
+
+        // 2. Direct binary lookup on $PATH / $HOME
+        if let Some(exe) = Self::find_executable(trimmed) {
+            Command::new(&exe)
+                .envs(&env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            return Ok(format!("已启动 {}", exe.display()));
+        }
+
+        // 3. Universal XDG `.desktop` discovery (matches English/Chinese Name, GenericName, Keywords, ID)
+        let mut best: Option<(i32, &DesktopAppEntry)> = None;
+        for entry in &desktop_apps {
+            let id_l = entry.id.to_lowercase();
+            let name_l = entry.name.to_lowercase();
+            let zh_l = entry.zh_name.to_lowercase();
+            let gen_l = entry.generic.to_lowercase();
+            let kw_l = entry.keywords.to_lowercase();
+            let cat_l = entry.categories.to_lowercase();
+            let bin_l = Path::new(&entry.exec_bin)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+
+            let score = if name_l == low || zh_l == low || id_l == low || bin_l == low {
+                100
+            } else if name_l.contains(&low) || (!zh_l.is_empty() && zh_l.contains(&low)) || bin_l.contains(&low) {
+                80
+            } else if id_l.contains(&low) || gen_l.contains(&low) || kw_l.contains(&low) {
+                60
+            } else if cat_l.contains(&low) {
+                40
+            } else {
+                0
+            };
+            if score > 0 && best.map(|(s, _)| score > s).unwrap_or(true) {
+                best = Some((score, entry));
+            }
+        }
+        if let Some((_, entry)) = best {
+            return Self::spawn_desktop_entry(entry, &env);
+        }
+
+        Err(anyhow!("本机未找到已安装的应用: {trimmed}"))
+    }
+
+    fn list_installed_apps(&self) -> Vec<String> {
+        let mut list: Vec<String> = scan_xdg_desktop_apps()
+            .into_iter()
+            .filter_map(|e| {
+                if !e.zh_name.is_empty() && e.zh_name != e.name {
+                    Some(format!("{} / {} ({})", e.name, e.zh_name, e.id))
+                } else if !e.name.is_empty() {
+                    Some(format!("{} ({})", e.name, e.id))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        list.sort();
+        list.dedup();
+        list
     }
 
     fn open_vscode(&self, path: Option<&str>) -> Result<String> {
@@ -775,14 +1062,7 @@ impl AppLauncher for LinuxAppLauncher {
                         }
                     }
                 }
-                if (c.contains("chrome") || c.contains("chromium")) && target.ends_with("/canvas") {
-                    if !sandbox_mode {
-                        cmd.arg("--start-maximized");
-                    }
-                    cmd.arg(format!("--app={target}"));
-                } else {
-                    cmd.arg(&target);
-                }
+                cmd.arg(&target);
                 cmd.envs(&env)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -827,5 +1107,14 @@ mod tests {
         let env = launcher.desktop_env();
         assert!(env.contains_key("XDG_RUNTIME_DIR"));
         assert!(env.contains_key("DISPLAY"));
+        // Verify Exec field-code stripping and quote handling
+        assert_eq!(
+            split_desktop_exec("\"/opt/Obsidian/obsidian\" --ozone-platform=auto %U"),
+            vec!["/opt/Obsidian/obsidian", "--ozone-platform=auto"]
+        );
+        assert_eq!(
+            split_desktop_exec("libreoffice --draw %F"),
+            vec!["libreoffice", "--draw"]
+        );
     }
 }

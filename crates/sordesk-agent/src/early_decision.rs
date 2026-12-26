@@ -109,7 +109,7 @@ mod tests {
             EarlyAction::KeepListening
         );
         assert!(matches!(
-            classify_partial_speech("帮我打开画图软件画一只鹈鹕", false),
+            classify_partial_speech("帮我打开浏览器搜索天气", false),
             EarlyAction::PrefetchScreen { .. }
         ));
         assert_eq!(

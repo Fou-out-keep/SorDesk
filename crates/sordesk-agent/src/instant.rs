@@ -94,10 +94,6 @@ pub fn match_instant_command(raw: &str) -> Option<InstantCommand> {
             app: "files",
             label: "文件管理器",
         }),
-        "打开画板" | "打开画图" | "打开白板" => Some(InstantCommand::OpenApp {
-            app: "canvas",
-            label: "SorDesk AI 画板",
-        }),
         "打开vscode" | "打开 vscode" | "打开vs code" | "启动vscode" => {
             Some(InstantCommand::OpenVscode { label: "VS Code" })
         }

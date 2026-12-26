@@ -2,7 +2,7 @@ use crate::keymap::key_to_win_vk;
 use crate::traits::{prune_ui_elements, AppLauncher, DesktopController, DisplayOps};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use image::{imageops::FilterType, DynamicImage, ImageFormat, RgbImage};
+use image::{imageops::FilterType, DynamicImage, RgbImage};
 use serde_json::{json, Value};
 use sordesk_protocol::{
     ActiveWindowInfo, DiskTelemetry, GpuTelemetry, OpsActionResult, OpsTelemetry, PortalSummary,
@@ -10,11 +10,12 @@ use sordesk_protocol::{
 };
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -32,9 +33,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, IsWindowVisible, SendMessageW, HWND_BROADCAST, SC_MONITORPOWER, SM_CXSCREEN,
-    SM_CYSCREEN, WM_SYSCOMMAND,
+    EnumChildWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowRect, GetWindowTextW, IsWindowVisible, SendMessageW, HWND_BROADCAST, SC_MONITORPOWER,
+    SM_CXSCREEN, SM_CYSCREEN, WM_SYSCOMMAND,
 };
 
 pub struct WindowsDisplayOps {
@@ -269,36 +270,125 @@ impl WindowsAppLauncher {
     }
 }
 
+fn scan_windows_start_menu_shortcuts() -> Vec<(String, PathBuf)> {
+    let mut roots = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut out = Vec::new();
+    let mut stack = roots;
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if visited > 600 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false)
+            {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let clean = stem.trim().to_string();
+                    if !clean.is_empty() && !clean.to_lowercase().contains("uninstall") {
+                        out.push((clean, p));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 impl AppLauncher for WindowsAppLauncher {
     fn desktop_env(&self) -> HashMap<String, String> {
         std::env::vars().collect()
     }
 
     fn open_app(&self, name: &str) -> Result<String> {
-        let low = name.trim().to_lowercase();
-        if matches!(
-            low.as_str(),
-            "画板" | "画图" | "白板" | "绘图" | "paint" | "drawing" | "canvas" | "whiteboard"
-        ) {
-            let port = std::env::var("PORT").unwrap_or_else(|_| "8770".to_string());
-            return self.open_url(&format!("http://127.0.0.1:{port}/canvas"), Some("chrome"));
-        }
-        let target = match low.as_str() {
-            "chrome" | "浏览器" => "chrome",
-            "edge" => "msedge",
-            "vscode" | "code" => "code",
-            "terminal" | "终端" => "wt",
-            "files" | "文件" => "explorer",
-            _ => name.trim(),
+        let trimmed = name.trim();
+        let low = trimmed.to_lowercase();
+        let builtin = match low.as_str() {
+            "chrome" | "google" | "google-chrome" | "谷歌" | "谷歌浏览器" | "浏览器" => Some("chrome"),
+            "edge" | "msedge" => Some("msedge"),
+            "firefox" | "火狐" => Some("firefox"),
+            "vscode" | "code" | "vs code" => Some("code"),
+            "terminal" | "终端" => Some("wt"),
+            "files" | "文件" | "文件管理器" | "资源管理器" => Some("explorer"),
+            "画图" | "画板" | "绘图" | "白板" | "paint" | "mspaint" => Some("mspaint"),
+            "计算器" | "calc" | "calculator" => Some("calc"),
+            "记事本" | "文本编辑器" | "notepad" => Some("notepad"),
+            "设置" | "系统设置" | "settings" => Some("ms-settings:"),
+            _ => None,
         };
+        if let Some(target) = builtin {
+            Command::new("cmd")
+                .args(["/C", "start", "", target])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow!("启动失败 {trimmed}: {e}"))?;
+            return Ok(format!("已启动 {target}"));
+        }
+
+        // Universal Start Menu `.lnk` shortcut discovery (WeChat, Feishu, Obsidian, Krita, GIMP, etc.)
+        let shortcuts = scan_windows_start_menu_shortcuts();
+        let matched = shortcuts
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(trimmed))
+            .or_else(|| {
+                shortcuts
+                    .iter()
+                    .find(|(n, _)| n.to_lowercase().contains(&low))
+            });
+        if let Some((label, lnk)) = matched {
+            let lnk_str = lnk.to_string_lossy().to_string();
+            Command::new("cmd")
+                .args(["/C", "start", "", &lnk_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow!("启动失败 {label}: {e}"))?;
+            return Ok(format!("已启动 {label}"));
+        }
+
         Command::new("cmd")
-            .args(["/C", "start", "", target])
+            .args(["/C", "start", "", trimmed])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| anyhow!("启动失败 {name}: {e}"))?;
-        Ok(format!("已启动 {target}"))
+            .map_err(|e| anyhow!("启动失败 {trimmed}: {e}"))?;
+        Ok(format!("已启动 {trimmed}"))
+    }
+
+    fn list_installed_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = vec![
+            "mspaint (画图)".into(),
+            "calc (计算器)".into(),
+            "notepad (记事本)".into(),
+            "explorer (文件资源管理器)".into(),
+            "wt (Windows Terminal)".into(),
+        ];
+        for (name, _) in scan_windows_start_menu_shortcuts() {
+            apps.push(name);
+        }
+        apps.sort();
+        apps.dedup();
+        apps
     }
 
     fn open_vscode(&self, path: Option<&str>) -> Result<String> {
@@ -339,12 +429,13 @@ impl AppLauncher for WindowsAppLauncher {
     }
 }
 
-/// Native Win32 Desktop Controller (GDI screen capture + SendInput injection + arboard clipboard).
+/// Native Win32 Desktop Controller (GDI screen capture + SendInput injection + arboard clipboard + physical mouse yield).
 pub struct WindowsDesktopController {
     active: Arc<AtomicBool>,
     seq: Arc<AtomicU64>,
     frame: Arc<StdRwLock<(Vec<u8>, u32, u32)>>,
     clip_lock: StdMutex<()>,
+    last_ai_pos: StdRwLock<Option<(i32, i32)>>,
 }
 
 impl Default for WindowsDesktopController {
@@ -363,6 +454,24 @@ impl WindowsDesktopController {
             seq: Arc::new(AtomicU64::new(0)),
             frame: Arc::new(StdRwLock::new((Vec::new(), 1920, 1080))),
             clip_lock: StdMutex::new(()),
+            last_ai_pos: StdRwLock::new(None),
+        }
+    }
+
+    fn query_cursor_px() -> Option<(i32, i32)> {
+        unsafe {
+            let mut pt = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut pt) != 0 {
+                Some((pt.x, pt.y))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn record_ai_cursor(&self, px: i32, py: i32) {
+        if let Ok(mut g) = self.last_ai_pos.write() {
+            *g = Some((px, py));
         }
     }
 
@@ -418,12 +527,14 @@ impl WindowsDesktopController {
             }
             let img = RgbImage::from_raw(w as u32, h as u32, rgb)?;
             let mut dyn_img = DynamicImage::ImageRgb8(img);
-            if w > 1280 {
-                let nh = ((h as f64) * (1280.0 / w as f64)).round().max(1.0) as u32;
-                dyn_img = dyn_img.resize_exact(1280, nh, FilterType::Triangle);
+            // Preserve native sharpness up to 1920px wide so PP-OCRv6 and 1:1 ui_zoom stay crisp!
+            if w > 1920 {
+                let nh = ((h as f64) * (1920.0 / w as f64)).round().max(1.0) as u32;
+                dyn_img = dyn_img.resize_exact(1920, nh, FilterType::Triangle);
             }
             let mut cur = Cursor::new(Vec::new());
-            dyn_img.write_to(&mut cur, ImageFormat::Jpeg).ok()?;
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cur, 80);
+            enc.encode_image(&dyn_img).ok()?;
             Some((cur.into_inner(), w as u32, h as u32))
         }
     }
@@ -536,11 +647,16 @@ impl DesktopController for WindowsDesktopController {
     }
 
     async fn move_mouse_norm(&self, nx: f64, ny: f64) -> Result<(f64, f64)> {
-        let dx = (nx.clamp(0.0, 1.0) * 65535.0).round() as i32;
-        let dy = (ny.clamp(0.0, 1.0) * 65535.0).round() as i32;
+        let cx = nx.clamp(0.0, 1.0);
+        let cy = ny.clamp(0.0, 1.0);
+        let dx = (cx * 65535.0).round() as i32;
+        let dy = (cy * 65535.0).round() as i32;
         Self::send_mouse(dx, dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
         let s = self.status();
-        Ok((nx * s.width as f64, ny * s.height as f64))
+        let px = cx * s.width as f64;
+        let py = cy * s.height as f64;
+        self.record_ai_cursor(px.round() as i32, py.round() as i32);
+        Ok((px, py))
     }
 
     async fn click_norm(&self, nx: f64, ny: f64, button: &str, clicks: u32) -> Result<(f64, f64)> {
@@ -598,7 +714,7 @@ impl DesktopController for WindowsDesktopController {
         let mut completed = 0usize;
         let pause = Duration::from_millis(step_ms.clamp(5, 30));
         for stroke in strokes {
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) || self.check_human_mouse_takeover() {
                 break;
             }
             if stroke.len() < 2 {
@@ -615,7 +731,7 @@ impl DesktopController for WindowsDesktopController {
                 tokio::time::sleep(pause).await;
             }
             Self::send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) || self.check_human_mouse_takeover() {
                 break;
             }
             completed += 1;
@@ -823,5 +939,22 @@ impl DesktopController for WindowsDesktopController {
         })
         .await
         .unwrap_or_default()
+    }
+
+    fn check_human_mouse_takeover(&self) -> bool {
+        let Some((last_x, last_y)) = self.last_ai_pos.read().ok().and_then(|g| *g) else {
+            return false;
+        };
+        let Some((cur_x, cur_y)) = Self::query_cursor_px() else {
+            return false;
+        };
+        let dist = (((cur_x - last_x) as f64).powi(2) + ((cur_y - last_y) as f64).powi(2)).sqrt();
+        dist > 56.0
+    }
+
+    fn reset_mouse_takeover_baseline(&self) {
+        if let Ok(mut g) = self.last_ai_pos.write() {
+            *g = None;
+        }
     }
 }

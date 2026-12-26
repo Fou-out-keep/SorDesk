@@ -63,20 +63,21 @@ pub fn requires_fine_grained_zoom(target: &str) -> bool {
     false
 }
 
-/// Extract an explicit quoted literal UI label ONLY when the quote IMMEDIATELY follows a click verb
-/// (e.g. `Click the "Accept cookies" button` -> `"Accept cookies"`, `点击「保存」按钮` -> `"保存"`).
-/// Strictly refuses trailing window titles (`... of the "Select..." window`), spatial landmarks
-/// (`left of "Interface"`), and single-char icons (`"X"` — NEVER skipping to a 2nd quote like `"donate"`!).
+/// Extract an explicit quoted literal UI label ONLY when the quote IMMEDIATELY follows a direct
+/// click/select verb (e.g. `Click the "Accept cookies" button` -> `"Accept cookies"`, `点击「保存」按钮` -> `"保存"`).
+/// Refuses multi-sentence spatial descriptions, drag/selection/cursor operations, and 1-char glyphs (`"X"`).
 fn extract_quoted_ui_label(target: &str) -> Option<String> {
-    if requires_visual_icon_grounding(target) {
+    if requires_visual_icon_grounding(target) || requires_fine_grained_zoom(target) {
         return None;
     }
     let trimmed = target.trim();
+    // Multi-sentence or overly descriptive visual prompts should route to visual grounding, not naive OCR
+    if trimmed.contains(". ") || trimmed.chars().count() > 80 {
+        return None;
+    }
     let low = trimmed.to_lowercase();
     for disqualifier in [
-        "drag", "select the caption", "starting from", "parentheses", "function", "def ",
-        "zoom", "square", "close", "dropdown", "下拉", "caret", "cursor", "breakpoint",
-        "under ", "inside ", "theme", "option",
+        "drag", "dropdown", "下拉", "zoom", "under ", "inside ", "option", "theme", "close",
     ] {
         if low.contains(disqualifier) {
             return None;

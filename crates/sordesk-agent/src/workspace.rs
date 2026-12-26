@@ -81,9 +81,33 @@ impl WorkspaceIndex {
             }
         }
 
-        let mut hotwords: Vec<String> = hotword_set.into_iter().collect();
-        hotwords.sort();
-        hotwords.truncate(60);
+        // Prioritize real project roots (`.git`/`Cargo.toml`/etc.) & shallower depth first so
+        // prompt context & ASR hotwords always highlight real active repositories instead of random folders!
+        projects.sort_by(|a, b| {
+            let pa = is_project_dir(&a.1);
+            let pb = is_project_dir(&b.1);
+            pb.cmp(&pa)
+                .then_with(|| a.1.components().count().cmp(&b.1.components().count()))
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+
+        let mut hotwords: Vec<String> = Vec::new();
+        for (name, _) in &projects {
+            if hotword_set.remove(name) {
+                hotwords.push(name.clone());
+                if hotwords.len() >= 60 {
+                    break;
+                }
+            }
+        }
+        let mut rest: Vec<String> = hotword_set.into_iter().collect();
+        rest.sort();
+        for r in rest {
+            if hotwords.len() >= 60 {
+                break;
+            }
+            hotwords.push(r);
+        }
 
         Self { projects, hotwords }
     }

@@ -29,25 +29,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, oneshot, Mutex, Notify, RwLock};
 use tracing::{info, warn};
 
-/// Smart Vision-Skip heuristic: returns `false` when an instruction can be answered purely via
-/// native OS tools / browser URL launch / `code_run` / chat without paying screenshot + OCR + VLM latency!
+/// Determine whether an idle Wayland portal should be woken up before Turn 1.
+/// Checks visual/GUI interaction cues FIRST so compound tasks like "打开B站并点击第一个视频"
+/// or "打开画图软件画一个圆" are NEVER falsely blinded by a leading "打开..." phrase!
 pub fn needs_screen_vision(instruction: &str) -> bool {
     let lower = instruction.to_lowercase();
-    for non_visual in [
-        "显存", "内存", "磁盘", "温度", "隐私屏", "黑屏", "亮屏", "锁屏", "虚拟显示器",
-        "打开vscode", "打开 vs code", "打开终端", "跑一下", "查一下端口", "监听", "运行时间",
-        "统计", "telemetry", "打开b站", "打开哔哩", "打开百度", "打开youtube", "打开github",
-        "打开网址", "用谷歌", "用chrome", "用浏览器打开", "git状态", "查看日志",
-    ] {
-        if lower.contains(non_visual) {
-            return false;
-        }
-    }
     for visual in [
-        "屏幕", "画面", "看看", "点", "点击", "双击", "拖动", "滑动", "滚动", "截屏", "截图",
-        "视频", "进度", "跳到", "快进", "微信", "发给", "页面", "按钮", "图标", "窗口", "搜",
-        "画", "画板", "画图", "白板", "绘制", "涂鸦", "素描",
-        "click", "screen", "scroll", "video", "window", "button", "paint", "draw", "canvas", "sketch",
+        "屏幕", "画面", "看看", "点", "点击", "双击", "右键", "拖动", "拖拽", "滑动", "滚动",
+        "截屏", "截图", "视频", "进度", "跳到", "快进", "微信", "发给", "页面", "按钮", "图标",
+        "窗口", "搜", "输入", "粘贴", "画", "绘制", "涂鸦", "素描", "计算器",
+        "click", "screen", "scroll", "drag", "video", "window", "button", "paint", "draw",
+        "sketch", "calculator", "type ", "search ",
     ] {
         if lower.contains(visual) {
             return true;
@@ -56,44 +48,37 @@ pub fn needs_screen_vision(instruction: &str) -> bool {
     false
 }
 
-/// Detect drawing / multi-step PTC scripting / long Python code tasks that need a 4096-token output
-/// ceiling and direct non-thinking JSON generation on local models (avoids 1536-token truncation!).
-pub fn is_heavy_code_or_draw_task(instruction: &str) -> bool {
-    let lower = instruction.to_lowercase();
-    for cue in [
-        "画", "画板", "画图", "白板", "绘制", "涂鸦", "素描", "鹈鹕", "自行车",
-        "draw", "paint", "canvas", "sketch", "draw_paths", "sordesk", "ptc",
-        "计算器", "calculator", "编写脚本", "写一个脚本", "python",
-    ] {
-        if lower.contains(cue) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Guard Barrier E: detect whether the user instruction has follow-up steps AFTER launching a URL/app
-/// (e.g. "打开画板，然后画一个鹈鹕" or "用谷歌打开 X，然后点击 Y"). Prevents premature `after_reply` closure!
+/// Structural check: detect whether a user instruction clearly contains multi-step follow-up
+/// actions after opening an app or URL (prevents premature 1-step `after_reply` closure on
+/// `open_url` / `open_app` before the agent ever sees the newly opened window!).
 fn instruction_has_followup_after_launch(instruction: &str) -> bool {
     let low = instruction.to_lowercase();
-    for cue in [
-        "然后", "接着", "之后", "加载后", "看到", "找到", "并点击", "并在", "并搜索", "并输入",
-        "并回车", "点击", "输入", "搜索", "滚动", "滑动", "画", "绘制", "计算", "等号",
-        "code_run", "sordesk", "draw_paths", "then ", "after ", "and click", "and draw",
+    for connector in [
+        "然后", "接着", "之后", "再", "并且", "并", "then ", "after ", "and ",
     ] {
-        if low.contains(cue) {
+        if low.contains(connector) {
             return true;
         }
     }
-    false
+    // Multi-clause punctuation after a launch verb (e.g. "打开网页，点击搜索")
+    let clause_count = instruction
+        .split(&['，', ',', '；', ';', '\n'][..])
+        .filter(|s| !s.trim().is_empty())
+        .count();
+    if clause_count >= 2 && needs_screen_vision(instruction) {
+        return true;
+    }
+    // Single-clause combined launch + GUI action (e.g. "打开画图软件画一个圆", "打开网页搜索X")
+    needs_screen_vision(instruction)
+        && (low.contains("打开") || low.contains("启动") || low.contains("open ") || low.contains("http://") || low.contains("https://"))
 }
 
-/// Guard Barrier F: detect imperative action instructions that CANNOT legitimately finish with 0 tool calls.
+/// General imperative check: reject 0-tool hallucinated "已完成" replies on action requests.
 fn instruction_requires_tool_action(instruction: &str) -> bool {
     let low = instruction.to_lowercase();
     for cue in [
-        "打开", "画", "绘制", "点击", "输入", "滚动", "创建", "写入", "统计", "查一下",
-        "http://", "https://", "code_run", "sordesk", "draw_paths", "按一次",
+        "打开", "启动", "画", "绘制", "点击", "输入", "滚动", "拖动", "创建", "写入",
+        "统计", "查一下", "查看", "运行", "执行", "http://", "https://", "open ", "click ", "run ",
     ] {
         if low.contains(cue) {
             return true;
@@ -582,6 +567,32 @@ impl AgentOrchestrator {
         let has_token = self.ctx.desktop.status_json()["has_restore_token"]
             .as_bool()
             .unwrap_or(false);
+        if prev_sent_tiles.is_none() {
+            let cfg = self.ctx.config.read().await;
+            let os_label = if cfg!(windows) {
+                "Windows"
+            } else if std::env::var("WAYLAND_DISPLAY").is_ok() {
+                "Linux(Wayland)"
+            } else {
+                "Linux(X11)"
+            };
+            let (_, _, asr_m, _) = cfg.resolved_asr_endpoint();
+            let asr_label = if asr_m.is_empty() {
+                "SenseVoice-Small (内置 CPU)".to_string()
+            } else {
+                asr_m
+            };
+            let (_, _, gui_m, _) = cfg.resolved_gui_endpoint();
+            let gui_label = if gui_m.is_empty() {
+                format!("{} (主大脑直连)", cfg.local_llm_model)
+            } else {
+                gui_m
+            };
+            text_parts.push(format!(
+                "[SorDesk 运行时] OS={os_label} | 主大脑={} | 语音识别(ASR)={asr_label} | 视觉定位={gui_label}",
+                cfg.local_llm_model
+            ));
+        }
         text_parts.push(format!(
             "[桌面控屏状态] {}",
             if portal.active {
@@ -1016,7 +1027,9 @@ impl AgentOrchestrator {
 
         let policy = select_policy(&policy_name);
         let aci_catalog = self.tools.read().await.prompt_catalog();
-        let vision_needed = include_screen && needs_screen_vision(instruction);
+        // If desktop portal is already active, reuse cached frame (~0ms); otherwise wake only if task needs vision!
+        let vision_needed =
+            include_screen && (self.ctx.desktop.status().active || needs_screen_vision(instruction));
         let task_id = format!(
             "t-{}",
             SystemTime::now()
@@ -1065,7 +1078,6 @@ impl AgentOrchestrator {
         messages.push(init_msg);
 
         let mut final_reply = String::new();
-        let heavy_code_or_draw = is_heavy_code_or_draw_task(instruction);
         let mut truncation_retries = 0usize;
         let mut zero_tool_retries = 0usize;
         for step in 1..=12 {
@@ -1083,26 +1095,16 @@ impl AgentOrchestrator {
                 }
                 let (ref url, ref key, ref mdl, short_think, ref label) = candidates[active_idx];
                 let brain = OpenAiCompatibleBrain::new(url.clone(), key.clone(), mdl.clone());
-                // Adaptive thinking & output budget (v4.1 Goldilocks tuning):
-                // - Heavy drawing / PTC Python scripting: 4096 max_tokens + bounded 128-token short thinking
-                //   (keeps disciplined tool planning WITHOUT runaway reasoning or 1536-token script truncation;
-                //   if a retry after truncation happens, drops thinking to 0 so all 4096 tokens go to JSON!).
-                // - Normal UI / shell turns: 2048 max_tokens + bounded 128-token short thinking (or 0 if disabled).
-                let chat_opts = if truncation_retries > 0 {
-                    ChatOptions {
-                        max_tokens: 4096,
-                        thinking_budget: Some(0),
-                    }
-                } else if heavy_code_or_draw {
-                    ChatOptions {
-                        max_tokens: 4096,
-                        thinking_budget: if short_think { Some(128) } else { Some(0) },
-                    }
-                } else {
-                    ChatOptions {
-                        max_tokens: 2048,
-                        thinking_budget: if short_think { Some(128) } else { Some(0) },
-                    }
+                // Uniform generous 4096-token output ceiling (0 cost on short JSON since EOS stops early,
+                // never truncates complex multi-action plans/scripts!). Bounded 128-token short thinking
+                // keeps planning accurate while dropping to 0 on retry if a malformed JSON occurred.
+                let chat_opts = ChatOptions {
+                    max_tokens: 4096,
+                    thinking_budget: if truncation_retries > 0 || !short_think {
+                        Some(0)
+                    } else {
+                        Some(128)
+                    },
                 };
                 let tx = self.events_tx.clone();
                 let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
@@ -1489,6 +1491,8 @@ impl AgentOrchestrator {
                         if matches!(tool_name.as_str(), "code_run" | "run_shell") {
                             if tool_result["ptc_actions"].as_u64().unwrap_or(0) > 0 {
                                 need_vision_after = true;
+                                let _ = wait_for_screen_settle(&self.ctx.desktop, 450, &self.cancelled).await;
+                                self.ctx.latest_ocr_items.write().await.clear();
                             }
                             if let Some(so) = tool_result["stdout"].as_str() {
                                 if !so.trim().is_empty() {
@@ -1503,7 +1507,25 @@ impl AgentOrchestrator {
                             .or_else(|| tool_result["method"].as_str())
                             .unwrap_or("native")
                             .to_string();
-                        info!(step, sub = sub_idx + 1, tool = %tool_name, tier = %tier, ok = tool_ok, exec_ms, "Tool executed");
+                        let fail_note: String = if tool_ok {
+                            String::new()
+                        } else {
+                            let raw_err = tool_result["error"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| {
+                                    tool_result["stderr"]
+                                        .as_str()
+                                        .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()))
+                                })
+                                .unwrap_or("");
+                            raw_err.trim().chars().take(160).collect()
+                        };
+                        if tool_ok {
+                            info!(step, sub = sub_idx + 1, tool = %tool_name, tier = %tier, ok = tool_ok, exec_ms, "Tool executed");
+                        } else {
+                            warn!(step, sub = sub_idx + 1, tool = %tool_name, tier = %tier, ok = tool_ok, exec_ms, detail = %fail_note, "Tool execution failed");
+                        }
 
                         let unchanged = g_diff.map(|d| d < 0.45).unwrap_or(false)
                             && l_diff.map(|d| d < 0.85).unwrap_or(false);
@@ -1534,11 +1556,7 @@ impl AgentOrchestrator {
                                 t_exec_ms: exec_ms,
                                 global_diff: g_diff,
                                 local_diff: l_diff,
-                                note: if tool_ok {
-                                    String::new()
-                                } else {
-                                    tool_result["error"].as_str().unwrap_or("").chars().take(80).collect()
-                                },
+                                note: fail_note,
                             },
                             Some(&trace_path),
                         );
@@ -1547,10 +1565,16 @@ impl AgentOrchestrator {
                         if let Some(note) = reflection_note {
                             batch_feedback_lines.push(note);
                         }
+                        let after_win = self.ctx.desktop.active_window();
+                        if let Some(focus_note) =
+                            self.playbooks.detect_focus_shift_note(&active_win, &after_win)
+                        {
+                            batch_feedback_lines.push(focus_note);
+                        }
 
                         // Guard Barrier C:
                         // 1. Navigation / App-launch (`open_url`/`open_app`) when continuing to UI steps:
-                        //    wake portal silently & wait briefly (~800ms) for the new tab/window to render!
+                        //    wake portal silently & wait adaptively (up to 2400ms; returns early as soon as window paints!)
                         // 2. Break batch on barrier tools, errors, modals, or huge screen jumps so subsequent
                         //    actions NEVER execute against a stale pre-navigation screenshot!
                         let has_more = sub_idx + 1 < batch_len;
@@ -1560,15 +1584,15 @@ impl AgentOrchestrator {
                         if is_launch_or_nav_tool(&tool_name) && tool_ok && will_continue_visual {
                             self.ensure_portal_if_restorable().await;
                             need_vision_after = true;
-                            // Phase-1 Adaptive Screen Settle: returns as soon as page paints & settles (vs fixed 850ms!)
+                            // Adaptive Screen Settle: returns early (~300ms) on fast pages, waits up to 2.4s for heavy desktop apps!
                             let settled_ms =
-                                wait_for_screen_settle(&self.ctx.desktop, 1100, &self.cancelled).await;
+                                wait_for_screen_settle(&self.ctx.desktop, 2400, &self.cancelled).await;
                             if self.cancelled.load(Ordering::SeqCst) {
                                 return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
                             }
                             self.ctx.latest_ocr_items.write().await.clear();
                             batch_feedback_lines.push(format!(
-                                "画面已就绪 ({settled_ms}ms)。提示：若新打开的浏览器窗口被其他窗口遮挡（如顶部出现「已就绪」通知），请用 ui_hotkey([\"Alt_L\",\"Tab\"]) 切到浏览器后再操作。"
+                                "画面已就绪 ({settled_ms}ms)。请先根据最新截屏确认新窗口是否在前台及实际边界位置（若偏小或被遮挡先聚焦/最大化），切勿盲点窗口外区域。"
                             ));
                         }
 
@@ -1690,8 +1714,10 @@ mod tests {
         assert!(!needs_screen_vision("帮我统计当前目录有多少个rs文件"));
         assert!(needs_screen_vision("帮我点击右下角的发送按钮"));
         assert!(needs_screen_vision("把视频跳到 2 分 30 秒"));
-        assert!(needs_screen_vision("打开画板画一个鹈鹕骑自行车"));
-        assert!(is_heavy_code_or_draw_task("打开画板画一个鹈鹕骑自行车"));
+        assert!(needs_screen_vision("打开b站然后点击第一个视频"));
+        assert!(needs_screen_vision("打开画图软件画一个圆"));
+        assert!(instruction_has_followup_after_launch("打开b站然后点击第一个视频"));
+        assert!(!instruction_has_followup_after_launch("打开vscode"));
         assert!(!after_reply_covers_stdout("已统计完成", "39\n"));
         assert!(after_reply_covers_stdout("共 39 个文件", "39\n"));
         assert!(!after_reply_covers_stdout("已读取两个文件并算出总和", "188\n50\n"));

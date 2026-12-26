@@ -8,10 +8,30 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 
+/// RAII guard that guarantees the ephemeral PTC token is revoked and temp SDK dir is deleted
+/// even if `tokio::select!` cancels `code_run` mid-flight (user Stop / barge-in / timeout)!
+struct PtcSessionGuard<'a> {
+    dir: Option<std::path::PathBuf>,
+    token: Option<&'a tokio::sync::RwLock<String>>,
+}
+
+impl Drop for PtcSessionGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tok) = self.token {
+            if let Ok(mut g) = tok.try_write() {
+                g.clear();
+            }
+        }
+        if let Some(ref d) = self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
 /// Agent S3-inspired Bounded Code Execution Worker (`code_run` ACI primitive):
 /// - Supports `bash`, `python`, and `powershell`
 /// - Tiered OS-Harm SafetyGate: pure read-only queries run zero-friction; destructive/privilege/exfiltration scripts require phone confirmation!
-/// - Bounded timeout & output truncation so stdout/stderr cleanly feeds back into self-correction loops.
+/// - Bounded timeout, `.kill_on_drop(true)` subprocess cancellation, & output truncation so stdout/stderr cleanly feeds back into self-correction loops.
 pub struct CodeRunTool;
 
 #[async_trait]
@@ -71,7 +91,10 @@ impl Tool for CodeRunTool {
         // Phase-2 Host-Guarded PTC: when running Python, mint an ephemeral per-script token,
         // reset action step counter, and inject `sordesk.py` (`import sordesk as sd`) into PYTHONPATH!
         let is_python = matches!(lang.as_str(), "python" | "python3" | "py");
-        let mut ptc_dir: Option<std::path::PathBuf> = None;
+        let mut _ptc_guard = PtcSessionGuard {
+            dir: None,
+            token: None,
+        };
         let mut proc = if is_python {
             let port = ctx.config.read().await.port;
             let nonce = SystemTime::now()
@@ -85,11 +108,15 @@ impl Tool for CodeRunTool {
             let dir = std::env::temp_dir().join(format!("sordesk_ptc_{nonce:x}"));
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("sordesk.py"), SORDESK_PTC_PY_SDK);
+            let sep = if cfg!(windows) { ";" } else { ":" };
             let py_path = match std::env::var("PYTHONPATH") {
-                Ok(old) if !old.is_empty() => format!("{}:{old}", dir.display()),
+                Ok(old) if !old.is_empty() => format!("{}{sep}{old}", dir.display()),
                 _ => dir.display().to_string(),
             };
-            ptc_dir = Some(dir);
+            _ptc_guard = PtcSessionGuard {
+                dir: Some(dir),
+                token: Some(&ctx.ptc_token),
+            };
 
             let bin = if cfg!(windows) { "python" } else { "python3" };
             let mut c = Command::new(bin);
@@ -97,41 +124,54 @@ impl Tool for CodeRunTool {
                 .arg(script)
                 .env("PYTHONPATH", py_path)
                 .env("SORDESK_PTC_URL", format!("http://127.0.0.1:{port}/api/ptc/exec"))
-                .env("SORDESK_PTC_TOKEN", tok);
+                .env("SORDESK_PTC_TOKEN", tok)
+                .kill_on_drop(true);
             c
         } else if matches!(lang.as_str(), "powershell" | "ps" | "pwsh") {
             let mut c = Command::new("powershell");
-            c.args(["-NoProfile", "-Command", script]);
+            c.args(["-NoProfile", "-Command", script]).kill_on_drop(true);
             c
         } else {
             #[cfg(unix)]
             {
                 let mut c = Command::new("bash");
-                c.arg("-lc").arg(script);
+                c.arg("-lc").arg(script).kill_on_drop(true);
                 c
             }
             #[cfg(windows)]
             {
                 let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", script]);
+                c.args(["-NoProfile", "-Command", script]).kill_on_drop(true);
                 c
             }
         };
 
         let out_res = tokio::time::timeout(Duration::from_secs(timeout_sec), proc.output()).await;
-        // Always revoke ephemeral PTC token & clean temp SDK dir immediately after script exits!
+        // Explicitly revoke ephemeral PTC token before reading final counters (Drop guard also covers cancel!)
         if is_python {
             ctx.ptc_token.write().await.clear();
-            if let Some(d) = ptc_dir {
-                let _ = std::fs::remove_dir_all(d);
-            }
         }
+        drop(_ptc_guard);
         let ptc_actions = if is_python {
             ctx.ptc_step_counter.load(Ordering::SeqCst)
         } else {
             0
         };
-        let out = out_res??;
+        let out = match out_res {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                return Ok(json!({
+                    "ok": false,
+                    "lang": lang,
+                    "tier": if ptc_actions > 0 { "ptc_guarded_gui" } else { tier },
+                    "ptc_actions": ptc_actions,
+                    "timed_out": true,
+                    "error": format!("脚本执行超过 {timeout_sec}s 已强制终止"),
+                    "elapsed_ms": t0.elapsed().as_millis(),
+                }));
+            }
+        };
         let stdout: String = String::from_utf8_lossy(&out.stdout)
             .chars()
             .take(4000)

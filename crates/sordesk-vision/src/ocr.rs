@@ -28,7 +28,17 @@ pub struct OcrCacheStats {
     pub items_count: usize,
 }
 
+fn fast_bytes_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut h);
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 struct TileOcrCache {
+    raw_len: usize,
+    raw_hash: u64,
     sig: TileGridSignature,
     items: Vec<OcrItem>,
 }
@@ -125,6 +135,25 @@ impl PpOcrV6Engine {
     /// - Full screen change: runs full-frame `recognize_image` and refreshes the 48-tile cache.
     pub fn recognize_incremental(&self, image_bytes: &[u8]) -> Result<(Vec<OcrItem>, OcrCacheStats)> {
         let t0 = Instant::now();
+        let raw_len = image_bytes.len();
+        let raw_hash = fast_bytes_hash(image_bytes);
+        // Zero-decode <0.1ms fast-path when caller passes the exact same frame bytes
+        if let Ok(g) = self.tile_cache.lock() {
+            if let Some(c) = g.as_ref() {
+                if c.raw_len == raw_len && c.raw_hash == raw_hash {
+                    let items = c.items.clone();
+                    let stats = OcrCacheStats {
+                        mode: "full_cache_hit".into(),
+                        dirty_tiles: 0,
+                        total_tiles: TILE_COUNT,
+                        dirty_fraction: 0.0,
+                        elapsed_ms: t0.elapsed().as_millis() as u64,
+                        items_count: items.len(),
+                    };
+                    return Ok((items, stats));
+                }
+            }
+        }
         let dyn_img = image::load_from_memory(image_bytes)?;
         let Some(curr_sig) = compute_tile_signatures_from_image(&dyn_img) else {
             let items = self.recognize_image(&dyn_img, 960.0)?;
@@ -203,6 +232,8 @@ impl PpOcrV6Engine {
                         merged.sort_by_key(|it| (it.ny / 18, it.nx));
                         if let Ok(mut g) = self.tile_cache.lock() {
                             *g = Some(TileOcrCache {
+                                raw_len,
+                                raw_hash,
                                 sig: curr_sig,
                                 items: merged.clone(),
                             });
@@ -225,6 +256,8 @@ impl PpOcrV6Engine {
         let items = self.recognize_image(&dyn_img, 960.0)?;
         if let Ok(mut g) = self.tile_cache.lock() {
             *g = Some(TileOcrCache {
+                raw_len,
+                raw_hash,
                 sig: curr_sig,
                 items: items.clone(),
             });

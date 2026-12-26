@@ -7,7 +7,7 @@ use sordesk_vision::{frame_diff_score, frame_signature};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-pub const MAX_PTC_ACTIONS_PER_SCRIPT: usize = 80;
+pub const MAX_PTC_ACTIONS_PER_SCRIPT: usize = 120;
 
 /// Zero-dependency pure-stdlib Python SDK injected into `code_run(lang="python")` as `sordesk.py`.
 /// Allows the model to write `import sordesk as sd` and programmatically orchestrate multi-step
@@ -45,12 +45,22 @@ def screen_size():
 def ocr():
     return _call("ocr").get("items", [])
 
-def find(text):
+def find(text, items=None):
     q = str(text).strip().lower()
-    for it in ocr():
-        if q in str(it.get("text", "")).strip().lower():
+    if not q:
+        return None
+    pool = items if items is not None else ocr()
+    for it in pool:
+        if str(it.get("text", "")).strip().lower() == q:
             return it
+    hits = [it for it in pool if q in str(it.get("text", "")).strip().lower()]
+    if hits:
+        hits.sort(key=lambda it: len(str(it.get("text", ""))))
+        return hits[0]
     return None
+
+def move(x, y):
+    return _call("move", x=float(x), y=float(y))
 
 def click(target=None, x=None, y=None, button="left", clicks=1):
     if isinstance(target, (int, float)) and isinstance(x, (int, float)) and y is None:
@@ -127,7 +137,9 @@ def _screen_aspect():
             _ASPECT_CACHE = 1.7778
     return _ASPECT_CACHE
 
-def circle_pts(cx, cy, rx, ry=None, steps=28, start_deg=0.0, end_deg=360.0):
+def circle_pts(cx, cy, rx=None, ry=None, steps=28, start_deg=0.0, end_deg=360.0, r=None, radius=None):
+    if rx is None:
+        rx = r if r is not None else (radius if radius is not None else 40.0)
     if ry is None:
         ry = rx * _screen_aspect()
     n = max(16, int(steps))
@@ -137,24 +149,46 @@ def circle_pts(cx, cy, rx, ry=None, steps=28, start_deg=0.0, end_deg=360.0):
         pts.append([round(cx + rx * math.cos(ang), 1), round(cy + ry * math.sin(ang), 1)])
     return pts
 
-def draw_circle(cx, cy, rx, ry=None, steps=28, start_deg=0.0, end_deg=360.0, step_ms=6):
-    return draw_paths([circle_pts(cx, cy, rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
+ellipse_pts = circle_pts
+
+def draw_circle(cx, cy, rx=None, ry=None, steps=28, start_deg=0.0, end_deg=360.0, step_ms=6, r=None, radius=None):
+    return draw_paths([circle_pts(cx, cy, rx=rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg, r=r, radius=radius)], step_ms=step_ms)
+
+def draw_ellipse(cx, cy, rx, ry, steps=28, start_deg=0.0, end_deg=360.0, step_ms=6):
+    return draw_paths([circle_pts(cx, cy, rx=rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
 
 def draw_arc(cx, cy, rx, ry, start_deg, end_deg, steps=20, step_ms=6):
-    return draw_paths([circle_pts(cx, cy, rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
+    return draw_paths([circle_pts(cx, cy, rx=rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
 
 def rect_pts(x1, y1, x2, y2):
     return [[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]]
 
-def select_color(index=1):
-    """Select color 1..8 in SorDesk built-in canvas via number hotkey."""
-    k = str(max(1, min(8, int(index))))
-    return hotkey(k)
+def draw_rect(x1, y1, x2, y2, step_ms=6):
+    return draw_paths([rect_pts(x1, y1, x2, y2)], step_ms=step_ms)
 
-def bezier_pts(p0, p1, p2, p3=None, steps=18):
+def bezier_pts(*args, steps=18):
+    """Quadratic or cubic Bezier curve points. Accepts either point tuples
+    `bezier_pts(p0, p1, p2[, p3], steps=18)` OR flat numbers `bezier_pts(x0,y0, x1,y1, x2,y2[, x3,y3])`."""
+    if len(args) >= 6 and all(isinstance(a, (int, float)) for a in args[:6]):
+        if len(args) >= 8 and all(isinstance(a, (int, float)) for a in args[:8]):
+            p0, p1, p2, p3 = (args[0], args[1]), (args[2], args[3]), (args[4], args[5]), (args[6], args[7])
+            if len(args) >= 9 and isinstance(args[8], (int, float)):
+                steps = int(args[8])
+        else:
+            p0, p1, p2, p3 = (args[0], args[1]), (args[2], args[3]), (args[4], args[5]), None
+            if len(args) >= 7 and isinstance(args[6], (int, float)):
+                steps = int(args[6])
+    else:
+        p0, p1, p2 = args[0], args[1], args[2]
+        p3 = args[3] if len(args) >= 4 and isinstance(args[3], (list, tuple)) else None
+        if len(args) >= 4 and isinstance(args[3], (int, float)):
+            steps = int(args[3])
+        elif len(args) >= 5 and isinstance(args[4], (int, float)):
+            steps = int(args[4])
+    n = max(4, int(steps))
     pts = []
-    for i in range(steps + 1):
-        t = i / steps
+    for i in range(n + 1):
+        t = i / n
         if p3 is None:
             x = (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t ** 2 * p2[0]
             y = (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t ** 2 * p2[1]
@@ -206,6 +240,12 @@ pub async fn execute_ptc_action(orch: &AgentOrchestrator, req: Value) -> Result<
         "screen_size" => {
             let st = orch.ctx.desktop.status();
             Ok(json!({ "ok": true, "width": st.width, "height": st.height }))
+        }
+        "move" => {
+            let nx = norm_1000(req["x"].as_f64().ok_or_else(|| anyhow!("PTC move requires x"))?);
+            let ny = norm_1000(req["y"].as_f64().ok_or_else(|| anyhow!("PTC move requires y"))?);
+            let (px, py) = orch.ctx.desktop.move_mouse_norm(nx, ny).await?;
+            Ok(json!({ "ok": true, "x": px.round(), "y": py.round() }))
         }
         "ocr" => {
             let (jpeg, _, _, _) = orch

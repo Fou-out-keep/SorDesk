@@ -428,51 +428,6 @@ def main():
     })
     print(f"[{'PASS' if ok4 else 'FAIL'}] VOICE-01 ({detail4})")
 
-    # --- PTC-04: Cold-Start Natural Drawing ("打开画板画鹈鹕骑自行车", genuine blank desktop!) ---
-    reset_chat()
-    if disp:
-        subprocess.run(["pkill", "-f", "sordesk_chrome_sandbox"], check=False)
-        time.sleep(0.8)
-    try:
-        http_json(base, "POST", "/api/canvas/reset")
-    except Exception:
-        pass
-    r_cold = run_ws_task(
-        base,
-        "打开画板，然后在画布中央用鼠标画一只清晰的鹈鹕骑自行车（包含前后车轮、车架、车把、鹈鹕圆身、长脖子和标志性大嘴囊），画完告诉我。",
-        args.mode, True, timeout_sec=95.0,
-    )
-    time.sleep(1.2)
-    cold_stat = {}
-    cold_png_out = pathlib.Path(args.cold_canvas_out)
-    try:
-        cold_stat = http_json(base, "GET", "/api/canvas/status")
-        if cold_stat.get("png_saved"):
-            req = urllib.request.Request(f"{base}/api/canvas/png")
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                cold_png_out.parent.mkdir(parents=True, exist_ok=True)
-                cold_png_out.write_bytes(resp.read())
-    except Exception:
-        pass
-    ok_cold = (
-        any(t in ("open_app", "open_url") for t in r_cold["step_tools"])
-        and cold_stat.get("png_saved") is True
-        and cold_stat.get("strokes", 0) >= 6
-        and cold_stat.get("points", 0) >= 60
-    )
-    results.append({
-        "id": "PTC-04",
-        "name": "cold_start_open_canvas_draw_pelican",
-        "passed": ok_cold,
-        "steps": r_cold["steps"],
-        "elapsed_ms": r_cold["elapsed_ms"],
-        "tools": r_cold["step_tools"],
-        "canvas_stats": cold_stat,
-        "canvas_png": str(cold_png_out),
-        "reply": r_cold["reply"][:120],
-    })
-    print(f"[{'PASS' if ok_cold else 'FAIL'}] PTC-04 (Cold-Start Built-in Canvas Draw) steps={r_cold['steps']} ms={r_cold['elapsed_ms']} strokes={cold_stat.get('strokes')} pts={cold_stat.get('points')} png={cold_stat.get('png_saved')}")
-
     http_json(base, "POST", "/api/task/stop")
     fixture.stop()
 

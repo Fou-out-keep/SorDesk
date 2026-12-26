@@ -13,13 +13,13 @@ impl Tool for OpenAppTool {
         "open_app"
     }
     fn description(&self) -> &str {
-        "在宿主机桌面打开指定应用或 IDE 项目（支持 画板/canvas/chrome/vscode/wechat/terminal/files；传 画板 秒开内置全屏白色画布；传 path 自动解析工作区并在 VSCode 打开；传 url 直接打开网页）"
+        "在宿主机桌面打开任意已安装软件或 IDE 项目（自动扫描系统应用列表/快捷方式，支持中英文名如 Chrome/VSCode/微信/飞书/Obsidian/Inkscape/画图/计算器/终端/文件管理器；传 name=\"list\" 可列出本机已安装桌面应用；传 path 自动解析工作区目录；传 url 直接打开网页）"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "应用名（画板 / canvas / chrome / vscode / wechat / terminal / files）" },
+                "name": { "type": "string", "description": "应用名或别名（如 chrome / vscode / wechat / feishu / inkscape / mspaint / calculator / terminal / files，或传 list 列出本机已安装应用）" },
                 "path": { "type": "string", "description": "可选工作区目录或项目名（配合 vscode/code）" },
                 "url": { "type": "string", "description": "可选网址（配合浏览器）" }
             },
@@ -45,20 +45,12 @@ impl Tool for OpenAppTool {
             return Ok(json!({ "ok": true, "url": u, "message": msg }));
         }
         let low = name.to_lowercase();
-        if matches!(
-            low.as_str(),
-            "画板" | "画图" | "白板" | "绘图" | "涂鸦" | "paint" | "mspaint" | "drawing" | "canvas" | "whiteboard" | "sketch" | "sordesk画板"
-        ) {
-            let port = ctx.config.read().await.port;
-            let canvas_url = format!("http://127.0.0.1:{port}/canvas");
-            let msg = ctx.app_launcher.open_url(&canvas_url, Some("chrome"))?;
-            ctx.desktop.record_launched_app("canvas");
+        if matches!(low.as_str(), "list" | "list_apps" | "installed") {
+            let apps = ctx.app_launcher.list_installed_apps();
             return Ok(json!({
                 "ok": true,
-                "app": "sordesk_canvas",
-                "url": canvas_url,
-                "canvas_box_norm_1000": [30, 90, 970, 960],
-                "message": format!("{msg}（内置全屏白色画布，归一化绘图区域 x=30..970, y=90..960，快捷键 1~8 切换颜色，可直接用 code_run(lang=\"python\") 的 sordesk SDK sd.draw_paths 绘制）")
+                "count": apps.len(),
+                "installed_apps": apps,
             }));
         }
         let path_arg = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -82,9 +74,25 @@ impl Tool for OpenAppTool {
         if name.is_empty() {
             return Err(anyhow!("Missing required field: name"));
         }
-        let msg = ctx.app_launcher.open_app(name)?;
-        ctx.desktop.record_launched_app(name);
-        Ok(json!({ "ok": true, "message": msg }))
+        match ctx.app_launcher.open_app(name) {
+            Ok(msg) => {
+                ctx.desktop.record_launched_app(name);
+                Ok(json!({ "ok": true, "message": msg }))
+            }
+            Err(e) => {
+                let sample: Vec<String> = ctx
+                    .app_launcher
+                    .list_installed_apps()
+                    .into_iter()
+                    .take(35)
+                    .collect();
+                Ok(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "installed_apps_sample": sample,
+                }))
+            }
+        }
     }
 }
 
