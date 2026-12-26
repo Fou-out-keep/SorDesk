@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fou-out-keep/SorDesk/releases/latest"><img src="https://img.shields.io/badge/Version-v4.0.4-0ea5e9?style=for-the-badge" alt="Version v4.0.4" /></a>
+  <a href="https://github.com/Fou-out-keep/SorDesk/releases/latest"><img src="https://img.shields.io/badge/Version-v4.1.0-0ea5e9?style=for-the-badge" alt="Version v4.1.0" /></a>
   <a href="crates/"><img src="https://img.shields.io/badge/Host%20Hub-100%25%20Pure%20Rust-f97316?style=for-the-badge" alt="100% Pure Rust Host Hub" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-10b981?style=for-the-badge" alt="AGPL-3.0" /></a>
   <a href="docs/download.md"><img src="https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20Linux-6366f1?style=for-the-badge" alt="Platforms" /></a>
@@ -52,9 +52,9 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、8×6 分块增
 
 | 平台 | 推荐安装包 | 快速安装 / 直接下载 |
 | :--- | :--- | :--- |
-| **Android 手机端** | `sordesk-ai-v4.0.4-android-arm64.apk` | [直接下载 APK](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-android-arm64.apk)（安装即用） |
-| **Windows 10 / 11** | `sordesk-ai-v4.0.4-windows-x64-setup.exe` | [直接下载集成安装包 (.exe)](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-windows-x64-setup.exe) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
-| **Linux (Ubuntu / Debian)** | `sordesk-ai-v4.0.4-linux-amd64.deb` | [直接下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-linux-amd64.deb) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
+| **Android 手机端** | `sordesk-ai-v4.1.0-android-arm64.apk` | [直接下载 APK](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.1.0/sordesk-ai-v4.1.0-android-arm64.apk)（安装即用） |
+| **Windows 10 / 11** | `sordesk-ai-v4.1.0-windows-x64-setup.exe` | [直接下载集成安装包 (.exe)](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.1.0/sordesk-ai-v4.1.0-windows-x64-setup.exe) 或 PowerShell 一键安装：<br>`irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 \| iex` |
+| **Linux (Ubuntu / Debian)** | `sordesk-ai-v4.1.0-linux-amd64.deb` | [直接下载 DEB 包](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.1.0/sordesk-ai-v4.1.0-linux-amd64.deb) 或终端一键安装：<br>`curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_linux.sh \| bash` |
 
 ---
 
@@ -103,7 +103,7 @@ SorDesk AI 现已将主机 AI 中枢、桌控驱动、剪贴板、8×6 分块增
 
 ## 🚀 3 步快速上手
 
-1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v4.0.4](docs/download.md)。
+1. **安装客户端与主机引擎**：在被控电脑（Windows / Linux）与手机（Android）安装 [SorDesk AI v4.1.0](docs/download.md)。
 2. **填入一个大模型 API**：打开电脑端左侧栏 **「SorDesk AI」**（或手机连上后点 AI 抽屉右上角配置图标），选择预设（Ollama / LM Studio / 阿里云百炼 / OpenAI / 自定义网关）填入 Base URL 与 Key，点击 **「测试」** 通过后保存。
 3. **开始控屏与运维**：在手机端连接电脑，点击底部栏 ✦ 图标或悬浮球——直接**按住说话**、点绿色电话**免提连麦**，或点击顶部快捷栏**一键看显存 / 进终端 / 开隐私屏**。
 
