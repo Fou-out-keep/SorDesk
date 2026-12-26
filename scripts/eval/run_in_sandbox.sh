@@ -5,6 +5,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SANDBOX_PORT="${SANDBOX_PORT:-8775}"
+BRAIN_MODE="${BRAIN_MODE:-local}" # local | openai
 SUITE="${1:-all}" # all | l4 | ptc
 
 CHROME_MOUNT=()
@@ -78,15 +79,16 @@ STUB
     if [ "'"$SUITE"'" = "l4" ] || [ "'"$SUITE"'" = "all" ]; then
       python3 /workspace/scripts/eval/sordesk_cn_bench_25.py \
         --base-url "http://127.0.0.1:$PORT" \
-        --mode openai \
-        --out "/workspace/data/eval_cache/results/l4_cn_bench_v400_sandbox.json"
+        --mode "'"$BRAIN_MODE"'" \
+        --out "/workspace/data/eval_cache/results/l4_cn_bench_sandbox_'"$BRAIN_MODE"'.json"
     fi
 
     if [ "'"$SUITE"'" = "ptc" ] || [ "'"$SUITE"'" = "all" ]; then
       python3 /workspace/scripts/eval/sordesk_v4_ptc_bench.py \
         --base-url "http://127.0.0.1:$PORT" \
-        --mode openai \
-        --canvas-out "/workspace/data/eval_cache/results/ptc_pelican_bicycle.png" \
-        --out "/workspace/data/eval_cache/results/v4_ptc_showcase.json"
+        --mode "'"$BRAIN_MODE"'" \
+        --canvas-out "/workspace/data/eval_cache/results/ptc_pelican_'"$BRAIN_MODE"'.png" \
+        --cold-canvas-out "/workspace/data/eval_cache/results/ptc_cold_pelican_'"$BRAIN_MODE"'.png" \
+        --out "/workspace/data/eval_cache/results/v4_ptc_showcase_'"$BRAIN_MODE"'.json"
     fi
   '

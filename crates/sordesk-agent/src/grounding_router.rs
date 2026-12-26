@@ -52,7 +52,9 @@ pub fn requires_fine_grained_zoom(target: &str) -> bool {
     let low = target.trim().to_lowercase();
     for cue in [
         "parentheses", "caret", "cursor", "starting from", "between ", "breakpoint",
-        "括号", "光标", "断点",
+        "vertical line", "horizontal line", "divider", "separator", "slider", "zoom control",
+        "cell in column", "cell in the", "minus sign", "plus sign", "checkmark",
+        "括号", "光标", "断点", "滑块", "分割线", "单元格",
     ] {
         if low.contains(cue) {
             return true;
@@ -317,15 +319,21 @@ pub async fn resolve_target_unified(
         }
     }
 
-    // Tier 2 / Tier 3: Resolution-Aware Adaptive Zoom-In!
-    // - On HiDPI/3K/4K screens (w>=2400 || h>=1400): proactively zoom icon targets (ScreenSpot-Pro 100%!)
-    // - On 1080p screens: proactively zoom ONLY microscopic/fine-grained targets (sliders, dropdowns, carets);
-    //   normal icons run single-pass smartResize (~4.5s) and ui_click auto-retries with force_zoom on low diff!
+    // Tier 2 / Tier 3: Resolution-Aware Adaptive 2-Stage 1:1 Zoom-In!
+    // - On HiDPI/2K/3K/4K/5K screens (w>=2100 || h>=1300): ALWAYS run Stage-2 1:1 native Zoom-In
+    //   (preserves microscopic CAD/IDE/Photoshop toolbar icons; ~1.8s total on local Qwen4-35B!).
+    // - On 1080p/720p screens: proactively zoom fine-grained targets (carets, sliders, dividers, cells)
+    //   AND icon/spatial targets when running on a local VLM (~1.6s total vs 2.6s single-pass 8B!).
     let (img_w, img_h) = sordesk_vision::image_dimensions(screenshot_bytes).unwrap_or((1920, 1080));
-    let is_hidpi = img_w >= 2400 || img_h >= 1400;
+    let is_hidpi = img_w >= 2100 || img_h >= 1300;
+    let is_local_mode = !matches!(
+        cfg.default_brain_mode.trim().to_lowercase().as_str(),
+        "openai" | "cloud" | "gpt"
+    );
     let auto_zoom = force_zoom
+        || is_hidpi
         || requires_fine_grained_zoom(trimmed)
-        || (is_hidpi && requires_visual_icon_grounding(trimmed));
+        || (is_local_mode && requires_visual_icon_grounding(trimmed));
     let g = GuiGrounder::locate_detailed(cfg, screenshot_bytes, trimmed, auto_zoom).await?;
     Ok(ResolvedTarget {
         nx: g.nx,

@@ -255,7 +255,26 @@ pub struct BrainResponse {
     pub raw_content: String,
     pub reasoning: String,
     pub parsed: Option<Value>,
+    pub finish_reason: String,
     pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChatOptions {
+    pub max_tokens: u32,
+    /// `Some(0)` -> explicitly disable thinking (`enable_thinking: false`);
+    /// `Some(n)` (`n > 0`) -> short bounded thinking (`max_thinking_tokens: n`);
+    /// `None` -> let provider default apply.
+    pub thinking_budget: Option<u32>,
+}
+
+impl Default for ChatOptions {
+    fn default() -> Self {
+        Self {
+            max_tokens: 2048,
+            thinking_budget: Some(128),
+        }
+    }
 }
 
 #[async_trait]
@@ -263,7 +282,7 @@ pub trait LlmProvider: Send + Sync {
     async fn chat_stream(
         &self,
         messages: Vec<Value>,
-        short_thinking: bool,
+        opts: ChatOptions,
         on_thought: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<BrainResponse>;
 }
@@ -292,7 +311,7 @@ impl LlmProvider for OpenAiCompatibleBrain {
     async fn chat_stream(
         &self,
         messages: Vec<Value>,
-        short_thinking: bool,
+        opts: ChatOptions,
         on_thought: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<BrainResponse> {
         if self.base_url.is_empty() || self.model.is_empty() {
@@ -305,7 +324,7 @@ impl LlmProvider for OpenAiCompatibleBrain {
             "model": self.model,
             "messages": messages,
             "temperature": 0.15,
-            "max_tokens": 1536,
+            "max_tokens": opts.max_tokens.clamp(256, 8192),
             "stream": true,
         });
         if is_local_or_lan_url(&self.base_url) {
@@ -313,10 +332,17 @@ impl LlmProvider for OpenAiCompatibleBrain {
             // Intentionally omits `id_slot` so llama-server's LCP scheduler auto-picks the best slot
             // without evicting concurrent chat/IDE clients!)
             payload["cache_prompt"] = json!(true);
-            if short_thinking {
-                payload["enable_thinking"] = json!(true);
-                payload["max_thinking_tokens"] = json!(128);
-                payload["chat_template_kwargs"] = json!({"enable_thinking": true});
+            match opts.thinking_budget {
+                Some(0) => {
+                    payload["enable_thinking"] = json!(false);
+                    payload["chat_template_kwargs"] = json!({"enable_thinking": false});
+                }
+                Some(budget) => {
+                    payload["enable_thinking"] = json!(true);
+                    payload["max_thinking_tokens"] = json!(budget);
+                    payload["chat_template_kwargs"] = json!({"enable_thinking": true});
+                }
+                None => {}
             }
         }
 
@@ -355,6 +381,7 @@ impl LlmProvider for OpenAiCompatibleBrain {
 
         let mut content = String::new();
         let mut reasoning = String::new();
+        let mut finish_reason = String::new();
         let mut last_thought = String::new();
         // Buffer raw bytes and split on `\n` (0x0A) BEFORE UTF-8 decoding so a multi-byte
         // Chinese character split across TCP chunks is NEVER corrupted into U+FFFD!
@@ -375,6 +402,11 @@ impl LlmProvider for OpenAiCompatibleBrain {
                     continue;
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    if let Some(fr) = val["choices"][0]["finish_reason"].as_str() {
+                        if !fr.is_empty() {
+                            finish_reason = fr.to_string();
+                        }
+                    }
                     if let Some(delta) = val["choices"][0]["delta"].as_object() {
                         if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
                             reasoning.push_str(r);
@@ -402,6 +434,9 @@ impl LlmProvider for OpenAiCompatibleBrain {
                 if let Some(c) = v["choices"][0]["message"]["content"].as_str() {
                     content.push_str(c);
                 }
+                if let Some(fr) = v["choices"][0]["finish_reason"].as_str() {
+                    finish_reason = fr.to_string();
+                }
             }
         }
 
@@ -410,6 +445,7 @@ impl LlmProvider for OpenAiCompatibleBrain {
             raw_content: content,
             reasoning,
             parsed,
+            finish_reason,
             elapsed_ms: t0.elapsed().as_millis() as u64,
         })
     }

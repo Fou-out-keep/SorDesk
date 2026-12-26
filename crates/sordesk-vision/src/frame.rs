@@ -516,9 +516,11 @@ pub fn parse_grounder_coordinate(text: &str, resized_w: u32, resized_h: u32) -> 
         }
     };
 
-    // Strip any `<think>...</think>` prefix so reasoning numbers never confuse regex
+    // Strip any `<think>...</think>` or `<thinking>...</thinking>` prefix so reasoning numbers never confuse regex
     let body = if let Some(idx) = text.rfind("</think>") {
         &text[idx + 8..]
+    } else if let Some(idx) = text.rfind("</thinking>") {
+        &text[idx + 11..]
     } else {
         text
     };

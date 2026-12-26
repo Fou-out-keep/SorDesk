@@ -666,6 +666,14 @@ impl AppLauncher for LinuxAppLauncher {
     }
 
     fn open_app(&self, name: &str) -> Result<String> {
+        let low = name.trim().to_lowercase();
+        if matches!(
+            low.as_str(),
+            "画板" | "画图" | "白板" | "绘图" | "paint" | "drawing" | "canvas" | "whiteboard"
+        ) {
+            let port = std::env::var("PORT").unwrap_or_else(|_| "8770".to_string());
+            return self.open_url(&format!("http://127.0.0.1:{port}/canvas"), Some("chrome"));
+        }
         let env = self.desktop_env();
         let mut candidates: Vec<String> = Self::resolve_alias(name)
             .into_iter()
@@ -767,8 +775,15 @@ impl AppLauncher for LinuxAppLauncher {
                         }
                     }
                 }
-                cmd.arg(&target)
-                    .envs(&env)
+                if (c.contains("chrome") || c.contains("chromium")) && target.ends_with("/canvas") {
+                    if !sandbox_mode {
+                        cmd.arg("--start-maximized");
+                    }
+                    cmd.arg(format!("--app={target}"));
+                } else {
+                    cmd.arg(&target);
+                }
+                cmd.envs(&env)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

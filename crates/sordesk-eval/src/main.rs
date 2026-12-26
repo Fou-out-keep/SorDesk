@@ -555,9 +555,18 @@ async fn main() -> Result<()> {
     let root_dir = PathBuf::from(get_arg("--root", "."));
     let bench_dir = PathBuf::from(get_arg("--bench-dir", "data/eval_cache"));
     let out_file = get_arg("--out", "");
+    let gui_model_override = get_arg("--gui-model", "");
 
     let _ = init_ort_dynamic(&root_dir);
-    let cfg = AppConfig::load(root_dir.clone())?;
+    let mut cfg = AppConfig::load(root_dir.clone())?;
+    if !gui_model_override.is_empty() {
+        if gui_model_override == "__primary__" || gui_model_override == "none" {
+            cfg.gui_base_url.clear();
+            cfg.gui_model.clear();
+        } else {
+            cfg.gui_model = gui_model_override;
+        }
+    }
     let ocr = PpOcrV6Engine::load(&root_dir);
 
     let report = match suite.as_str() {

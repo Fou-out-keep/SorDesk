@@ -12,18 +12,28 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const STAGE1_SYSTEM_PROMPT: &str = r#"You are a sub-pixel accurate GUI visual grounding engine.
-Given a desktop screenshot and a target UI instruction, output ONLY the EXACT target point in normalized 0.0..1000.0 coordinates (x=0 left edge, x=1000 right edge; y=0 top edge, y=1000 bottom edge; decimals like 516.7 allowed) inside <answer> tags, with NO explanation.
-If the instruction specifies a start point, caret position inside parentheses, slider percentage (e.g. 70% along slider), or specific word edge, return THAT exact point rather than the whole widget center:
+Given a desktop screenshot and a target UI instruction, begin your response IMMEDIATELY with <answer> and output ONLY the exact target point in normalized 0.0..1000.0 coordinates (x=0 left edge, x=1000 right edge; y=0 top edge, y=1000 bottom edge; decimals like 516.7 allowed), with ZERO prose before or after.
+If the instruction specifies a start point, caret position inside parentheses, slider percentage (e.g. 30% or 70% along slider), or specific word edge, return THAT exact point rather than the whole widget center:
 <answer>
 {"coordinate": [x, y]}
 </answer>"#;
 
 const STAGE2_ZOOM_SYSTEM_PROMPT: &str = r#"You are a sub-pixel accurate GUI visual grounding engine inspecting a 1:1 native-resolution ZOOMED-IN crop of the target desktop region.
-Output ONLY the EXACT target point in normalized 0.0..1000.0 coordinates relative to THIS cropped image (decimals like 482.5 allowed) inside <answer> tags, with NO explanation.
+Begin your response IMMEDIATELY with <answer> and output ONLY the exact target point in normalized 0.0..1000.0 coordinates relative to THIS cropped image (decimals like 482.5 allowed), with ZERO prose before or after.
 If the instruction specifies a start word edge, caret inside parentheses, or exact slider percentage, return that precise sub-pixel point:
 <answer>
 {"coordinate": [x, y]}
 </answer>"#;
+
+fn model_patch_factor(model: &str) -> u32 {
+    let low = model.trim().to_lowercase();
+    // Qwen3-VL / Qwen4-VL / MAI-UI use patch_size=16, merge=2 -> factor=32; Qwen2.5-VL / UI-TARS use 28.
+    if low.contains("qwen3") || low.contains("qwen4") || low.contains("mai-ui") {
+        32
+    } else {
+        28
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrounderHit {
@@ -181,14 +191,16 @@ fn pooled_grounder_client(base_url: &str) -> Result<Client> {
         .clone())
 }
 
-/// Encode image aligned to UI-TARS / Qwen-VL factor=28 patch grid with crisp JPEG quality.
+/// Encode image aligned to Qwen-VL / UI-TARS patch grid (factor=32 for Qwen3/4/MAI-UI, 28 for Qwen2.5-VL).
 fn encode_smart_jpeg(
     img: &DynamicImage,
+    factor: u32,
     max_pixels: u64,
     quality: u8,
 ) -> Result<(Vec<u8>, u32, u32)> {
     let (w, h) = img.dimensions();
-    let (rw, rh) = smart_resize_dims(w, h, 28, 28 * 28 * 16, max_pixels);
+    let min_px = (factor as u64) * (factor as u64) * 16;
+    let (rw, rh) = smart_resize_dims(w, h, factor, min_px, max_pixels);
     let resized = if rw != w || rh != h {
         img.resize_exact(rw, rh, FilterType::CatmullRom)
     } else {
@@ -246,6 +258,18 @@ impl GuiGrounder {
                 "external_base_url": eff_url,
                 "model": eff_model,
             })
+        } else if !cfg.local_llm_base_url.is_empty() && !cfg.local_llm_model.is_empty() {
+            json!({
+                "available": true,
+                "mode": "primary_vlm_direct",
+                "engine": format!("{} (主大脑直连 · 2-Stage Zoom)", cfg.local_llm_model),
+                "protocol": cfg.gui_protocol,
+                "cloud_failover_ready": has_cloud_fallback,
+                "external_configured": false,
+                "reused_primary_gateway": true,
+                "external_base_url": cfg.local_llm_base_url,
+                "model": cfg.local_llm_model,
+            })
         } else if has_cloud_fallback {
             json!({
                 "available": true,
@@ -273,10 +297,13 @@ impl GuiGrounder {
         }
     }
 
-    /// Build ordered candidate endpoints: dedicated GUI Grounder (skip if local tripped) -> Cloud VLM failover.
+    /// Build ordered candidate endpoints:
+    /// - Local mode: Dedicated GUI Grounder (if set & healthy) -> Primary Local VLM ("主大脑直连") -> Cloud VLM failover.
+    /// - Cloud mode: Cloud VLM -> Dedicated GUI Grounder -> Primary Local VLM.
     fn resolve_candidates(cfg: &AppConfig) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         let (eff_url, eff_key, eff_model, _) = cfg.resolved_gui_endpoint();
+        let local_llm_ready = !cfg.local_llm_base_url.is_empty() && !cfg.local_llm_model.is_empty();
         let cloud_ready = !cfg.openai_base_url.is_empty()
             && !cfg.openai_api_key.is_empty()
             && !cfg.openai_model.is_empty();
@@ -295,6 +322,15 @@ impl GuiGrounder {
         } else {
             None
         };
+        let primary_ep = if local_llm_ready {
+            Some((
+                cfg.local_llm_base_url.clone(),
+                cfg.local_llm_api_key.clone(),
+                cfg.local_llm_model.clone(),
+            ))
+        } else {
+            None
+        };
         let cloud_ep = if cloud_ready {
             Some((
                 cfg.openai_base_url.clone(),
@@ -305,17 +341,39 @@ impl GuiGrounder {
             None
         };
 
-        if let Some(ep) = gui_ep {
-            let tripped = is_local_url(&ep.0) && is_tripped(&ep.0, &ep.2);
-            if !tripped && !(prefer_cloud && is_local_url(&ep.0) && cloud_ep.is_some()) {
-                out.push(ep);
-            } else if cloud_ep.is_none() {
+        fn push_unique(out: &mut Vec<(String, String, String)>, ep: (String, String, String)) {
+            if !out.iter().any(|e| e.0 == ep.0 && e.2 == ep.2) {
                 out.push(ep);
             }
         }
-        if let Some(cep) = cloud_ep {
-            if !out.iter().any(|e| e.0 == cep.0 && e.2 == cep.2) {
-                out.push(cep);
+
+        if prefer_cloud {
+            if let Some(cep) = cloud_ep {
+                push_unique(&mut out, cep);
+            }
+            if let Some(ep) = gui_ep {
+                if !(is_local_url(&ep.0) && is_tripped(&ep.0, &ep.2)) || out.is_empty() {
+                    push_unique(&mut out, ep);
+                }
+            }
+            if let Some(pep) = primary_ep {
+                if !(is_local_url(&pep.0) && is_tripped(&pep.0, &pep.2)) || out.is_empty() {
+                    push_unique(&mut out, pep);
+                }
+            }
+        } else {
+            if let Some(ep) = gui_ep {
+                if !(is_local_url(&ep.0) && is_tripped(&ep.0, &ep.2)) {
+                    push_unique(&mut out, ep);
+                }
+            }
+            if let Some(pep) = primary_ep {
+                if !(is_local_url(&pep.0) && is_tripped(&pep.0, &pep.2)) || out.is_empty() {
+                    push_unique(&mut out, pep);
+                }
+            }
+            if let Some(cep) = cloud_ep {
+                push_unique(&mut out, cep);
             }
         }
         out
@@ -335,12 +393,12 @@ impl GuiGrounder {
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let b64 = B64_STD.encode(jpeg_bytes);
         let user_text = format!(
-            "Target UI element to click: {target_desc}\nImage dimensions: {resized_w}x{resized_h}. Return normalized 0..1000 coordinate JSON inside <answer>."
+            "Target UI element to click: {target_desc}\nImage dimensions: {resized_w}x{resized_h}. Output ONLY <answer>{{\"coordinate\": [x, y]}}</answer>."
         );
-        let payload = json!({
+        let mut payload = json!({
             "model": model,
             "temperature": 0.0,
-            "max_tokens": 96,
+            "max_tokens": 256,
             "stream": false,
             "messages": [
                 { "role": "system", "content": system_prompt },
@@ -353,6 +411,14 @@ impl GuiGrounder {
                 }
             ]
         });
+        if is_local_url(base_url) {
+            // Fast deterministic grounding on local VLMs (Qwen4-35B-A3B / MAI-UI-8B):
+            // 1. Disable long thinking traces (3x faster, prevents token truncation!)
+            // 2. cache_prompt=false so one-shot zoom crops NEVER evict the main Agent's multi-turn KV-Cache!
+            payload["enable_thinking"] = json!(false);
+            payload["chat_template_kwargs"] = json!({"enable_thinking": false});
+            payload["cache_prompt"] = json!(false);
+        }
         let mut req = client
             .post(&url)
             .timeout(Duration::from_secs(35))
@@ -476,8 +542,12 @@ impl GuiGrounder {
         let dyn_img = image::load_from_memory(screenshot_bytes)?;
         let (w, h) = dyn_img.dimensions();
 
-        // Stage 1: factor-28 smartResize (~1400x896 max 1.28M px, crisp JPEG q=88)
-        let (stage1_jpg, rw1, rh1) = encode_smart_jpeg(&dyn_img, 1_280_000, 88)?;
+        let factor = candidates
+            .first()
+            .map(|c| model_patch_factor(&c.2))
+            .unwrap_or(28);
+        // Stage 1: patch-aligned smartResize (~1.55M px, crisp JPEG q=90)
+        let (stage1_jpg, rw1, rh1) = encode_smart_jpeg(&dyn_img, factor, 1_550_000, 90)?;
         let (nx1, ny1, model) = Self::query_with_failover(
             &candidates,
             &stage1_jpg,
@@ -501,7 +571,7 @@ impl GuiGrounder {
         }
 
         // Stage 2: 34% 1:1 native-resolution crop centered on Stage-1 hit!
-        // Preserves microscopic 18x23px icons on 3.5K/4K screens without blur.
+        // Preserves microscopic 18x23px icons on 3.5K/4K/5K screens without blur.
         let cw = ((w as f64 * 0.34).round() as u32).clamp(448.min(w), 1288.min(w));
         let ch = ((h as f64 * 0.34).round() as u32).clamp(336.min(h), 952.min(h));
         let cx = (nx1 * w as f64).round() as i64;
@@ -510,7 +580,8 @@ impl GuiGrounder {
         let y0 = (cy - ch as i64 / 2).clamp(0, (h - ch) as i64) as u32;
         let crop = dyn_img.crop_imm(x0, y0, cw, ch);
 
-        if let Ok((crop_jpg, rw2, rh2)) = encode_smart_jpeg(&crop, 1_100_000, 92) {
+        let factor2 = model_patch_factor(&model);
+        if let Ok((crop_jpg, rw2, rh2)) = encode_smart_jpeg(&crop, factor2, 1_150_000, 92) {
             if let Ok((rx, ry, m2)) = Self::query_with_failover(
                 &candidates,
                 &crop_jpg,

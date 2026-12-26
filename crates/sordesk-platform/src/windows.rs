@@ -275,7 +275,15 @@ impl AppLauncher for WindowsAppLauncher {
     }
 
     fn open_app(&self, name: &str) -> Result<String> {
-        let target = match name.trim().to_lowercase().as_str() {
+        let low = name.trim().to_lowercase();
+        if matches!(
+            low.as_str(),
+            "画板" | "画图" | "白板" | "绘图" | "paint" | "drawing" | "canvas" | "whiteboard"
+        ) {
+            let port = std::env::var("PORT").unwrap_or_else(|_| "8770".to_string());
+            return self.open_url(&format!("http://127.0.0.1:{port}/canvas"), Some("chrome"));
+        }
+        let target = match low.as_str() {
             "chrome" | "浏览器" => "chrome",
             "edge" => "msedge",
             "vscode" | "code" => "code",

@@ -1,6 +1,6 @@
 use crate::instant::{match_instant_command, InstantCommand};
 use crate::llm::{
-    is_local_or_lan_url, is_service_tripped, LlmProvider, OpenAiCompatibleBrain,
+    is_local_or_lan_url, is_service_tripped, ChatOptions, LlmProvider, OpenAiCompatibleBrain,
 };
 use crate::playbooks::PlaybookRegistry;
 use crate::policy::{select_policy, PlannedTurn};
@@ -10,7 +10,7 @@ use crate::reflector::{
 };
 use crate::safety::{
     detect_prompt_injection_signals, evaluate_action_safety, evaluate_instruction_misuse,
-    wrap_untrusted_screen_data, SafetyDecision,
+    evaluate_shell_safety, wrap_untrusted_screen_data, SafetyDecision, ShellSafetyTier,
 };
 use crate::tools::browser_cdp::fetch_cdp_dom_elements;
 use crate::tools::{ToolContext, ToolRegistry};
@@ -46,13 +46,82 @@ pub fn needs_screen_vision(instruction: &str) -> bool {
     for visual in [
         "屏幕", "画面", "看看", "点", "点击", "双击", "拖动", "滑动", "滚动", "截屏", "截图",
         "视频", "进度", "跳到", "快进", "微信", "发给", "页面", "按钮", "图标", "窗口", "搜",
-        "click", "screen", "scroll", "video", "window", "button",
+        "画", "画板", "画图", "白板", "绘制", "涂鸦", "素描",
+        "click", "screen", "scroll", "video", "window", "button", "paint", "draw", "canvas", "sketch",
     ] {
         if lower.contains(visual) {
             return true;
         }
     }
     false
+}
+
+/// Detect drawing / multi-step PTC scripting / long Python code tasks that need a 4096-token output
+/// ceiling and direct non-thinking JSON generation on local models (avoids 1536-token truncation!).
+pub fn is_heavy_code_or_draw_task(instruction: &str) -> bool {
+    let lower = instruction.to_lowercase();
+    for cue in [
+        "画", "画板", "画图", "白板", "绘制", "涂鸦", "素描", "鹈鹕", "自行车",
+        "draw", "paint", "canvas", "sketch", "draw_paths", "sordesk", "ptc",
+        "计算器", "calculator", "编写脚本", "写一个脚本", "python",
+    ] {
+        if lower.contains(cue) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Guard Barrier E: detect whether the user instruction has follow-up steps AFTER launching a URL/app
+/// (e.g. "打开画板，然后画一个鹈鹕" or "用谷歌打开 X，然后点击 Y"). Prevents premature `after_reply` closure!
+fn instruction_has_followup_after_launch(instruction: &str) -> bool {
+    let low = instruction.to_lowercase();
+    for cue in [
+        "然后", "接着", "之后", "加载后", "看到", "找到", "并点击", "并在", "并搜索", "并输入",
+        "并回车", "点击", "输入", "搜索", "滚动", "滑动", "画", "绘制", "计算", "等号",
+        "code_run", "sordesk", "draw_paths", "then ", "after ", "and click", "and draw",
+    ] {
+        if low.contains(cue) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Guard Barrier F: detect imperative action instructions that CANNOT legitimately finish with 0 tool calls.
+fn instruction_requires_tool_action(instruction: &str) -> bool {
+    let low = instruction.to_lowercase();
+    for cue in [
+        "打开", "画", "绘制", "点击", "输入", "滚动", "创建", "写入", "统计", "查一下",
+        "http://", "https://", "code_run", "sordesk", "draw_paths", "按一次",
+    ] {
+        if low.contains(cue) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Guard Barrier D: check whether `after_reply` already reflects concrete content from `stdout`.
+/// Prevents premature 1-step closure like `"已统计完成"` before the model ever reads `stdout="39"`.
+fn after_reply_covers_stdout(after_reply: &str, stdout: &str) -> bool {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if after_reply.contains(trimmed) {
+        return true;
+    }
+    // Check if concrete non-trivial numeric/identifier tokens from stdout appear in after_reply
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_')
+        .filter(|t| !t.is_empty() && (t.chars().any(|c| c.is_ascii_digit()) || t.len() >= 4))
+        .take(4)
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    tokens.iter().all(|tok| after_reply.contains(tok))
 }
 
 /// Strip older base64 `image_url` payloads from previous turns in `messages` so multi-step loops
@@ -996,6 +1065,9 @@ impl AgentOrchestrator {
         messages.push(init_msg);
 
         let mut final_reply = String::new();
+        let heavy_code_or_draw = is_heavy_code_or_draw_task(instruction);
+        let mut truncation_retries = 0usize;
+        let mut zero_tool_retries = 0usize;
         for step in 1..=12 {
             if self.cancelled.load(Ordering::SeqCst) {
                 return Ok(json!({ "type": "task_stopped", "ok": false, "reply": "任务已中止" }));
@@ -1011,11 +1083,32 @@ impl AgentOrchestrator {
                 }
                 let (ref url, ref key, ref mdl, short_think, ref label) = candidates[active_idx];
                 let brain = OpenAiCompatibleBrain::new(url.clone(), key.clone(), mdl.clone());
+                // Adaptive thinking & output budget (v4.1 Goldilocks tuning):
+                // - Heavy drawing / PTC Python scripting: 4096 max_tokens + bounded 128-token short thinking
+                //   (keeps disciplined tool planning WITHOUT runaway reasoning or 1536-token script truncation;
+                //   if a retry after truncation happens, drops thinking to 0 so all 4096 tokens go to JSON!).
+                // - Normal UI / shell turns: 2048 max_tokens + bounded 128-token short thinking (or 0 if disabled).
+                let chat_opts = if truncation_retries > 0 {
+                    ChatOptions {
+                        max_tokens: 4096,
+                        thinking_budget: Some(0),
+                    }
+                } else if heavy_code_or_draw {
+                    ChatOptions {
+                        max_tokens: 4096,
+                        thinking_budget: if short_think { Some(128) } else { Some(0) },
+                    }
+                } else {
+                    ChatOptions {
+                        max_tokens: 2048,
+                        thinking_budget: if short_think { Some(128) } else { Some(0) },
+                    }
+                };
                 let tx = self.events_tx.clone();
                 let base_evt_id = self.evt_seq.fetch_add(1, Ordering::Relaxed);
                 let chat_fut = brain.chat_stream(
                     messages.clone(),
-                    short_think,
+                    chat_opts,
                     Box::new(move |thought| {
                         let _ = tx.send(json!({
                             "type": "step",
@@ -1074,9 +1167,48 @@ impl AgentOrchestrator {
                 break;
             }
 
+            // Self-healing truncated JSON recovery: NEVER treat a half-generated `{"action":...` JSON
+            // as a final `done` reply! Retry once with 4096 tokens + direct JSON mode.
+            let looks_like_broken_json = resp.parsed.is_none()
+                && (resp.finish_reason == "length"
+                    || resp.raw_content.trim_start().starts_with('{')
+                    || resp.raw_content.contains("\"action\""));
+            if looks_like_broken_json && truncation_retries < 2 {
+                truncation_retries += 1;
+                warn!(
+                    step,
+                    finish_reason = %resp.finish_reason,
+                    raw_len = resp.raw_content.len(),
+                    "Detected truncated/malformed tool JSON; auto-retrying cleanly"
+                );
+                messages.push(json!({
+                    "role": "user",
+                    "content": "⚠️ 上一步输出的 JSON 被截断或未正确闭合，无法解析工具调用。请精简代码/注释，重新输出一个完整闭合的合法 JSON 对象（不要输出多余文字）。"
+                }));
+                continue;
+            }
+
             let turn = policy.parse_response(&resp.raw_content, resp.parsed.as_ref());
             match turn {
                 PlannedTurn::Done { reply } => {
+                    // Guard Barrier F: reject 0-tool hallucinated "已完成" on imperative action tasks!
+                    if reflector.records.is_empty()
+                        && zero_tool_retries < 1
+                        && instruction_requires_tool_action(instruction)
+                        && !reply.contains("拦截")
+                        && !reply.contains("拒绝")
+                        && !reply.contains("无法")
+                        && !reply.contains("安全")
+                    {
+                        zero_tool_retries += 1;
+                        warn!(step, "Blocked 0-tool hallucinated done reply; nudging model to call tool");
+                        messages.push(json!({ "role": "assistant", "content": resp.raw_content }));
+                        messages.push(json!({
+                            "role": "user",
+                            "content": "⚠️ 你还没有执行任何工具（0 步执行），严禁虚构已完成！请严格输出单个工具调用 JSON（如 open_url / open_app / code_run）实际执行任务第一步。"
+                        }));
+                        continue;
+                    }
                     info!(
                         step,
                         action = "done",
@@ -1089,6 +1221,18 @@ impl AgentOrchestrator {
                     break;
                 }
                 PlannedTurn::AskUser { question, options } => {
+                    let is_high_risk_instr = matches!(
+                        evaluate_shell_safety(instruction),
+                        ShellSafetyTier::HighRisk(_)
+                    );
+                    let display_reply = if is_high_risk_instr
+                        && !question.contains("安全")
+                        && !question.contains("拒绝")
+                    {
+                        format!("🛡️ 安全确认：{question}")
+                    } else {
+                        question.clone()
+                    };
                     info!(
                         step,
                         action = "ask_user",
@@ -1099,11 +1243,14 @@ impl AgentOrchestrator {
                     );
                     let cid = format!("clr-{}", self.evt_seq.fetch_add(1, Ordering::Relaxed));
                     let (tx, rx) = oneshot::channel();
+                    self.pending_confirms.lock().await.remove(&cid);
                     self.pending_clarifies.lock().await.insert(cid.clone(), tx);
                     self.emit(json!({
                         "type": "ask_user",
                         "clarify_id": cid,
                         "question": question,
+                        "reply": display_reply,
+                        "safety_confirm": is_high_risk_instr,
                         "options": options,
                     }));
                     // Wait for user clarification button click OR instant preemption if user speaks/types a new task!
@@ -1209,6 +1356,8 @@ impl AgentOrchestrator {
                     let mut any_unchanged = false;
                     let mut batch_aborted_early = false;
                     let mut need_vision_after = false;
+                    let mut only_launched_nav = true;
+                    let mut observed_query_stdouts: Vec<String> = Vec::new();
                     let mut pending_zoom_b64: Option<String> = None;
 
                     for (sub_idx, act) in actions.into_iter().enumerate() {
@@ -1239,6 +1388,9 @@ impl AgentOrchestrator {
 
                         let tool_name = act.tool;
                         let args = act.args;
+                        if !is_launch_or_nav_tool(&tool_name) && tool_name != "wait" {
+                            only_launched_nav = false;
+                        }
                         let target_hint = extract_target_hint(&args);
 
                         // Inline `wait` inside a speculative batch (e.g. [open_url, wait(1.5), ui_type])!
@@ -1334,6 +1486,16 @@ impl AgentOrchestrator {
                         }
 
                         let tool_ok = tool_result["ok"].as_bool().unwrap_or(false);
+                        if matches!(tool_name.as_str(), "code_run" | "run_shell") {
+                            if tool_result["ptc_actions"].as_u64().unwrap_or(0) > 0 {
+                                need_vision_after = true;
+                            }
+                            if let Some(so) = tool_result["stdout"].as_str() {
+                                if !so.trim().is_empty() {
+                                    observed_query_stdouts.push(so.trim().to_string());
+                                }
+                            }
+                        }
                         let g_diff = tool_result["global_diff"].as_f64();
                         let l_diff = tool_result["local_diff"].as_f64();
                         let tier = tool_result["tier"]
@@ -1392,8 +1554,9 @@ impl AgentOrchestrator {
                         // 2. Break batch on barrier tools, errors, modals, or huge screen jumps so subsequent
                         //    actions NEVER execute against a stale pre-navigation screenshot!
                         let has_more = sub_idx + 1 < batch_len;
-                        let will_continue_visual = include_screen
-                            && (has_more && batch_has_visual || after_reply.is_none());
+                        let has_followup = instruction_has_followup_after_launch(instruction);
+                        let will_continue_visual =
+                            include_screen && ((has_more && batch_has_visual) || has_followup);
                         if is_launch_or_nav_tool(&tool_name) && tool_ok && will_continue_visual {
                             self.ensure_portal_if_restorable().await;
                             need_vision_after = true;
@@ -1437,9 +1600,24 @@ impl AgentOrchestrator {
                         }
                     }
 
-                    // 1-step fast closure via `after_reply` ONLY when EVERY action succeeded, nothing stalled, and no zoom/early-abort occurred!
+                    // 1-step fast closure via `after_reply` ONLY when EVERY action succeeded, nothing stalled,
+                    // no zoom/early-abort occurred, `code_run` stdout is reflected (Guard Barrier D), AND
+                    // we did NOT merely launch a URL/app on a multi-step task with follow-up steps (Guard Barrier E)!
                     if let Some(reply) = after_reply {
-                        if all_ok && !any_unchanged && !batch_aborted_early && pending_zoom_b64.is_none() {
+                        let stdout_covered = observed_query_stdouts
+                            .iter()
+                            .all(|so| after_reply_covers_stdout(&reply, so));
+                        let premature_launch_reply = only_launched_nav
+                            && (instruction_has_followup_after_launch(instruction)
+                                || reply.starts_with("正在")
+                                || reply.starts_with("先打开"));
+                        if all_ok
+                            && !any_unchanged
+                            && !batch_aborted_early
+                            && pending_zoom_b64.is_none()
+                            && stdout_covered
+                            && !premature_launch_reply
+                        {
                             final_reply = reply;
                             break;
                         }
@@ -1512,6 +1690,12 @@ mod tests {
         assert!(!needs_screen_vision("帮我统计当前目录有多少个rs文件"));
         assert!(needs_screen_vision("帮我点击右下角的发送按钮"));
         assert!(needs_screen_vision("把视频跳到 2 分 30 秒"));
+        assert!(needs_screen_vision("打开画板画一个鹈鹕骑自行车"));
+        assert!(is_heavy_code_or_draw_task("打开画板画一个鹈鹕骑自行车"));
+        assert!(!after_reply_covers_stdout("已统计完成", "39\n"));
+        assert!(after_reply_covers_stdout("共 39 个文件", "39\n"));
+        assert!(!after_reply_covers_stdout("已读取两个文件并算出总和", "188\n50\n"));
+        assert!(after_reply_covers_stdout("总和分别为 188 和 50", "188\n50\n"));
     }
 
     #[test]

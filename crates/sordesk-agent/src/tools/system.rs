@@ -13,13 +13,13 @@ impl Tool for OpenAppTool {
         "open_app"
     }
     fn description(&self) -> &str {
-        "在宿主机桌面打开指定应用或 IDE 项目（支持 chrome/vscode/wechat/terminal/files；传 path 自动模糊解析本机工作区并在 VSCode 打开；传 url 直接打开网页）"
+        "在宿主机桌面打开指定应用或 IDE 项目（支持 画板/canvas/chrome/vscode/wechat/terminal/files；传 画板 秒开内置全屏白色画布；传 path 自动解析工作区并在 VSCode 打开；传 url 直接打开网页）"
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "应用名（chrome / vscode / wechat / terminal / files）" },
+                "name": { "type": "string", "description": "应用名（画板 / canvas / chrome / vscode / wechat / terminal / files）" },
                 "path": { "type": "string", "description": "可选工作区目录或项目名（配合 vscode/code）" },
                 "url": { "type": "string", "description": "可选网址（配合浏览器）" }
             },
@@ -45,6 +45,22 @@ impl Tool for OpenAppTool {
             return Ok(json!({ "ok": true, "url": u, "message": msg }));
         }
         let low = name.to_lowercase();
+        if matches!(
+            low.as_str(),
+            "画板" | "画图" | "白板" | "绘图" | "涂鸦" | "paint" | "mspaint" | "drawing" | "canvas" | "whiteboard" | "sketch" | "sordesk画板"
+        ) {
+            let port = ctx.config.read().await.port;
+            let canvas_url = format!("http://127.0.0.1:{port}/canvas");
+            let msg = ctx.app_launcher.open_url(&canvas_url, Some("chrome"))?;
+            ctx.desktop.record_launched_app("canvas");
+            return Ok(json!({
+                "ok": true,
+                "app": "sordesk_canvas",
+                "url": canvas_url,
+                "canvas_box_norm_1000": [30, 90, 970, 960],
+                "message": format!("{msg}（内置全屏白色画布，归一化绘图区域 x=30..970, y=90..960，快捷键 1~8 切换颜色，可直接用 code_run(lang=\"python\") 的 sordesk SDK sd.draw_paths 绘制）")
+            }));
+        }
         let path_arg = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty());
         if matches!(low.as_str(), "vscode" | "vs code" | "code") || (name.is_empty() && path_arg.is_some()) {
             let resolved = if let Some(q) = path_arg {

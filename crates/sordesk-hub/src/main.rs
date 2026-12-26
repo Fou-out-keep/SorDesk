@@ -35,6 +35,17 @@ use std::time::Instant;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+const BUILTIN_CANVAS_HTML: &str = include_str!("canvas.html");
+
+#[derive(Default, Clone)]
+struct CanvasState {
+    strokes: usize,
+    points: usize,
+    width: u32,
+    height: u32,
+    png_bytes: Vec<u8>,
+}
+
 struct AppState {
     started_at: Instant,
     root_dir: PathBuf,
@@ -48,6 +59,7 @@ struct AppState {
     tools: Arc<RwLock<ToolRegistry>>,
     mcp: Arc<McpBridge>,
     orchestrator: Arc<AgentOrchestrator>,
+    canvas: Arc<RwLock<CanvasState>>,
 }
 
 fn resolve_root_dir() -> PathBuf {
@@ -1339,9 +1351,136 @@ async fn handle_ws_voice_stream(socket: WebSocket, st: Arc<AppState>) {
     st.orchestrator.resume_from_barge_in();
 }
 
+async fn route_canvas_page(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    State(st): State<Arc<AppState>>,
+) -> Response {
+    let tok = st.config.read().await.access_token.clone();
+    if let Err(e) = check_auth(&addr, &headers, q.get("token").map(String::as_str), &tok) {
+        return e.into_response();
+    }
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        BUILTIN_CANVAS_HTML,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct CanvasSnapshotReq {
+    #[serde(default)]
+    strokes: usize,
+    #[serde(default)]
+    points: usize,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    data_url: String,
+}
+
+async fn route_canvas_snapshot(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<CanvasSnapshotReq>,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Canvas snapshot is loopback-only" })),
+        )
+            .into_response();
+    }
+    let png_bytes = body
+        .data_url
+        .split_once(',')
+        .and_then(|(_, b64)| B64_STD.decode(b64).ok())
+        .unwrap_or_default();
+    let mut c = st.canvas.write().await;
+    c.strokes = body.strokes;
+    c.points = body.points;
+    c.width = body.width;
+    c.height = body.height;
+    if !png_bytes.is_empty() {
+        c.png_bytes = png_bytes;
+    }
+    Json(json!({
+        "ok": true,
+        "strokes": c.strokes,
+        "points": c.points,
+        "png_bytes": c.png_bytes.len(),
+    }))
+    .into_response()
+}
+
+async fn route_canvas_status(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    State(st): State<Arc<AppState>>,
+) -> Response {
+    let tok = st.config.read().await.access_token.clone();
+    if let Err(e) = check_auth(&addr, &headers, q.get("token").map(String::as_str), &tok) {
+        return e.into_response();
+    }
+    let c = st.canvas.read().await;
+    Json(json!({
+        "ok": true,
+        "strokes": c.strokes,
+        "points": c.points,
+        "width": c.width,
+        "height": c.height,
+        "png_saved": !c.png_bytes.is_empty(),
+        "png_bytes": c.png_bytes.len(),
+    }))
+    .into_response()
+}
+
+async fn route_canvas_png(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    State(st): State<Arc<AppState>>,
+) -> Response {
+    let tok = st.config.read().await.access_token.clone();
+    if let Err(e) = check_auth(&addr, &headers, q.get("token").map(String::as_str), &tok) {
+        return e.into_response();
+    }
+    let bytes = st.canvas.read().await.png_bytes.clone();
+    if bytes.is_empty() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "尚无画板快照" })),
+        )
+            .into_response();
+    }
+    ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+}
+
+async fn route_canvas_reset(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(st): State<Arc<AppState>>,
+) -> Response {
+    let tok = st.config.read().await.access_token.clone();
+    if let Err(e) = check_auth(&addr, &headers, None, &tok) {
+        return e.into_response();
+    }
+    *st.canvas.write().await = CanvasState::default();
+    Json(json!({ "ok": true })).into_response()
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(route_root))
+        .route("/canvas", get(route_canvas_page))
+        .route("/api/canvas/snapshot", post(route_canvas_snapshot))
+        .route("/api/canvas/status", get(route_canvas_status))
+        .route("/api/canvas/png", get(route_canvas_png))
+        .route("/api/canvas/reset", post(route_canvas_reset))
         .route("/api/auth/check", get(route_auth_check))
         .route("/api/status", get(route_status))
         .route("/api/v2/status", get(route_v2_status))
@@ -1454,6 +1593,7 @@ async fn main() -> anyhow::Result<()> {
         tools,
         mcp,
         orchestrator,
+        canvas: Arc::new(RwLock::new(CanvasState::default())),
     });
 
     let app = build_router(state);

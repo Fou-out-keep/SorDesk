@@ -86,18 +86,70 @@ def wait_stable(timeout=1.5):
 
 def draw_paths(strokes, step_ms=8):
     """Draw multiple smooth polylines using mouse down -> move -> up.
-    `strokes`: list of strokes, each stroke is a list of [x, y] in 0..1000 normalized screen coordinates."""
-    norm = [[[float(p[0]), float(p[1])] for p in s] for s in strokes if len(s) >= 2]
+    `strokes`: list of strokes, each stroke is a list of [x, y] (or (x, y) / {'x':..,'y':..}) in 0..1000 normalized screen coordinates."""
+    norm = []
+    for s in strokes:
+        if not s:
+            continue
+        pts = []
+        for p in s:
+            if isinstance(p, dict):
+                pts.append([float(p.get("x", 0.0)), float(p.get("y", 0.0))])
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                pts.append([float(p[0]), float(p[1])])
+        if len(pts) >= 2:
+            norm.append(pts)
     return _call("draw_paths", strokes=norm, step_ms=int(step_ms))
+
+def draw_polyline(pts, step_ms=8):
+    """Draw a single polyline `[[x, y], ...]` in 0..1000 coordinates."""
+    return draw_paths([pts], step_ms=step_ms)
+
+def draw_line(x1, y1, x2, y2, steps=8, step_ms=6):
+    """Draw a smooth straight line from (x1, y1) to (x2, y2) in 0..1000 coordinates."""
+    n = max(2, int(steps))
+    pts = [[round(x1 + (x2 - x1) * i / n, 1), round(y1 + (y2 - y1) * i / n, 1)] for i in range(n + 1)]
+    return draw_paths([pts], step_ms=step_ms)
+
+def drag(x1, y1, x2, y2, steps=10, step_ms=8):
+    """Alias for smooth left-button drag from (x1, y1) to (x2, y2)."""
+    return draw_line(x1, y1, x2, y2, steps=steps, step_ms=step_ms)
+
+_ASPECT_CACHE = None
+
+def _screen_aspect():
+    global _ASPECT_CACHE
+    if _ASPECT_CACHE is None:
+        try:
+            w, h = screen_size()
+            _ASPECT_CACHE = (float(w) / float(h)) if h else 1.7778
+        except Exception:
+            _ASPECT_CACHE = 1.7778
+    return _ASPECT_CACHE
 
 def circle_pts(cx, cy, rx, ry=None, steps=28, start_deg=0.0, end_deg=360.0):
     if ry is None:
-        ry = rx
+        ry = rx * _screen_aspect()
+    n = max(16, int(steps))
     pts = []
-    for i in range(steps + 1):
-        ang = math.radians(start_deg + (end_deg - start_deg) * (i / steps))
+    for i in range(n + 1):
+        ang = math.radians(start_deg + (end_deg - start_deg) * (i / n))
         pts.append([round(cx + rx * math.cos(ang), 1), round(cy + ry * math.sin(ang), 1)])
     return pts
+
+def draw_circle(cx, cy, rx, ry=None, steps=28, start_deg=0.0, end_deg=360.0, step_ms=6):
+    return draw_paths([circle_pts(cx, cy, rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
+
+def draw_arc(cx, cy, rx, ry, start_deg, end_deg, steps=20, step_ms=6):
+    return draw_paths([circle_pts(cx, cy, rx, ry=ry, steps=steps, start_deg=start_deg, end_deg=end_deg)], step_ms=step_ms)
+
+def rect_pts(x1, y1, x2, y2):
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]]
+
+def select_color(index=1):
+    """Select color 1..8 in SorDesk built-in canvas via number hotkey."""
+    k = str(max(1, min(8, int(index))))
+    return hotkey(k)
 
 def bezier_pts(p0, p1, p2, p3=None, steps=18):
     pts = []
