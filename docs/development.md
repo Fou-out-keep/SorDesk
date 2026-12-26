@@ -41,12 +41,12 @@ bash rustdesk-ai-overlay/apply_overlay.sh rustdesk-ai
 # 3. 构建 Android ARM64 APK
 cd rustdesk-ai/flutter
 flutter pub get
-flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name=4.0.3 --build-number=4003
+flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name=4.0.4 --build-number=4004
 
 # 4. Windows 端：构建 Rust 中枢 + Flutter Windows 客户端并打入 Inno Setup 集成包
 cargo build --release --bin sordesk-hub
-flutter build windows --release --build-name=4.0.3
-iscc /DAppVersion=4.0.3 ..\..\packaging\windows\recommend-ai.iss
+flutter build windows --release --build-name=4.0.4
+iscc /DAppVersion=4.0.4 ..\..\packaging\windows\recommend-ai.iss
 ```
 
 ---
@@ -74,7 +74,7 @@ flutter test test/ai_voice_overlay_widget_test.dart
 ## 4. CI/CD 自动构建与发版
 
 本仓库已配置 `.github/workflows/release.yml`：
-- 推送 `v*` 标签（如 `git tag v4.0.3 && git push github v4.0.3`）或在 GitHub Actions 手动触发 `workflow_dispatch`，自动完成：
+- 推送 `v*` 标签（如 `git tag v4.0.4 && git push github v4.0.4`）或在 GitHub Actions 手动触发 `workflow_dispatch`，自动完成：
   1. Linux & Windows 双平台 `cargo test --workspace`；
   2. 编译 `sordesk-hub-v*-linux-amd64` 与 `sordesk-hub-v*-windows-x64.exe` 原生单二进制；
   3. 拉取 RustDesk 1.5.5 + 应用 `rustdesk-ai-overlay/` 构建 `sordesk-ai-v*-android-arm64.apk` 与 `sordesk-ai-v*-linux-amd64.deb`；

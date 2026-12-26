@@ -1,4 +1,4 @@
-# ⬇️ SorDesk AI 下载中心 (v4.0.3)
+# ⬇️ SorDesk AI 下载中心 (v4.0.4)
 
 > 💡 也可直接打开 **[自动识别系统的交互式下载页 (`docs/index.html`)](index.html)**，或访问 **[GitHub Releases 发布页](https://github.com/Fou-out-keep/SorDesk/releases/latest)** 获取最新全平台构建包。
 
@@ -8,12 +8,12 @@
 
 | 平台 | 架构 | 文件名 | 说明 | 直接下载 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android 手机端** | ARM64 (`arm64-v8a`) | `sordesk-ai-v4.0.3-android-arm64.apk` | 含微信手感按住说话、免提连麦、极速运维卡、会话内远程终端与远程配置主机模型 | [下载 APK](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-android-arm64.apk) |
-| **Windows 10 / 11** | x64 (`amd64`) | `sordesk-ai-v4.0.3-windows-x64-setup.exe` | **一体化安装向导**：内置 SorDesk AI 桌面端 + 虚拟显示器驱动 + **100% 纯 Rust `sordesk-hub.exe`** + 开机自启（零 Python 依赖） | [下载 Windows 安装包](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-windows-x64-setup.exe) |
-| **Linux (Ubuntu / Debian)** | x64 (`amd64`) | `sordesk-ai-v4.0.3-linux-amd64.deb` | **一体化 DEB 安装包**：原生桌面客户端 + 内置纯 Rust `sordesk-hub`（Wayland Portal + Mutter 隐私息屏 + DRM/VKMS 无头虚拟屏） | [下载 Linux DEB](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-linux-amd64.deb) |
-| **独立主机引擎 (Windows)** | x64 (`amd64`) | `sordesk-hub-v4.0.3-windows-x64.exe` | 仅升级/独立部署纯 Rust 主机 AI 控屏引擎单二进制 | [下载 Windows Hub](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-hub-v4.0.3-windows-x64.exe) |
-| **独立主机引擎 (Linux)** | x64 (`amd64`) | `sordesk-hub-v4.0.3-linux-amd64` | 仅升级/独立部署纯 Rust 主机 AI 控屏引擎单二进制 | [下载 Linux Hub](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-hub-v4.0.3-linux-amd64) |
-| **完整性校验** | 全平台 | `SHA256SUMS.txt` | 所有安装包的 SHA-256 完整性校验值 | [查看 SHA256SUMS](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/SHA256SUMS.txt) |
+| **Android 手机端** | ARM64 (`arm64-v8a`) | `sordesk-ai-v4.0.4-android-arm64.apk` | 含微信手感按住说话、免提连麦、极速运维卡、会话内远程终端与远程配置主机模型 | [下载 APK](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-android-arm64.apk) |
+| **Windows 10 / 11** | x64 (`amd64`) | `sordesk-ai-v4.0.4-windows-x64-setup.exe` | **一体化安装向导**：内置 SorDesk AI 桌面端 + 虚拟显示器驱动 + **100% 纯 Rust `sordesk-hub.exe`** + 开机自启（零 Python 依赖） | [下载 Windows 安装包](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-windows-x64-setup.exe) |
+| **Linux (Ubuntu / Debian)** | x64 (`amd64`) | `sordesk-ai-v4.0.4-linux-amd64.deb` | **一体化 DEB 安装包**：原生桌面客户端 + 内置纯 Rust `sordesk-hub`（Wayland Portal + Mutter 隐私息屏 + DRM/VKMS 无头虚拟屏） | [下载 Linux DEB](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-linux-amd64.deb) |
+| **独立主机引擎 (Windows)** | x64 (`amd64`) | `sordesk-hub-v4.0.4-windows-x64.exe` | 仅升级/独立部署纯 Rust 主机 AI 控屏引擎单二进制 | [下载 Windows Hub](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-hub-v4.0.4-windows-x64.exe) |
+| **独立主机引擎 (Linux)** | x64 (`amd64`) | `sordesk-hub-v4.0.4-linux-amd64` | 仅升级/独立部署纯 Rust 主机 AI 控屏引擎单二进制 | [下载 Linux Hub](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-hub-v4.0.4-linux-amd64) |
+| **完整性校验** | 全平台 | `SHA256SUMS.txt` | 所有安装包的 SHA-256 完整性校验值 | [查看 SHA256SUMS](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/SHA256SUMS.txt) |
 
 ---
 
@@ -21,11 +21,11 @@
 
 ### 📱 Android 手机端（控制端）
 
-1. 下载 [`sordesk-ai-v4.0.3-android-arm64.apk`](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-android-arm64.apk) 并点击安装（首次安装允许“未知来源应用”）。
+1. 下载 [`sordesk-ai-v4.0.4-android-arm64.apk`](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-android-arm64.apk) 并点击安装（首次安装允许“未知来源应用”）。
 2. 如已安装旧版且签名不同，先卸载旧版再安装；相同签名直接覆盖即可。
 3. 电脑端也可以通过 ADB 安装：
    ```bash
-   adb install -r sordesk-ai-v4.0.3-android-arm64.apk
+   adb install -r sordesk-ai-v4.0.4-android-arm64.apk
    ```
 
 ---
@@ -33,7 +33,7 @@
 ### 🪟 Windows 10 / 11（被控主机 / 桌面控制端）
 
 **方式 A：图形化安装向导（推荐）**  
-直接下载并双击运行 [`sordesk-ai-v4.0.3-windows-x64-setup.exe`](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.3/sordesk-ai-v4.0.3-windows-x64-setup.exe)，下一步即可完成安装（内置纯 Rust 原生中枢 `sordesk-hub.exe` 与虚拟显示器驱动，零 Python 依赖）。
+直接下载并双击运行 [`sordesk-ai-v4.0.4-windows-x64-setup.exe`](https://github.com/Fou-out-keep/SorDesk/releases/download/v4.0.4/sordesk-ai-v4.0.4-windows-x64-setup.exe)，下一步即可完成安装（内置纯 Rust 原生中枢 `sordesk-hub.exe` 与虚拟显示器驱动，零 Python 依赖）。
 
 **方式 B：PowerShell 一键安装命令**
 ```powershell
@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/i
 
 **方式 B：手动安装 DEB 包**
 ```bash
-sudo apt install -y ./sordesk-ai-v4.0.3-linux-amd64.deb
+sudo apt install -y ./sordesk-ai-v4.0.4-linux-amd64.deb
 ```
 
 **无头虚拟显示器（无物理显示器也能连接）**：
@@ -95,7 +95,7 @@ sha256sum -c SHA256SUMS.txt
 
 Windows (PowerShell)：
 ```powershell
-Get-FileHash .\sordesk-ai-v4.0.3-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\sordesk-ai-v4.0.4-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 ---

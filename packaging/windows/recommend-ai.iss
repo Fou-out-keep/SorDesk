@@ -1,8 +1,8 @@
-﻿; SorDesk AI v4.0.3 — Windows x64 Unified Installer (Inno Setup 6)
+﻿; SorDesk AI v4.0.4 — Windows x64 Unified Installer (Inno Setup 6)
 ; Bundles SorDesk AI Native Windows Client + RustDesk 1.5.5 FFI & Virtual Display + 100% Pure Rust `sordesk-hub.exe`
 
 #ifndef AppVersion
-  #define AppVersion "4.0.3"
+  #define AppVersion "4.0.4"
 #endif
 #ifndef ClientBuildDir
   #define ClientBuildDir "..\..\rustdesk-ai\flutter\build\windows\x64\runner\Release"

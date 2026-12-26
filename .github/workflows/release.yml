@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v4.0.3)'
+        description: 'Release tag name (e.g. v4.0.4)'
         required: true
-        default: 'v4.0.3'
+        default: 'v4.0.4'
 
 permissions:
   contents: write
@@ -126,7 +126,7 @@ jobs:
           sed -i "s/signingConfigs.release/signingConfigs.debug/g" android/app/build.gradle
           flutter pub get
           set -o pipefail
-          if ! flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name="$VER" --build-number=4003 2>&1 | tee /tmp/android_build.log; then
+          if ! flutter build apk --release --target-platform=android-arm64 --split-per-abi --build-name="$VER" --build-number=4004 2>&1 | tee /tmp/android_build.log; then
             ERR_TAIL="$(tail -n 30 /tmp/android_build.log | tr '\r\n' ' ' | cut -c1-1800)"
             echo "::error::Android build failed: ${ERR_TAIL}"
             exit 1

@@ -50,7 +50,7 @@ index 276188f..4c6cacb 100644
          Log.e(logTag, "onDestroy")
          // The process can outlive the UI whenever something keeps it alive:
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab98..be31ced 100644
+index ec7ab98..d2842d4 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -248,18 +248,26 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
@@ -67,7 +67,7 @@ index ec7ab98..be31ced 100644
 -  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
 -  static const Color cmIdColor = Color(0xFF21790B);
 +  static const String appName = 'SorDesk AI';
-+  static const String appVersion = 'v4.0.3';
++  static const String appVersion = 'v4.0.4';
 +  static const String repoUrl = 'https://github.com/Fou-out-keep/SorDesk';
 +  static const String releaseUrl =
 +      'https://github.com/Fou-out-keep/SorDesk/releases';
@@ -855,10 +855,31 @@ index 58ff028..2b47b49 100644
                                  Icon(Icons.launch_outlined, size: 16)
                                      .marginOnly(right: 5),
 diff --git a/flutter/lib/main.dart b/flutter/lib/main.dart
-index 09250a8..9447941 100644
+index 09250a8..f4d901b 100644
 --- a/flutter/lib/main.dart
 +++ b/flutter/lib/main.dart
-@@ -496,8 +496,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
+@@ -341,11 +341,15 @@ hideCmWindow({bool isStartup = false}) async {
+     await windowManager.hide();
+     _isCmReadyToShow = true;
+   } else if (_isCmReadyToShow) {
+-    if (await windowManager.getOpacity() != 0) {
+-      await windowManager.setOpacity(0);
+-      bind.mainHideDock();
+-      await windowManager.minimize();
+-      await windowManager.hide();
++    try {
++      if (await windowManager.getOpacity() != 0) {
++        await windowManager.setOpacity(0);
++        bind.mainHideDock();
++        await windowManager.minimize();
++        await windowManager.hide();
++      }
++    } catch (_) {
++      // Window may already be destroyed on peer disconnect/shutdown.
+     }
+   }
+ }
+@@ -496,8 +500,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
            navigatorKey: globalKey,
            debugShowCheckedModeBanner: false,
            title: isWeb
@@ -1170,7 +1191,7 @@ index fbf8825..c65d0ac 100644
  }
  
 diff --git a/flutter/lib/mobile/pages/remote_page.dart b/flutter/lib/mobile/pages/remote_page.dart
-index 331be08..c64c1b6 100644
+index 331be08..dba6977 100644
 --- a/flutter/lib/mobile/pages/remote_page.dart
 +++ b/flutter/lib/mobile/pages/remote_page.dart
 @@ -22,9 +22,12 @@ import '../../models/input_model.dart';
@@ -1194,7 +1215,21 @@ index 331be08..c64c1b6 100644
  
    Worker? _waylandKeyboardGateWorker;
    bool _waylandKeyboardGateInitialized = false;
-@@ -283,11 +287,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -225,8 +229,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+ 
+   @override
+   void didChangeAppLifecycleState(AppLifecycleState state) {
+-    if (state == AppLifecycleState.resumed) {
++    if (state == AppLifecycleState.paused ||
++        state == AppLifecycleState.hidden) {
++      gFFI.ffiModel.onMobileAppBackgrounded();
++    } else if (state == AppLifecycleState.resumed) {
+       trySyncClipboard();
++      gFFI.ffiModel.onMobileAppResumed();
+     }
+   }
+ 
+@@ -283,11 +291,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
          ),
        );
  
@@ -1239,7 +1274,7 @@ index 331be08..c64c1b6 100644
            gFFI.ffiModel.pi.version.isNotEmpty) {
          gFFI.invokeMethod("enable_soft_keyboard", false);
        }
-@@ -313,7 +349,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -313,7 +353,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
        _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
              overlays: SystemUiOverlay.values);
@@ -1250,7 +1285,7 @@ index 331be08..c64c1b6 100644
        });
      }
      // update for Scaffold
-@@ -592,12 +630,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -592,12 +634,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
      return RawPointerMouseRegion(
        cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
        inputModel: inputModel,
@@ -1266,7 +1301,7 @@ index 331be08..c64c1b6 100644
                child: child)
            : child,
      );
-@@ -685,6 +724,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -685,6 +728,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                    ))
                          ]) +
                    [
@@ -1287,7 +1322,7 @@ index 331be08..c64c1b6 100644
                      IconButton(
                        color: Colors.white,
                        icon: Icon(Icons.more_vert),
-@@ -732,6 +785,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+@@ -732,6 +789,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
            FloatingMouse(
              ffi: gFFI,
            ),
@@ -1534,10 +1569,236 @@ index 1f0baf1..fbace14 100644
        await showCmWindow();
      }
 diff --git a/flutter/lib/models/model.dart b/flutter/lib/models/model.dart
-index f20127f..b9084c9 100644
+index f20127f..04261e7 100644
 --- a/flutter/lib/models/model.dart
 +++ b/flutter/lib/models/model.dart
-@@ -2462,7 +2462,14 @@ class CanvasModel with ChangeNotifier {
+@@ -124,6 +124,12 @@ class FfiModel with ChangeNotifier {
+   DateTime? _offlineReconnectStartTime;
+   bool _androidDocumentPickerActive = false;
+   bool _androidDocumentPickerInterruptedConnection = false;
++  bool _mobileAppBackgrounded = false;
++  bool _mobileBackgroundInterruptedConnection = false;
++  bool _hasActiveConnectionErrorDialog = false;
++  DateTime? _mobileResumedAt;
++  Timer? _mobileResumeReconnectTimer;
++  int _mobileResumeQuickRetries = 0;
+   bool _viewOnly = false;
+   bool _showMyCursor = false;
+   WeakReference<FFI> parent;
+@@ -258,6 +264,13 @@ class FfiModel with ChangeNotifier {
+     _timer = null;
+     _androidDocumentPickerActive = false;
+     _androidDocumentPickerInterruptedConnection = false;
++    _mobileAppBackgrounded = false;
++    _mobileBackgroundInterruptedConnection = false;
++    _hasActiveConnectionErrorDialog = false;
++    _mobileResumedAt = null;
++    _mobileResumeReconnectTimer?.cancel();
++    _mobileResumeReconnectTimer = null;
++    _mobileResumeQuickRetries = 0;
+     resetRestartReconnectState();
+     clearPermissions();
+     waitForImageTimer?.cancel();
+@@ -898,6 +911,11 @@ class FfiModel with ChangeNotifier {
+     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
+     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
+     // device reaches the same type from a path this change does not touch.
++    final isConnInterrupt = title == 'Connection Error' ||
++        (type == 'restarting-show' && title == 'Connecting...') ||
++        type == 'restarting' ||
++        type == 'relay-hint' ||
++        type == 'relay-hint2';
+     if (isAndroid &&
+         _androidDocumentPickerActive &&
+         (title == 'Connection Error' ||
+@@ -906,6 +924,39 @@ class FfiModel with ChangeNotifier {
+       return;
+     }
+ 
++    // Mobile background lifecycle guard: when user switches to another app or locks screen,
++    // OS freezes background sockets so in-flight dials fail with "deadline has elapsed" /
++    // "Connection reset". Suppress dead-end error dialogs while backgrounded and auto-reconnect
++    // smoothly once the app returns to foreground.
++    if ((isAndroid || isIOS) && _mobileAppBackgrounded && isConnInterrupt) {
++      _mobileBackgroundInterruptedConnection = true;
++      _timer?.cancel();
++      _timer = null;
++      resetRestartReconnectState();
++      return;
++    }
++
++    // If a stale background dial finishes timing out right after returning to foreground,
++    // immediately reconnect cleanly instead of showing a blocking error dialog.
++    final justResumedMobile = (isAndroid || isIOS) &&
++        _mobileResumedAt != null &&
++        DateTime.now().difference(_mobileResumedAt!).inSeconds <= 15;
++    if (justResumedMobile &&
++        _mobileResumeQuickRetries < 2 &&
++        (isTransientNetworkReconnectError(title, text) ||
++            type == 'relay-hint' ||
++            type == 'relay-hint2')) {
++      _mobileResumeQuickRetries += 1;
++      _mobileResumeReconnectTimer?.cancel();
++      _mobileResumeReconnectTimer =
++          Timer(Duration(milliseconds: 350 * _mobileResumeQuickRetries), () {
++        _mobileResumeReconnectTimer = null;
++        if (parent.target == null || parent.target!.closed == true) return;
++        reconnect(parent.target!.dialogManager, sessionId, false);
++      });
++      return;
++    }
++
+     // Disable relative mouse mode on any error-type message to ensure cursor is released.
+     // This includes connection errors, session-ending messages, elevation errors, etc.
+     // Safety: releasing pointer lock on errors prevents the user from being stuck.
+@@ -1000,31 +1051,86 @@ class FfiModel with ChangeNotifier {
+     reconnect(parent.target!.dialogManager, sessionId, false);
+   }
+ 
+-  /// Auto-retry check for "Remote desktop is offline" error.
++  void onMobileAppBackgrounded() {
++    if (!(isAndroid || isIOS)) return;
++    _mobileAppBackgrounded = true;
++    _mobileResumeReconnectTimer?.cancel();
++    _mobileResumeReconnectTimer = null;
++  }
++
++  void onMobileAppResumed() {
++    if (!(isAndroid || isIOS)) return;
++    final wasBackgrounded = _mobileAppBackgrounded;
++    _mobileAppBackgrounded = false;
++    _mobileResumedAt = DateTime.now();
++    _mobileResumeQuickRetries = 0;
++    if (parent.target == null || parent.target!.closed == true) return;
++    if (_mobileBackgroundInterruptedConnection ||
++        (wasBackgrounded && _hasActiveConnectionErrorDialog)) {
++      _mobileBackgroundInterruptedConnection = false;
++      _hasActiveConnectionErrorDialog = false;
++      _reconnects = 1;
++      _offlineReconnectStartTime = DateTime.now();
++      _mobileResumeReconnectTimer?.cancel();
++      // Give mobile OS 350ms to restore foreground Wi-Fi/5G network stack before dialing.
++      _mobileResumeReconnectTimer =
++          Timer(const Duration(milliseconds: 350), () {
++        _mobileResumeReconnectTimer = null;
++        if (parent.target == null || parent.target!.closed == true) return;
++        reconnect(parent.target!.dialogManager, sessionId, false);
++      });
++    }
++  }
++
++  /// Returns true when a connection error represents a transient network/socket drop
++  /// (such as Android background freeze "deadline has elapsed" or host reset) that
++  /// should auto-retry instead of kicking the user out with an OK-only modal.
++  static bool isTransientNetworkReconnectError(dynamic title, dynamic text) {
++    final t = (title ?? '').toString();
++    final msg = (text ?? '').toString().toLowerCase();
++    if (t != 'Connection Error' && t != 'Error') return false;
++    return msg.contains('deadline has elapsed') ||
++        msg.contains('failed to connect') ||
++        msg.contains('connection reset') ||
++        msg.contains('broken pipe') ||
++        msg.contains('software caused connection abort') ||
++        msg.contains('network is unreachable') ||
++        msg.contains('no route to host') ||
++        msg.contains('timed out') ||
++        msg.contains('timeout') ||
++        msg.contains('remote desktop is offline') ||
++        msg.contains('os error 104') ||
++        msg.contains('os error 103') ||
++        msg.contains('os error 110') ||
++        msg.contains('os error 111') ||
++        msg.contains('os error 101') ||
++        msg.contains('unexpected eof') ||
++        msg.contains('early eof');
++  }
++
++  /// Auto-retry check for transient network/offline errors on an established session.
+   /// returns true to auto-retry, false otherwise.
+   bool shouldAutoRetryOnOffline(
+     String type,
+     String title,
+     String text,
+   ) {
+-    if (type == 'error' &&
+-        title == 'Connection Error' &&
+-        text == 'Remote desktop is offline' &&
+-        _pi.isSet.isTrue) {
+-      // Auto retry for ~30s (server's peer offline threshold) when controlled peer's account changes
+-      // (e.g., signout, switch user, login into OS) causes temporary offline via websocket/tcp connection.
+-      // The actual wait may exceed 30s (e.g., 20s elapsed + 16s next retry = 36s), which is acceptable
+-      // since the controlled side reconnects quickly after account changes.
+-      // Uses time-based check instead of _reconnects count because user can manually retry.
+-      // https://github.com/rustdesk/rustdesk/discussions/14048
++    final isEstablishedTransient = type == 'error' &&
++        _pi.isSet.isTrue &&
++        isTransientNetworkReconnectError(title, text);
++    final isJustResumedMobileTransient = (isAndroid || isIOS) &&
++        type == 'error' &&
++        _mobileResumedAt != null &&
++        DateTime.now().difference(_mobileResumedAt!).inSeconds <= 20 &&
++        isTransientNetworkReconnectError(title, text);
++    if (isEstablishedTransient || isJustResumedMobileTransient) {
+       if (_offlineReconnectStartTime == null) {
+-        // First offline, record time and start retry
+         _offlineReconnectStartTime = DateTime.now();
+         return true;
+       } else {
+         final elapsed =
+             DateTime.now().difference(_offlineReconnectStartTime!).inSeconds;
+-        if (elapsed < 30) {
++        if (elapsed < 35) {
+           return true;
+         }
+       }
+@@ -1087,6 +1193,8 @@ class FfiModel with ChangeNotifier {
+           closeConnection();
+         };
+       }
++      _hasActiveConnectionErrorDialog =
++          title == 'Connection Error' || type == 'error';
+       msgBox(sessionId, type, title, text, link, dialogManager,
+           hasCancel: hasCancel,
+           reconnect: hasRetry ? reconnect : null,
+@@ -1098,7 +1206,7 @@ class FfiModel with ChangeNotifier {
+       _timer = Timer(Duration(seconds: _reconnects), () {
+         reconnect(dialogManager, sessionId, false);
+       });
+-      _reconnects *= 2;
++      _reconnects = (_reconnects * 2).clamp(1, 8);
+     } else {
+       _reconnects = 1;
+       _offlineReconnectStartTime = null;
+@@ -1120,6 +1228,10 @@ class FfiModel with ChangeNotifier {
+       bool forceRelay) {
+     // Disable relative mouse mode before reconnecting to ensure cursor is released.
+     parent.target?.inputModel.setRelativeMouseMode(false);
++    _hasActiveConnectionErrorDialog = false;
++    _mobileBackgroundInterruptedConnection = false;
++    _mobileResumeReconnectTimer?.cancel();
++    _mobileResumeReconnectTimer = null;
+     _cancelPendingMonitorRestore();
+     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+     clearPermissions();
+@@ -1152,6 +1264,7 @@ class FfiModel with ChangeNotifier {
+       return;
+     }
+ 
++    _hasActiveConnectionErrorDialog = true;
+     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
+       onClose() {
+         closeConnection();
+@@ -1458,6 +1571,9 @@ class FfiModel with ChangeNotifier {
+       if (displays.isNotEmpty) {
+         _reconnects = 1;
+         _offlineReconnectStartTime = null;
++        _hasActiveConnectionErrorDialog = false;
++        _mobileBackgroundInterruptedConnection = false;
++        _mobileResumeQuickRetries = 0;
+         resetRestartReconnectState();
+         waitForFirstImage.value = true;
+         isRefreshing = false;
+@@ -2462,7 +2578,14 @@ class CanvasModel with ChangeNotifier {
  
    _resetCanvasOffset(int displayWidth, int displayHeight) {
      _x = (size.width - displayWidth * _scale) / 2;

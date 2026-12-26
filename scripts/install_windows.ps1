@@ -1,8 +1,8 @@
-﻿# SorDesk AI v4.0.3 — One-Line Windows 10/11 Installer (PowerShell, 100% Native Rust Hub)
+﻿# SorDesk AI v4.0.4 — One-Line Windows 10/11 Installer (PowerShell, 100% Native Rust Hub)
 # Usage:
 #   irm https://raw.githubusercontent.com/Fou-out-keep/SorDesk/main/scripts/install_windows.ps1 | iex
 param(
-    [string]$Version = "v4.0.3",
+    [string]$Version = "v4.0.4",
     [string]$RepoUrl = "https://github.com/Fou-out-keep/SorDesk"
 )
 
